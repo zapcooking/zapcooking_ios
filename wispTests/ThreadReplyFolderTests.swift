@@ -238,6 +238,48 @@ struct ThreadReplyFolderTests {
         #expect(byParent["a"]?.map(\.id) == ["b"])
     }
 
+    /// A quote post that also stamps an `e` mention on the root cites the
+    /// thread rather than answering it — with no replies under it, it must not
+    /// surface as a reply.
+    @Test func unansweredStandaloneQuote_isNotGrafted() {
+        let root = NostrEvent(id: "root", pubkey: "op", kind: 1, createdAt: 0, tags: [], content: "", sig: "")
+        let quote = NostrEvent(id: "quote", pubkey: "z", kind: 1, createdAt: 1,
+                               tags: [["e", "root", "", "mention"], ["q", "root"]], content: "", sig: "")
+        let byParent = ThreadReplyFolder.adjacency(
+            [quote], knownIds: [root.id, quote.id],
+            parentOf: { Nip10.replyTarget(of: $0) }, rootAnchorOf: { Nip10.rootId(of: $0) }
+        )
+        #expect(byParent.isEmpty)
+    }
+
+    /// The same quote with a reply under it is where the conversation
+    /// continued — the real thread that prompted this: the root author quoted
+    /// their own post and 14 replies hang under the quote.
+    @Test func answeredStandaloneQuote_isGraftedWithItsReplies() {
+        let root = NostrEvent(id: "root", pubkey: "op", kind: 1, createdAt: 0, tags: [], content: "", sig: "")
+        let quote = NostrEvent(id: "quote", pubkey: "op", kind: 1, createdAt: 1,
+                               tags: [["e", "root", "", "mention"], ["q", "root"]], content: "", sig: "")
+        let answer = NostrEvent(id: "answer", pubkey: "z", kind: 1, createdAt: 2,
+                                tags: [["e", "root", "", "root"], ["e", "quote", "", "reply"]], content: "", sig: "")
+        let byParent = ThreadReplyFolder.adjacency(
+            [quote, answer], knownIds: [root.id, quote.id, answer.id],
+            parentOf: { Nip10.replyTarget(of: $0) }, rootAnchorOf: { Nip10.rootId(of: $0) }
+        )
+        #expect(byParent["root"]?.map(\.id) == ["quote"])
+        #expect(byParent["quote"]?.map(\.id) == ["answer"])
+    }
+
+    /// A real reply that also quotes (marked `e`) is still a reply.
+    @Test func quotingReplyWithMarkedTag_staysAReply() {
+        let reply = NostrEvent(id: "r", pubkey: "z", kind: 1, createdAt: 1,
+                               tags: [["e", "root", "", "root"], ["q", "other"]], content: "", sig: "")
+        let byParent = ThreadReplyFolder.adjacency(
+            [reply], knownIds: ["root", "r"],
+            parentOf: { Nip10.replyTarget(of: $0) }, rootAnchorOf: { Nip10.rootId(of: $0) }
+        )
+        #expect(byParent["root"]?.map(\.id) == ["r"])
+    }
+
     /// A mention of something we don't hold is still not a place to hang a note.
     @Test func mentionOfUnknownEvent_isStillDropped() {
         let root = NostrEvent(id: "root", pubkey: "op", kind: 1, createdAt: 0, tags: [], content: "", sig: "")

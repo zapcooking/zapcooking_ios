@@ -43,6 +43,9 @@ enum ThreadReplyFolder {
         rootAnchorOf: (NostrEvent) -> String?
     ) -> [String: [NostrEvent]] where C.Element == NostrEvent {
         var byParent: [String: [NostrEvent]] = [:]
+        // Ids something replies to, for the standalone-quote check below.
+        var repliedTo = Set<String>()
+        for event in events { if let p = parentOf(event) { repliedTo.insert(p) } }
         for event in events {
             var parentId = parentOf(event) ?? ""
             // Bounded so a forged parent cycle among hidden notes can't spin.
@@ -70,7 +73,20 @@ enum ThreadReplyFolder {
             // it was fetched because it tags this thread, and every reply
             // that targets it is keyed under it. Dropping it here would sever
             // that whole conversation from the tree.
-            if let held = event.tags.first(where: {
+            //
+            // Not for a standalone quote nobody answered: a `q` tag with no
+            // marked `e` is a quote post, which some clients also stamp with
+            // an `e` mention. It cites the thread rather than answering it, so
+            // it stays out (Android's `isStandaloneQuote`) — unless replies
+            // hang under it, in which case it is where the conversation
+            // continued (a root author quoting their own post, say) and
+            // dropping it would orphan those replies.
+            let isUnansweredQuote = !repliedTo.contains(event.id)
+                && event.tags.contains(where: { $0.count >= 2 && $0[0] == "q" })
+                && !event.tags.contains(where: {
+                    $0.count >= 4 && $0[0] == "e" && ($0[3] == "root" || $0[3] == "reply")
+                })
+            if !isUnansweredQuote, let held = event.tags.first(where: {
                 $0.count >= 2 && ($0[0] == "e" || $0[0] == "E")
                     && $0[1] != event.id && knownIds.contains($0[1])
             }) {
