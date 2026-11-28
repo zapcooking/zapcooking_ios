@@ -57,10 +57,25 @@ enum ThreadReplyFolder {
             }
             // Parent never arrived: graft to the reply's own root anchor
             // when that is held. Never graft to the event itself.
-            guard let anchor = rootAnchorOf(event),
-                  anchor != event.id, anchor != parentId,
-                  knownIds.contains(anchor) else { continue }
-            byParent[anchor, default: []].append(event)
+            if let anchor = rootAnchorOf(event),
+               anchor != event.id, anchor != parentId,
+               knownIds.contains(anchor) {
+                byParent[anchor, default: []].append(event)
+                continue
+            }
+            // Last resort: ANY e/E tag naming a held event — including one
+            // marked `mention`, which NIP-10 parsing deliberately ignores. A
+            // note that only *mentions* the thread root (a root author's own
+            // follow-up, say) has no parent and no anchor by those rules, yet
+            // it was fetched because it tags this thread, and every reply
+            // that targets it is keyed under it. Dropping it here would sever
+            // that whole conversation from the tree.
+            if let held = event.tags.first(where: {
+                $0.count >= 2 && ($0[0] == "e" || $0[0] == "E")
+                    && $0[1] != event.id && knownIds.contains($0[1])
+            }) {
+                byParent[held[1], default: []].append(event)
+            }
         }
         return byParent
     }
