@@ -67,12 +67,23 @@ struct wispApp: App {
             #if DEBUG
             if ProcessInfo.processInfo.arguments.contains("-ComposerDragHarness") {
                 ComposerDragHarness()
+            } else if ProcessInfo.processInfo.arguments.contains("-ScheduledListHarness") {
+                ScheduledListHarness()
+            } else if ProcessInfo.processInfo.arguments.contains("-ZapGatingHarness") {
+                ZapGatingHarness()
             } else if ProcessInfo.processInfo.arguments.contains("-EmojiLibraryHarness") {
                 EmojiLibraryHarness()
             } else if ProcessInfo.processInfo.arguments.contains("-EmojiReactionHarness") {
                 EmojiReactionHarness()
             } else if ProcessInfo.processInfo.arguments.contains("-WalletAddressHarness") {
                 WalletAddressHarness()
+            } else if ProcessInfo.processInfo.arguments.contains("-RecipeGridHarness") {
+                RecipeGridHarness()
+            } else if ProcessInfo.processInfo.arguments.contains("-NotificationRowHarness") {
+                NotificationRowHarness()
+                    .environment(settings)
+                    .environment(powPrefs)
+                    .environment(audioPlayer)
             } else {
                 rootContent
             }

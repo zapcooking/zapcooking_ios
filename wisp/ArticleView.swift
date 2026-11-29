@@ -100,7 +100,8 @@ struct ArticleView: View {
                             article: article,
                             keypair: keypair,
                             replyCount: viewModel.comments.count,
-                            authorProfile: viewModel.profiles[article.pubkey]
+                            authorProfile: viewModel.profiles[article.pubkey],
+                            zapsOnPosts: ZapGate.postZapVisible(recipientLud16: viewModel.profiles[article.pubkey]?.lud16)
                         )
                         .padding(.horizontal, 8)
                     }
@@ -196,8 +197,10 @@ struct ArticleView: View {
             // the byline: overlaid on that row it collided with any display
             // name long enough to reach it.
             // Post-level zap, so the §4.8 kill switch applies here exactly as
-            // it does to the bolt in `ArticleActionBar` below the body.
-            if !activeUserIsWatchOnly, ZapGate.postZapVisible() {
+            // it does to the bolt in `ArticleActionBar` below the body — as
+            // does the recipient-address gate: no author lud16, no bolt.
+            if !activeUserIsWatchOnly,
+               ZapGate.postZapVisible(recipientLud16: viewModel.profiles[article.pubkey]?.lud16) {
                 Spacer().frame(height: 12)
                 ArticleZapRow(
                     article: article,
@@ -270,7 +273,7 @@ struct ArticleView: View {
                     // Next runloop tick, as the post overflow menu does: the
                     // popover is still the top presenter until its dismissal
                     // settles, and a share sheet presented under it goes nowhere.
-                    if let link = articleShareURL(article) {
+                    if let link = RecipeShare.url(for: article) {
                         DispatchQueue.main.async {
                             ShareSheetPresenter.present(url: link)
                         }
@@ -279,14 +282,14 @@ struct ArticleView: View {
                 Divider()
                 articleMenuItem(title: "Copy Link", systemImage: "link") {
                     showOverflowMenu = false
-                    guard let link = articleShareURL(article) else { return }
+                    guard let link = RecipeShare.url(for: article) else { return }
                     UIPasteboard.general.string = link
                     QuickFollowToast.shared.show("Link copied")
                 }
                 Divider()
                 articleMenuItem(title: "Copy Article ID", systemImage: "lanyardcard") {
                     showOverflowMenu = false
-                    guard let naddr = articleNaddr(article) else { return }
+                    guard let naddr = RecipeShare.naddr(for: article) else { return }
                     UIPasteboard.general.string = naddr
                     QuickFollowToast.shared.show("Article ID copied")
                 }
@@ -307,7 +310,7 @@ struct ArticleView: View {
                         ReportPresenter.shared.present(.event(article))
                     }
                     Divider()
-                    articleMenuItem(title: "Block User", systemImage: "person.crop.circle.badge.xmark") {
+                    articleMenuItem(title: "Mute User", systemImage: "person.crop.circle.badge.xmark") {
                         showOverflowMenu = false
                         MuteRepository.shared.blockUser(
                             article.pubkey, context: .event(id: article.id, kind: article.kind)
@@ -336,26 +339,6 @@ struct ArticleView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-    }
-
-    /// `naddr` for the article, with up to two relay hints so a recipient's
-    /// client can find it.
-    private func articleNaddr(_ article: NostrEvent) -> String? {
-        let dTag = article.tags.first(where: { $0.count >= 2 && $0[0] == "d" })?[1] ?? ""
-        let relays = Array(NoteSourceTracker.shared.relays(for: article.id).prefix(2))
-        return Nip19.naddrEncode(
-            kind: article.kind,
-            pubkeyHex: article.pubkey,
-            dTag: dTag,
-            relays: relays
-        )
-    }
-
-    private func articleShareURL(_ article: NostrEvent) -> String? {
-        guard let naddr = articleNaddr(article) else { return nil }
-        // The fork's canonical web route for an addressable article
-        // (`ZAPCOOKING_IOS_BUILD.md`, share URLs): never the upstream host.
-        return "https://zap.cooking/r/\(naddr)"
     }
 
     // MARK: - Markdown blocks
@@ -645,7 +628,10 @@ private struct ArticleZapRow: View {
 /// forking it. `zapsOnPosts` is Gate 0-F / §4.8: when false the bolt is not
 /// rendered at all — a tip button on the content is post-level whatever the
 /// zap request tags, so the affordance goes, not just the `e` tag. The
-/// author's profile keeps its zap button.
+/// author's profile keeps its zap button. Callers pass the recipient-gated
+/// value (`ZapGate.postZapVisible(recipientLud16: authorProfile?.lud16)`) —
+/// the flag alone isn't enough, a bolt without a recipient address always
+/// fails at send time.
 ///
 /// Bookmark routing (Concern 3.1b): `RecipeParser.isRecipe` →
 /// `RecipeBookmarkRepository` (kind 30001); otherwise the inherited
