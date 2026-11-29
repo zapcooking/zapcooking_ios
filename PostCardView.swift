@@ -513,6 +513,12 @@ struct PostCardView: View {
                 .padding(.horizontal, 16)
                 .padding(.top, 14)
                 .padding(.bottom, 12)
+            } else if Nip71.isVideoKind(displayEvent.kind) {
+                // Addressable video (Divine shorts, 34235/34236): content is
+                // empty by design, so the default note body would render a
+                // blank card. Arrives via a kind-6 repost whose embedded JSON
+                // is the video itself, or a direct row (search results).
+                videoBody(displayEvent)
             } else if displayEvent.kind == 30023 {
                 // Long-form article: render the rich preview card (hero,
                 // title, summary) that taps through to the full reader,
@@ -1082,6 +1088,51 @@ struct PostCardView: View {
                     onProfileTap?(topZapper.pubkey)
                 }
             }
+
+            if !activeUserIsWatchOnly { actionBar }
+
+            if expanded {
+                NoteDetailsPanel(
+                    zappers: repoBox.counts.zappers.isEmpty ? (engagement?.zappers ?? []) : repoBox.counts.zappers,
+                    reactors: repoBox.counts.reactors.isEmpty ? (engagement?.reactors ?? []) : repoBox.counts.reactors,
+                    reposters: repoBox.counts.reposters.isEmpty ? (engagement?.reposters ?? []) : repoBox.counts.reposters,
+                    quoters: repoBox.counts.quoters.isEmpty ? (engagement?.quoters ?? []) : repoBox.counts.quoters,
+                    relays: combinedRelays(for: displayEvent.id),
+                    tags: displayEvent.tags,
+                    createdAt: displayEvent.createdAt,
+                    kind: displayEvent.kind,
+                    pollEvent: nil,
+                    profiles: profiles,
+                    onProfileTap: onProfileTap,
+                    onNoteTap: onNoteTap
+                )
+                .task(id: displayEvent.id) {
+                    engagementRepo.fetchQuoters(
+                        eventId: displayEvent.id,
+                        authorPubkey: displayEvent.pubkey
+                    )
+                }
+                .transition(.opacity)
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 14)
+        .padding(.bottom, 12)
+    }
+
+    // MARK: - Video body
+
+    /// NIP-71 addressable video (kinds 34235/34236) content region: the video
+    /// card plus the shared action bar and details panel. Split out of the
+    /// main `body` builder like `articleBody`.
+    @ViewBuilder
+    private func videoBody(_ displayEvent: NostrEvent) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            VideoCardContent(
+                event: displayEvent,
+                profiles: profiles,
+                onProfileTap: onProfileTap
+            )
 
             if !activeUserIsWatchOnly { actionBar }
 

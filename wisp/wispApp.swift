@@ -84,6 +84,11 @@ struct wispApp: App {
                     .environment(settings)
                     .environment(powPrefs)
                     .environment(audioPlayer)
+            } else if ProcessInfo.processInfo.arguments.contains("-VideoCardHarness") {
+                VideoCardHarness()
+                    .environment(settings)
+                    .environment(powPrefs)
+                    .environment(audioPlayer)
             } else {
                 rootContent
             }

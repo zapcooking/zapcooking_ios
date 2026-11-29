@@ -990,6 +990,9 @@ struct MainView: View {
             .navigationDestination(for: ArticleRoute.self) { route in
                 ArticleView(route: route, keypair: keypair, path: $feedPath)
             }
+            .navigationDestination(for: VideoRoute.self) { route in
+                VideoView(route: route, keypair: keypair, path: $feedPath)
+            }
             .recipeNavigation(keypair: keypair, path: $feedPath)
             .navigationDestination(for: HashtagFeedRoute.self) { route in
                 hashtagFeedView(for: route, path: $feedPath)
@@ -1130,6 +1133,9 @@ struct MainView: View {
             .navigationDestination(for: ArticleRoute.self) { route in
                 ArticleView(route: route, keypair: keypair, path: $recipesPath)
             }
+            .navigationDestination(for: VideoRoute.self) { route in
+                VideoView(route: route, keypair: keypair, path: $recipesPath)
+            }
             .recipeNavigation(keypair: keypair, path: $recipesPath)
             .toolbar(.hidden, for: .navigationBar)
             .fullScreenCover(isPresented: $showRecipeCompose) {
@@ -1197,6 +1203,9 @@ struct MainView: View {
             .navigationDestination(for: ArticleRoute.self) { route in
                 ArticleView(route: route, keypair: keypair, path: $kitchenPath)
             }
+            .navigationDestination(for: VideoRoute.self) { route in
+                VideoView(route: route, keypair: keypair, path: $kitchenPath)
+            }
             .recipeNavigation(keypair: keypair, path: $kitchenPath)
             .toolbar(.hidden, for: .navigationBar)
         }
@@ -1257,6 +1266,9 @@ struct MainView: View {
                             .navigationDestination(for: ArticleRoute.self) { route in
                                 ArticleView(route: route, keypair: keypair, path: $searchPath)
                             }
+                            .navigationDestination(for: VideoRoute.self) { route in
+                                VideoView(route: route, keypair: keypair, path: $searchPath)
+                            }
                             .recipeNavigation(keypair: keypair, path: $searchPath)
                             .toolbar(.hidden, for: .navigationBar)
                     }
@@ -1283,6 +1295,9 @@ struct MainView: View {
                                         author: event.pubkey,
                                         dTag: RecipeParser.dTag(event)
                                     )
+                                } else if let event = NotificationRepository.shared.event(forId: eventId),
+                                          let route = VideoRoute(event: event) {
+                                    notificationsPath.append(route)
                                 } else {
                                     // Prefer the actual reply author (passed up from
                                     // the row) over keypair.pubkey — gives ThreadView
@@ -1320,6 +1335,9 @@ struct MainView: View {
                         }
                         .navigationDestination(for: ArticleRoute.self) { route in
                             ArticleView(route: route, keypair: keypair, path: $notificationsPath)
+                        }
+                            .navigationDestination(for: VideoRoute.self) { route in
+                                VideoView(route: route, keypair: keypair, path: $notificationsPath)
                         }
                         .recipeNavigation(keypair: keypair, path: $notificationsPath)
                         .toolbar(.hidden, for: .navigationBar)

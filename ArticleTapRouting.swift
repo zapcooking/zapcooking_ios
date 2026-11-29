@@ -51,7 +51,8 @@ enum ArticleTapRouting {
         }
     }
 
-    /// Card-row tap: kind 30023 → recipe or article; everything else → thread.
+    /// Card-row tap: kind 30023 → recipe or article; addressable video →
+    /// video reader; everything else → thread.
     static func appendCardTap(to path: inout NavigationPath, event: NostrEvent) {
         if event.kind == RecipeParser.recipeKind {
             appendLongForm(
@@ -60,6 +61,8 @@ enum ArticleTapRouting {
                 author: event.pubkey,
                 dTag: RecipeParser.dTag(event)
             )
+        } else if let route = VideoRoute(event: event) {
+            path.append(route)
         } else {
             path.append(ThreadRoute(eventId: event.id, authorPubkey: event.pubkey))
         }
@@ -119,6 +122,12 @@ struct FeedEventNavigationLink<Label: View>: View {
                 author: event.pubkey,
                 dTag: RecipeParser.dTag(event)
             ) {
+                label
+            }
+        } else if let route = VideoRoute(event: event) {
+            // Addressable video row (e.g. a kind-6 repost whose inner JSON is
+            // a 3423x): the video reader, not the thread.
+            NavigationLink(value: route) {
                 label
             }
         } else {

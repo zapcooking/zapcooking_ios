@@ -133,6 +133,7 @@ enum FeedTabRouting {
         ThreadRoute.self,
         LiveStreamRoute.self,
         ArticleRoute.self,
+        VideoRoute.self,
         RecipeRoute.self,
         RecipeTagFeedRoute.self,
         HashtagFeedRoute.self,

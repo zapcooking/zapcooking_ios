@@ -148,6 +148,10 @@
 		4CFF040800000000000000D3 /* Nip49.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4CFF040700000000000000D3 /* Nip49.swift */; };
 		4CFF040900000000000000D5 /* DmRepository.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4CFF040800000000000000D5 /* DmRepository.swift */; };
 		4CFF040B00000000000000D6 /* MessagesViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4CFF040A00000000000000D6 /* MessagesViewModel.swift */; };
+		4C71A00200000000000000A1 /* Nip71.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4C71A00100000000000000A1 /* Nip71.swift */; };
+		4C71A00400000000000000A1 /* VideoCache.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4C71A00300000000000000A1 /* VideoCache.swift */; };
+		4C71A00600000000000000A1 /* VideoRoute.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4C71A00500000000000000A1 /* VideoRoute.swift */; };
+		4C71A00800000000000000A1 /* VideoCardView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4C71A00700000000000000A1 /* VideoCardView.swift */; };
 		4CFF040D00000000000000D7 /* DmConversationViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4CFF040C00000000000000D7 /* DmConversationViewModel.swift */; };
 		4CFF050100000000000000E1 /* Nip29.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4CFF050000000000000000E1 /* Nip29.swift */; };
 		4CFF050300000000000000E2 /* Nip51Groups.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4CFF050200000000000000E2 /* Nip51Groups.swift */; };
@@ -520,6 +524,10 @@
 		4CFF040700000000000000D3 /* Nip49.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Nip49.swift; sourceTree = "<group>"; };
 		4CFF040800000000000000D5 /* DmRepository.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DmRepository.swift; sourceTree = "<group>"; };
 		4CFF040A00000000000000D6 /* MessagesViewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MessagesViewModel.swift; sourceTree = "<group>"; };
+		4C71A00100000000000000A1 /* Nip71.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Nip71.swift; sourceTree = "<group>"; };
+		4C71A00300000000000000A1 /* VideoCache.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VideoCache.swift; sourceTree = "<group>"; };
+		4C71A00500000000000000A1 /* VideoRoute.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VideoRoute.swift; sourceTree = "<group>"; };
+		4C71A00700000000000000A1 /* VideoCardView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VideoCardView.swift; sourceTree = "<group>"; };
 		4CFF040C00000000000000D7 /* DmConversationViewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DmConversationViewModel.swift; sourceTree = "<group>"; };
 		4CFF050000000000000000E1 /* Nip29.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Nip29.swift; sourceTree = "<group>"; };
 		4CFF050200000000000000E2 /* Nip51Groups.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Nip51Groups.swift; sourceTree = "<group>"; };
@@ -853,6 +861,10 @@
 				4CFF040600000000000000D4 /* DmMessage.swift */,
 				4CFF040800000000000000D5 /* DmRepository.swift */,
 				4CFF040A00000000000000D6 /* MessagesViewModel.swift */,
+				4C71A00100000000000000A1 /* Nip71.swift */,
+				4C71A00300000000000000A1 /* VideoCache.swift */,
+				4C71A00500000000000000A1 /* VideoRoute.swift */,
+				4C71A00700000000000000A1 /* VideoCardView.swift */,
 				4CFF040C00000000000000D7 /* DmConversationViewModel.swift */,
 				4CFF050000000000000000E1 /* Nip29.swift */,
 				4CFF050200000000000000E2 /* Nip51Groups.swift */,
@@ -1385,6 +1397,10 @@
 				4CFF040700000000000000D4 /* DmMessage.swift in Sources */,
 				4CFF040900000000000000D5 /* DmRepository.swift in Sources */,
 				4CFF040B00000000000000D6 /* MessagesViewModel.swift in Sources */,
+				4C71A00200000000000000A1 /* Nip71.swift in Sources */,
+				4C71A00400000000000000A1 /* VideoCache.swift in Sources */,
+				4C71A00600000000000000A1 /* VideoRoute.swift in Sources */,
+				4C71A00800000000000000A1 /* VideoCardView.swift in Sources */,
 				4CFF040D00000000000000D7 /* DmConversationViewModel.swift in Sources */,
 				4CFF050100000000000000E1 /* Nip29.swift in Sources */,
 				4CFF050300000000000000E2 /* Nip51Groups.swift in Sources */,
