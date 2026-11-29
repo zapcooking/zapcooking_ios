@@ -1551,6 +1551,24 @@ final class ThreadViewModel {
             }
         }
         walk(parentId: rootId, depth: 0)
+
+        // Safety net: nothing held may vanish silently. A reply whose parent
+        // never made it into any bucket (a forged or odd tag shape the graft
+        // rules didn't place) keeps its whole subtree out of the walk above —
+        // the thread then looks empty even though the replies are in hand.
+        // Surface each such subtree at the top level, oldest first.
+        let placed = Set(childrenByParent.values.lazy.flatMap { $0 }.map(\.id))
+        let orphanedTops = childrenByParent
+            .filter { !placed.contains($0.key) && !visited.contains($0.key) }
+            .flatMap(\.value)
+            .sorted { $0.createdAt < $1.createdAt }
+        for top in orphanedTops {
+            guard visited.insert(top.id).inserted else { continue }
+            if hiddenSpamPubkeys.contains(top.pubkey), !blockedEventIds.contains(top.id),
+               !wotHiddenEventIds.contains(top.id) { continue }
+            result.append(NestedReplyRow(row: makeRow(top), depth: 0))
+            walk(parentId: top.id, depth: 1)
+        }
         return result
     }
 
