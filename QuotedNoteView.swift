@@ -500,6 +500,20 @@ struct QuotedNoteView: View {
                     // `ArticleTapLink` for a kind 30023, and nesting a second
                     // one gives the tap two navigation controls.
                     ArticleFeedPreview(event: event, relayHints: relayHints, linked: false)
+                } else if Nip71.isAddressableVideoKind(event.kind) {
+                    // An addressable video quoted by event id: its content is
+                    // empty by design, so the note preview would render a
+                    // blank card. Show the video card from the event in hand;
+                    // `articleTapOrNoteButton` below routes the tap to the
+                    // video reader (linked: false — nesting a second
+                    // navigation control would give the tap two owners, same
+                    // reasoning as the 30023 branch above).
+                    VideoCardContent(
+                        event: event,
+                        profiles: profiles,
+                        onProfileTap: onProfileTap,
+                        linked: false
+                    )
                 } else {
                     // "Long" for an embedded preview is text past the threshold OR
                     // ANY inline media (NIP-92 imeta image / video). Without the
@@ -647,6 +661,12 @@ struct QuotedNoteView: View {
                 author: event.pubkey,
                 dTag: RecipeParser.dTag(event)
             ) {
+                content
+            }
+            .buttonStyle(.plain)
+        } else if let route = VideoRoute(event: event) {
+            // Addressable video quote: the video reader, not the thread.
+            NavigationLink(value: route) {
                 content
             }
             .buttonStyle(.plain)

@@ -468,6 +468,18 @@ struct RichContentView: View {
                     profiles: profiles,
                     onProfileTap: onProfileTap
                 )
+            } else if Nip71.isVideoKind(kind), let author {
+                // NIP-71 video (Divine shorts — kinds 21/22/34235/34236)
+                // referenced by naddr: fetch by coordinate and show the video
+                // card instead of the generic placeholder.
+                VideoCardView(
+                    dTag: dTag,
+                    author: author,
+                    kind: kind,
+                    relayHints: relays,
+                    profiles: profiles,
+                    onProfileTap: onProfileTap
+                )
             } else if kind == MusicTrackCache.kind, let author {
                 MusicTrackCardView(
                     dTag: dTag,
@@ -539,6 +551,8 @@ struct RichContentView: View {
     private func addressableTitle(kind: Int?) -> String {
         switch kind {
         case 30023: return "Long-form article"
+        case 21, 34235: return "Video"
+        case 22, 34236: return "Short video"
         case 36787: return "Music track"
         case 30311: return "Live stream"
         case 30030: return "Emoji pack"

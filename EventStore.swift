@@ -12,7 +12,7 @@ actor EventStore {
     // 5 is NIP-09 deletion requests, persisted so the DeletionTracker can
     // re-seed from disk on launch. 1111 is NIP-22 comments (replies scoped to
     // an external item or event).
-    private static let persistedKinds: Set<Int> = [0, 1, 5, 6, 7, 9735, 10002, 10012, 10030, 20, 21, 22, 30000, 30002, 30003, 30023, 30030, 1068, 1018, 6969, 1111]
+    private static let persistedKinds: Set<Int> = [0, 1, 5, 6, 7, 9735, 10002, 10012, 10030, 20, 21, 22, 30000, 30002, 30003, 30023, 30030, 1068, 1018, 6969, 1111, 34235, 34236]
 
     /// Kinds retained on disk *even for a blocked author* so the block-list
     /// settings UI, name/avatar resolution, and installed emoji packs keep
@@ -47,6 +47,13 @@ actor EventStore {
         // `q` tag, so this reads tags rather than parsing content.
         for event in events {
             for tag in event.tags where tag.count >= 2 && tag[0] == "q" && !tag[1].isEmpty {
+                // NIP-18 lets a `q` name an addressable coordinate
+                // ("34236:pubkey:d"), not just an event id. QuoteGraph is
+                // keyed by event id — a coordinate recorded here would never
+                // match a real id and could collide with one. Coordinate
+                // quotes surface through the addressable path (VideoCache /
+                // the video reader) instead.
+                guard Nip71.parseCoordinate(tag[1]) == nil else { continue }
                 QuoteGraph.shared.record(
                     eventId: event.id,
                     quotedId: tag[1],
