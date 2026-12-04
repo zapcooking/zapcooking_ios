@@ -582,14 +582,24 @@ final class ThreadViewModel {
         // NIP-22 forbids replying to a comment with a kind-1 — the thread has
         // to stay in kind-1111 so it remains attached to the external root
         // (the web page), which a kind-1 `e` tag can't express.
+        let hints = await RelayHintResolver.resolveReplyHints(parent: parent, root: root)
         let replyKind: Int
         var tags: [[String]]
-        if let commentTags = Nip22.buildReplyTags(to: parent, relayHint: "") {
+        if let commentTags = Nip22.buildReplyTags(
+            to: parent,
+            relayHint: hints.parentHint,
+            rootRelayHint: hints.rootHint
+        ) {
             replyKind = Nip22.kindComment
             tags = commentTags
         } else {
             replyKind = 1
-            tags = Nip10.buildReplyTags(replyTo: parent, relayHint: "")
+            tags = Nip10.buildReplyTags(
+                replyTo: parent,
+                relayHint: hints.parentHint,
+                root: root,
+                rootRelayHint: hints.rootHint
+            )
         }
         if let clientTag = NostrEvent.clientTagIfEnabled() { tags.append(clientTag) }
 

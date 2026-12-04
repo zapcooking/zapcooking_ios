@@ -70,19 +70,28 @@ enum PrivateReplyPublisher {
         //    have locally, keeping the private chain coherent across devices.
         let rumorCreatedAt = NostrClock.now()
 
-        // 4. Build canonical reply tags. NIP-10 for an ordinary note; NIP-22
-        //    `I`/`K` + lowercase `e`/`k`/`p` when the parent is an
-        //    externally-rooted comment, since answering a comment with NIP-10
-        //    threading detaches the reply from its external root. Either set
-        //    already includes `["p", parent.pubkey]`.
+        // 4. Build canonical reply tags with validated public relay hints. NIP-10
+        //    for an ordinary note; NIP-22 when the parent is a comment, since
+        //    answering a comment with NIP-10 threading detaches the reply from
+        //    its root scope. Either set already includes `["p", parent.pubkey]`.
+        let hints = await RelayHintResolver.resolveReplyHints(parent: parent, root: root)
         let rumorKind: Int
         var tags: [[String]]
-        if let commentTags = Nip22.buildReplyTags(to: parent, relayHint: "") {
+        if let commentTags = Nip22.buildReplyTags(
+            to: parent,
+            relayHint: hints.parentHint,
+            rootRelayHint: hints.rootHint
+        ) {
             rumorKind = Nip22.kindComment
             tags = commentTags
         } else {
             rumorKind = 1
-            tags = Nip10.buildReplyTags(replyTo: parent, relayHint: "")
+            tags = Nip10.buildReplyTags(
+                replyTo: parent,
+                relayHint: hints.parentHint,
+                root: root,
+                rootRelayHint: hints.rootHint
+            )
         }
         for tag in extraTags {
             if !tags.contains(where: { $0 == tag }) {

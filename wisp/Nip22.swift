@@ -94,6 +94,22 @@ nonisolated enum Nip22 {
         tagValue(event, "E")
     }
 
+    /// The addressable coordinate this comment is rooted on (uppercase `A`), if any.
+    static func rootAddress(of event: NostrEvent) -> String? {
+        tagValue(event, "A")
+    }
+
+    /// Validated public `wss://` relay hint carried on the comment's root `E` or `A` tag, if any.
+    static func rootRelayHint(of event: NostrEvent) -> String? {
+        for name in ["E", "A"] {
+            if let tag = event.tags.first(where: { $0.count >= 3 && $0[0] == name }),
+               let clean = RelayUrlValidator.sanitizePublicHint(tag[2]) {
+                return clean
+            }
+        }
+        return nil
+    }
+
     /// The kind of the root the comment is scoped to (uppercase `K`). A
     /// string on the wire, because an external root names a NIP-73 type
     /// (`web`, `podcast:item:guid`) rather than a number.
@@ -101,9 +117,14 @@ nonisolated enum Nip22 {
         tagValue(event, "K")
     }
 
-    /// Author of the root event (uppercase `P`).
+    /// Author of the root event (uppercase `P`, falling back to `E[3]` if present).
     static func rootAuthor(of event: NostrEvent) -> String? {
-        tagValue(event, "P")
+        if let p = tagValue(event, "P") { return p }
+        if let e = event.tags.first(where: { $0.count >= 4 && $0[0] == "E" }),
+           !e[3].isEmpty {
+            return e[3]
+        }
+        return nil
     }
 
     /// The comment's immediate parent event (lowercase `e`). Equals the root
@@ -142,39 +163,82 @@ nonisolated enum Nip22 {
     }
 
     /// Build the tag set for a kind-1111 reply to `parent`, carrying its root
-    /// scope forward unchanged and pointing the lowercase tags at `parent`.
+    /// scope forward (with validated public `wss://` relay hints on `E`/`A`/`P`
+    /// and external `I` tags left untouched) and pointing the lowercase tags
+    /// at `parent`.
     ///
     /// Any comment parent qualifies — externally rooted (`I`) or event-rooted
     /// (`E`/`A`). NIP-22 forbids answering a comment with a kind-1: the root
     /// scope has to survive the hop, and a kind-1's NIP-10 `e` tags can neither
     /// express an `I` root nor stay visible to `#E` readers, which is how a
-    /// branch silently drops out of every comment-aware client. The uppercase
-    /// scope is copied verbatim from the parent (the same thing Ditto does in
-    /// `usePostComment`), the lowercase side points at the parent event.
+    /// branch silently drops out of every comment-aware client.
     /// Returns nil when `parent` isn't a comment carrying a root scope —
     /// callers fall back to NIP-10 kind-1 threading for plain notes.
-    static func buildReplyTags(to parent: NostrEvent, relayHint: String = "") -> [[String]]? {
+    static func buildReplyTags(
+        to parent: NostrEvent,
+        relayHint: String = "",
+        rootRelayHint: String? = nil
+    ) -> [[String]]? {
         guard isComment(parent) else { return nil }
-        // Copy the root scope verbatim, one tag per name: `E`/`A`/`I` name the
-        // root, `K` its kind, `P` its author. A parent without any of E/A/I is
+        // Copy the root scope, one tag per name: `E`/`A`/`I` name the root,
+        // `K` its kind, `P` its author. A parent without any of E/A/I is
         // malformed — the reply would be unscoped and unthreadable, so refuse.
         let rootScopeNames: Set<String> = ["E", "A", "I", "K", "P"]
         var seenNames = Set<String>()
-        let rootScope = parent.tags.filter { tag in
+        let rawRootScope = parent.tags.filter { tag in
             guard let name = tag.first, rootScopeNames.contains(name),
                   tag.count >= 2, !tag[1].isEmpty else { return false }
             return seenNames.insert(name).inserted
         }
-        guard rootScope.contains(where: { $0[0] == "E" || $0[0] == "A" || $0[0] == "I" }) else {
+        guard rawRootScope.contains(where: { $0[0] == "E" || $0[0] == "A" || $0[0] == "I" }) else {
             return nil
         }
 
-        var tags = rootScope
+        let isExternalRoot = !rawRootScope.contains(where: { $0[0] == "E" || $0[0] == "A" })
+        let fallbackRootHint = isExternalRoot ? "" : RelayUrlValidator.publicHintOrEmpty(rootRelayHint)
+        let resolvedRootAuthor = rootAuthor(of: parent)
+
+        var tags: [[String]] = rawRootScope.map { tag in
+            switch tag[0] {
+            case "E":
+                let upstreamHint = tag.count >= 3 ? RelayUrlValidator.sanitizePublicHint(tag[2]) : nil
+                let hint = upstreamHint ?? fallbackRootHint
+                let author = (tag.count >= 4 && !tag[3].isEmpty) ? tag[3] : resolvedRootAuthor
+                if let author, !author.isEmpty {
+                    return ["E", tag[1], hint, author]
+                }
+                return hint.isEmpty ? ["E", tag[1]] : ["E", tag[1], hint]
+            case "A":
+                let upstreamHint = tag.count >= 3 ? RelayUrlValidator.sanitizePublicHint(tag[2]) : nil
+                let hint = upstreamHint ?? fallbackRootHint
+                return hint.isEmpty ? ["A", tag[1]] : ["A", tag[1], hint]
+            case "P":
+                let upstreamHint = tag.count >= 3 ? RelayUrlValidator.sanitizePublicHint(tag[2]) : nil
+                let hint = upstreamHint ?? fallbackRootHint
+                return hint.isEmpty ? ["P", tag[1]] : ["P", tag[1], hint]
+            case "I", "K":
+                // External root identifier (`I`, including any NIP-73 web URL hint)
+                // and kind (`K`) are preserved verbatim.
+                return tag
+            default:
+                return tag
+            }
+        }
+
+        let cleanParentHint = RelayUrlValidator.publicHintOrEmpty(relayHint)
         // Parent is the comment itself — an event — so the lowercase side uses
         // e/k/p regardless of which form the root scope takes.
-        tags.append(["e", parent.id, relayHint, parent.pubkey])
+        var parentETag = ["e", parent.id, cleanParentHint]
+        if !parent.pubkey.isEmpty {
+            parentETag.append(parent.pubkey)
+        }
+        tags.append(parentETag)
         tags.append(["k", String(kindComment)])
-        tags.append(["p", parent.pubkey])
+        var parentPTag = ["p", parent.pubkey]
+        if !cleanParentHint.isEmpty {
+            parentPTag.append(cleanParentHint)
+        }
+        tags.append(parentPTag)
         return tags
     }
 

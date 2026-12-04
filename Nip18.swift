@@ -3,7 +3,9 @@ import Foundation
 nonisolated enum Nip18 {
 
     /// Tags for a kind-1 quote-repost referencing another event.
-    /// Spec: `q` for the quoted id, `p` for the quoted author.
+    /// Spec: `["q", id, relayHint, pubkey]` and `["p", pubkey, relayHint?]`
+    /// (omitting `p`'s 3rd slot when the hint is empty, and `q`'s 4th slot only
+    /// when `event.pubkey` is empty).
     ///
     /// An addressable event (recipe, article) also gets an `a` tag with its
     /// coordinate: the `q` id names one revision, and an edit replaces it, so
@@ -11,12 +13,51 @@ nonisolated enum Nip18 {
     /// an event id because the quote consumers (`QuoteGraph`, engagement,
     /// notifications) read it as one.
     static func buildQuoteTags(event: NostrEvent, relayHint: String = "") -> [[String]] {
+        let cleanHint = RelayUrlValidator.publicHintOrEmpty(relayHint)
+        var qTag: [String] = ["q", event.id, cleanHint]
+        if !event.pubkey.isEmpty {
+            qTag.append(event.pubkey)
+        }
+        var pTag: [String] = ["p", event.pubkey]
+        if !cleanHint.isEmpty {
+            pTag.append(cleanHint)
+        }
+        var tags: [[String]] = [qTag, pTag]
+        if let coordinate = coordinate(of: event) {
+            var aTag: [String] = ["a", coordinate]
+            if !cleanHint.isEmpty {
+                aTag.append(cleanHint)
+            }
+            tags.append(aTag)
+        }
+        return tags
+    }
+
+    /// Tags for a NIP-18 repost (kind 6 / 16) referencing `event`.
+    static func buildRepostTags(
+        event: NostrEvent,
+        relayHint: String = "",
+        includeClientTag: Bool = true
+    ) -> [[String]] {
+        let cleanHint = RelayUrlValidator.publicHintOrEmpty(relayHint)
+        var pTag: [String] = ["p", event.pubkey]
+        if !cleanHint.isEmpty {
+            pTag.append(cleanHint)
+        }
         var tags: [[String]] = [
-            ["q", event.id, relayHint],
-            ["p", event.pubkey]
+            ["e", event.id, cleanHint],
+            pTag,
+            ["k", String(event.kind)]
         ]
         if let coordinate = coordinate(of: event) {
-            tags.append(["a", coordinate])
+            var aTag: [String] = ["a", coordinate]
+            if !cleanHint.isEmpty {
+                aTag.append(cleanHint)
+            }
+            tags.append(aTag)
+        }
+        if includeClientTag, let clientTag = NostrEvent.clientTagIfEnabled() {
+            tags.append(clientTag)
         }
         return tags
     }
@@ -43,29 +84,31 @@ nonisolated enum Nip18 {
     /// Quote URI for `event`: `nostr:naddr…` for an addressable event, so the
     /// quote survives the author editing it; `nostr:nevent…` otherwise.
     static func appendQuoteUri(content: String, quoting event: NostrEvent, relayHints: [String] = []) -> String {
+        let sanitizedHints = relayHints.compactMap { RelayUrlValidator.sanitizePublicHint($0) }
         if isAddressable(kind: event.kind) {
             let dTag = event.tags.first(where: { $0.count >= 2 && $0[0] == "d" })?[1] ?? ""
             if let naddr = Nip19.naddrEncode(
-                kind: event.kind, pubkeyHex: event.pubkey, dTag: dTag, relays: Array(relayHints.prefix(2))
+                kind: event.kind, pubkeyHex: event.pubkey, dTag: dTag, relays: Array(sanitizedHints.prefix(2))
             ) {
                 return content.isEmpty ? "nostr:\(naddr)" : "\(content)\nnostr:\(naddr)"
             }
         }
         return appendNoteUri(
-            content: content, eventIdHex: event.id, relayHints: relayHints, authorHex: event.pubkey
+            content: content, eventIdHex: event.id, relayHints: sanitizedHints, authorHex: event.pubkey
         )
     }
 
     /// Append a quote URI (`\nnostr:nevent1...`) to the given content.
     static func appendNoteUri(content: String, eventIdHex: String, relayHints: [String] = [], authorHex: String? = nil) -> String {
         guard let idBytes = Hex.decode(eventIdHex) else { return content }
+        let sanitizedHints = relayHints.compactMap { RelayUrlValidator.sanitizePublicHint($0) }
         let authorBytes: [UInt8]?
         if let authorHex, let bytes = Hex.decode(authorHex) {
             authorBytes = Array(bytes)
         } else {
             authorBytes = nil
         }
-        guard let nevent = Nip19.neventEncode(eventId32: Array(idBytes), relays: relayHints, author32: authorBytes) else {
+        guard let nevent = Nip19.neventEncode(eventId32: Array(idBytes), relays: sanitizedHints, author32: authorBytes) else {
             return content
         }
         if content.isEmpty { return "nostr:\(nevent)" }

@@ -124,7 +124,7 @@ import Testing
         let parent = note(pubkey: "B", tags: [["e", "root", "", "root"], ["p", "B"], ["p", "A"]])
         let tags = Nip10.buildReplyTags(replyTo: parent)
         #expect(tags.contains(["e", "root", "", "root"]))
-        #expect(tags.contains(["e", "note", "", "reply"]))
+        #expect(tags.contains(["e", "note", "", "reply", "B"]))
         #expect(pubkeys(tags) == ["B", "A"])
     }
 }

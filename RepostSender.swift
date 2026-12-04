@@ -29,15 +29,8 @@ final class RepostSender {
         let dedupKey = "\(keypair.pubkey)|\(targetEvent.id)"
         if sent.contains(dedupKey) { throw SendError.alreadyReposted }
 
-        let relayHint = NoteSourceTracker.shared.relays(for: targetEvent.id).first ?? ""
-        var tags: [[String]] = [
-            ["e", targetEvent.id, relayHint],
-            ["p", targetEvent.pubkey],
-            ["k", String(targetEvent.kind)]
-        ]
-        if let clientTag = NostrEvent.clientTagIfEnabled() {
-            tags.append(clientTag)
-        }
+        let relayHint = await RelayHintResolver.resolveHint(for: targetEvent)
+        let tags = Nip18.buildRepostTags(event: targetEvent, relayHint: relayHint)
 
         let event: NostrEvent
         do {
@@ -80,19 +73,14 @@ final class RepostSender {
     }
 
     private func relaySetForRepost(of targetEvent: NostrEvent, reposter: String) async -> [String] {
-        var set = Set<String>()
-        if let reads = RelayListRepository.shared.cachedReadRelays(targetEvent.pubkey) {
-            for relay in reads.prefix(5) { set.insert(relay) }
-        } else {
-            let reads = await RelayListRepository.shared.getReadRelays(targetEvent.pubkey)
-            for relay in reads.prefix(5) { set.insert(relay) }
-        }
-        if let board = RelayScoreBoard.load(pubkey: reposter) {
-            for entry in board.scoredRelays.prefix(3) { set.insert(entry.url) }
-        }
-        if set.isEmpty {
-            set = ["wss://relay.primal.net", "wss://nos.lol"]
-        }
-        return Array(set)
+        async let targetReadsTask = RelayListRepository.shared.getReadRelays(targetEvent.pubkey)
+        async let ownWritesTask = RelayListRepository.shared.getWriteRelays(reposter)
+        let (targetReads, ownWrites) = await (targetReadsTask, ownWritesTask)
+        let scoreboard = RelayScoreBoard.load(pubkey: reposter)?.scoredRelays.map(\.url) ?? []
+        return RelayRouting.interactionPublishRelays(
+            ownWriteRelays: ownWrites,
+            targetReadRelays: targetReads,
+            scoreboardRelays: scoreboard
+        )
     }
 }

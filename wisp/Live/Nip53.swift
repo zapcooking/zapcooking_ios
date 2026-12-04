@@ -57,9 +57,8 @@ enum Nip53 {
         var seenRelays = Set<String>()
         let relayHints = event.tags.compactMap { t -> String? in
             guard t.count >= 2, t[0] == "relay" || t[0] == "r" else { return nil }
-            let url = t[1]
-            guard url.hasPrefix("wss://") else { return nil }
-            return seenRelays.insert(url).inserted ? url : nil
+            guard let clean = RelayUrlValidator.sanitizePublicHint(t[1]) else { return nil }
+            return seenRelays.insert(clean).inserted ? clean : nil
         }
 
         return LiveActivity(
@@ -75,5 +74,80 @@ enum Nip53 {
             relayHints: relayHints,
             createdAt: event.createdAt
         )
+    }
+
+    /// Build NIP-53 kind-1311 live chat message tags with validated public `wss://`
+    /// stream relay hint and referenced author pubkeys.
+    static func buildChatMessageTags(
+        aTagValue: String,
+        hostPubkey: String,
+        streamRelayHint: String? = nil,
+        replyTo: (id: String, pubkey: String)? = nil,
+        replyRelayHint: String? = nil,
+        mentionPubkeys: [String] = [],
+        emojiTags: [[String]] = [],
+        includeClientTag: Bool = true
+    ) -> [[String]] {
+        let cleanStreamHint = RelayUrlValidator.publicHintOrEmpty(streamRelayHint)
+        var tags: [[String]] = [
+            ["a", aTagValue, cleanStreamHint]
+        ]
+        var seenP = Set<String>()
+        if !hostPubkey.isEmpty, seenP.insert(hostPubkey).inserted {
+            tags.append(cleanStreamHint.isEmpty ? ["p", hostPubkey] : ["p", hostPubkey, cleanStreamHint])
+        }
+        if let reply = replyTo {
+            let cleanReplyHint = RelayUrlValidator.sanitizePublicHint(replyRelayHint) ?? cleanStreamHint
+            var eTag = ["e", reply.id, cleanReplyHint, "reply"]
+            if !reply.pubkey.isEmpty {
+                eTag.append(reply.pubkey)
+            }
+            tags.append(eTag)
+            if !reply.pubkey.isEmpty, seenP.insert(reply.pubkey).inserted {
+                tags.append(cleanReplyHint.isEmpty ? ["p", reply.pubkey] : ["p", reply.pubkey, cleanReplyHint])
+            }
+        }
+        for pubkey in mentionPubkeys where !pubkey.isEmpty && seenP.insert(pubkey).inserted {
+            tags.append(["p", pubkey])
+        }
+        tags.append(contentsOf: emojiTags)
+        if includeClientTag, let client = NostrEvent.clientTagIfEnabled() {
+            tags.append(client)
+        }
+        return tags
+    }
+
+    /// Build kind-7 reaction tags for a NIP-53 live chat message with validated
+    /// stream relay hint and target author pubkey on `e`, `p`, and `a`.
+    static func buildChatReactionTags(
+        aTagValue: String,
+        messageId: String,
+        targetPubkey: String,
+        streamRelayHint: String? = nil,
+        includeClientTag: Bool = true
+    ) -> [[String]] {
+        let cleanHint = RelayUrlValidator.publicHintOrEmpty(streamRelayHint)
+        var eTag = ["e", messageId, cleanHint]
+        if !targetPubkey.isEmpty {
+            eTag.append(targetPubkey)
+        }
+        var pTag = ["p", targetPubkey]
+        if !cleanHint.isEmpty {
+            pTag.append(cleanHint)
+        }
+        var aTag = ["a", aTagValue]
+        if !cleanHint.isEmpty {
+            aTag.append(cleanHint)
+        }
+        var tags: [[String]] = [
+            eTag,
+            pTag,
+            aTag,
+            ["k", String(kindLiveChatMessage)]
+        ]
+        if includeClientTag, let client = NostrEvent.clientTagIfEnabled() {
+            tags.append(client)
+        }
+        return tags
     }
 }

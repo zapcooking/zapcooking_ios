@@ -116,7 +116,7 @@ struct ComposeReplyKindTests {
         let tags = vm.buildBaseTags(kind: vm.determineKind(), materializedContent: vm.content)
         #expect(tagValues(tags, "I").isEmpty)
         let eTags = tags.filter { $0.count >= 4 && $0[0] == "e" }
-        #expect(eTags.contains { $0[1] == "parentnote" && $0[3] == "reply" })
+        #expect(eTags.contains { $0[1] == "parentnote" && $0[3] == "root" && $0.count == 5 && $0[4] == "parentpk" })
     }
 
     @Test func newPostIsKind1() throws {
