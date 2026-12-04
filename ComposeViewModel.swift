@@ -128,6 +128,17 @@ final class ComposeViewModel {
 
     // MARK: - Private
 
+    /// Resolved public `wss://` relay hints passed into `buildBaseTags` when
+    /// saving a draft or publishing.
+    struct ResolvedTagHints: Equatable {
+        var parentHint: String = ""
+        var rootHint: String? = nil
+        var quoteHint: String = ""
+    }
+
+    @ObservationIgnored private var restoredParentRelayHint: String?
+    @ObservationIgnored private var restoredRootRelayHint: String?
+    @ObservationIgnored private var restoredQuoteRelayHint: String?
     @ObservationIgnored private var blossomServers: [String] = [BlossomServerList.defaultServer]
     @ObservationIgnored private var blossomLoaded = false
     @ObservationIgnored private var countdownTask: Task<Void, Never>?
@@ -1315,43 +1326,137 @@ final class ComposeViewModel {
         // display rehydrate.
         rehydrateMentionsFromContent()
 
-        // Reconstruct reply context from draft tags (Android: Navigation.kt:989).
-        let replyTag = draft.tags.first(where: {
-            $0.count >= 4 && $0[0] == "e" && $0[3] == "reply"
-        })
-        let rootTag = draft.tags.first(where: {
-            $0.count >= 4 && $0[0] == "e" && $0[3] == "root"
-        })
-        let parentTag = replyTag ?? rootTag ?? draft.tags.first(where: {
-            $0.count >= 2 && $0[0] == "e"
-        })
-        if let parentTag, parentTag.count >= 2 {
-            let parentId = parentTag[1]
-            let parentAuthor = draft.tags.first(where: { $0.count >= 2 && $0[0] == "p" })?[1] ?? ""
+        // Reconstruct reply / quote context from draft tags, preserving validated
+        // public `wss://` relay hints and referenced author pubkeys across save/resume.
+        restoredParentRelayHint = nil
+        restoredRootRelayHint = nil
+        restoredQuoteRelayHint = nil
+
+        let hasNip22RootScope = draft.tags.contains { tag in
+            tag.count >= 2 && (tag[0] == "E" || tag[0] == "A" || tag[0] == "I") && !tag[1].isEmpty
+        }
+        if draft.innerKind == Nip22.kindComment,
+           hasNip22RootScope,
+           let eTag = draft.tags.first(where: { $0.count >= 2 && $0[0] == "e" }) {
+            let parentId = eTag[1]
+            let parentAuthor = (eTag.count >= 4 && !eTag[3].isEmpty)
+                ? eTag[3]
+                : (draft.tags.first(where: { $0.count >= 2 && $0[0] == "p" })?[1] ?? "")
+            restoredParentRelayHint = eTag.count >= 3 ? RelayUrlValidator.sanitizePublicHint(eTag[2]) : nil
+
+            let rootScopeNames: Set<String> = ["E", "A", "I", "K", "P"]
+            let sanitizedScope: [[String]] = draft.tags.compactMap { tag in
+                guard let name = tag.first, rootScopeNames.contains(name),
+                      tag.count >= 2, !tag[1].isEmpty else { return nil }
+                switch name {
+                case "E":
+                    let hint = tag.count >= 3 ? RelayUrlValidator.publicHintOrEmpty(tag[2]) : ""
+                    if tag.count >= 4 && !tag[3].isEmpty {
+                        return ["E", tag[1], hint, tag[3]]
+                    }
+                    return hint.isEmpty ? ["E", tag[1]] : ["E", tag[1], hint]
+                case "A":
+                    let hint = tag.count >= 3 ? RelayUrlValidator.publicHintOrEmpty(tag[2]) : ""
+                    return hint.isEmpty ? ["A", tag[1]] : ["A", tag[1], hint]
+                case "P":
+                    let hint = tag.count >= 3 ? RelayUrlValidator.publicHintOrEmpty(tag[2]) : ""
+                    return hint.isEmpty ? ["P", tag[1]] : ["P", tag[1], hint]
+                default:
+                    return tag
+                }
+            }
             let parentStub = NostrEvent(
-                id: parentId, pubkey: parentAuthor, kind: 1,
-                createdAt: 0, tags: [], content: "", sig: ""
+                id: parentId, pubkey: parentAuthor, kind: Nip22.kindComment,
+                createdAt: 0, tags: sanitizedScope, content: "", sig: ""
             )
-            let rootStub: NostrEvent? = {
-                guard let rootTag, rootTag.count >= 2, rootTag[1] != parentId else { return nil }
-                return NostrEvent(
-                    id: rootTag[1], pubkey: parentAuthor, kind: 1,
-                    createdAt: 0, tags: [], content: "", sig: ""
+            restoredRootRelayHint = Nip22.rootRelayHint(of: parentStub)
+            mode = .reply(parent: parentStub, root: nil)
+        } else {
+            let replyTag = draft.tags.first(where: {
+                $0.count >= 4 && $0[0] == "e" && $0[3] == "reply"
+            })
+            let rootTag = draft.tags.first(where: {
+                $0.count >= 4 && $0[0] == "e" && $0[3] == "root"
+            })
+            let parentTag = replyTag ?? rootTag ?? draft.tags.first(where: {
+                $0.count >= 2 && $0[0] == "e"
+            })
+            if let parentTag, parentTag.count >= 2 {
+                let parentId = parentTag[1]
+                restoredParentRelayHint = parentTag.count >= 3
+                    ? RelayUrlValidator.sanitizePublicHint(parentTag[2])
+                    : nil
+
+                let rootAuthorFromTag: String = {
+                    guard let rootTag, rootTag.count >= 5, !rootTag[4].isEmpty else { return "" }
+                    return rootTag[4]
+                }()
+                let parentAuthor: String = {
+                    if parentTag.count >= 5, !parentTag[4].isEmpty {
+                        return parentTag[4]
+                    }
+                    let pValues = draft.tags.compactMap { tag -> String? in
+                        guard tag.count >= 2, tag[0] == "p", !tag[1].isEmpty else { return nil }
+                        return tag[1]
+                    }
+                    if replyTag != nil {
+                        return pValues.last ?? ""
+                    }
+                    return pValues.first ?? ""
+                }()
+
+                var parentStubTags: [[String]] = []
+                let rootStub: NostrEvent? = {
+                    guard let rootTag, rootTag.count >= 2, rootTag[1] != parentId else { return nil }
+                    let rootId = rootTag[1]
+                    let cleanRootHint = rootTag.count >= 3
+                        ? RelayUrlValidator.publicHintOrEmpty(rootTag[2])
+                        : ""
+                    restoredRootRelayHint = cleanRootHint.isEmpty ? nil : cleanRootHint
+
+                    var reconstructedRoot = ["e", rootId, cleanRootHint, "root"]
+                    if !rootAuthorFromTag.isEmpty {
+                        reconstructedRoot.append(rootAuthorFromTag)
+                    }
+                    parentStubTags.append(reconstructedRoot)
+
+                    return NostrEvent(
+                        id: rootId, pubkey: rootAuthorFromTag, kind: 1,
+                        createdAt: 0, tags: [], content: "", sig: ""
+                    )
+                }()
+
+                var seenP = Set<String>()
+                for tag in draft.tags where tag.count >= 2 && tag[0] == "p" && !tag[1].isEmpty {
+                    if seenP.insert(tag[1]).inserted {
+                        parentStubTags.append(["p", tag[1]])
+                    }
+                }
+
+                let parentStub = NostrEvent(
+                    id: parentId, pubkey: parentAuthor, kind: 1,
+                    createdAt: 0, tags: parentStubTags, content: "", sig: ""
                 )
-            }()
-            mode = .reply(parent: parentStub, root: rootStub)
-        } else if let quoteTag = draft.tags.first(where: { $0.count >= 2 && $0[0] == "q" }) {
-            let quotedId = quoteTag[1]
-            let quotedAuthor = draft.tags.first(where: { $0.count >= 2 && $0[0] == "p" })?[1] ?? ""
-            // An `a` tag means the quoted event is addressable (recipe, article):
-            // keep its kind and d-tag so the reopened draft still embeds `naddr`.
-            let address = draft.tags.first(where: { $0.count >= 2 && $0[0] == "a" })
-                .flatMap { Nip18.parseCoordinate($0[1]) }
-            let stub = NostrEvent(
-                id: quotedId, pubkey: address?.pubkey ?? quotedAuthor, kind: address?.kind ?? 1,
-                createdAt: 0, tags: address.map { [["d", $0.dTag]] } ?? [], content: "", sig: ""
-            )
-            mode = .quote(stub)
+                mode = .reply(parent: parentStub, root: rootStub)
+            } else if let quoteTag = draft.tags.first(where: { $0.count >= 2 && $0[0] == "q" }) {
+                let quotedId = quoteTag[1]
+                restoredQuoteRelayHint = quoteTag.count >= 3
+                    ? RelayUrlValidator.sanitizePublicHint(quoteTag[2])
+                    : nil
+                let quotedAuthor: String = {
+                    if quoteTag.count >= 4, !quoteTag[3].isEmpty { return quoteTag[3] }
+                    return draft.tags.first(where: { $0.count >= 2 && $0[0] == "p" })?[1] ?? ""
+                }()
+                // An `a` tag means the quoted event is addressable (recipe, article):
+                // keep its kind and d-tag so the reopened draft still embeds `naddr`.
+                let address = draft.tags.first(where: { $0.count >= 2 && $0[0] == "a" })
+                    .flatMap { Nip18.parseCoordinate($0[1]) }
+                let stub = NostrEvent(
+                    id: quotedId, pubkey: address?.pubkey ?? quotedAuthor, kind: address?.kind ?? 1,
+                    createdAt: 0, tags: address.map { [["d", $0.dTag]] } ?? [], content: "", sig: ""
+                )
+                mode = .quote(stub)
+            }
         }
     }
 
@@ -1385,7 +1490,12 @@ final class ComposeViewModel {
         // hard-codes kind-1; needs the same treatment to keep gallery
         // drafts round-trippable across clients.
         let innerKind = determineKind()
-        var innerTags: [[String]] = buildBaseTags(kind: innerKind, materializedContent: materialized)
+        let tagHints = await resolveTagRelayHints()
+        var innerTags: [[String]] = buildBaseTags(
+            kind: innerKind,
+            materializedContent: materialized,
+            relayHints: tagHints
+        )
         // Strip `client` and the publish-time `imeta`; we rebuild `imeta` below from the
         // composer's `attachments` so reopening the draft restores the thumbnail row —
         // descriptions included, because `alt` hangs off the same slot.
@@ -1587,8 +1697,10 @@ final class ComposeViewModel {
 
         let kind = determineKind()
         let materialized = materializeMentions(content)
-        let tags = buildBaseTags(kind: kind, materializedContent: materialized)
-        let postContent = bodyForPublish(kind: kind, materialized: materialized)
+        let tagHints = await resolveTagRelayHints()
+        let tags = buildBaseTags(kind: kind, materializedContent: materialized, relayHints: tagHints)
+        let quoteHints = quoteRelayHintsForUri(primaryHint: tagHints.quoteHint)
+        let postContent = bodyForPublish(kind: kind, materialized: materialized, quoteRelayHints: quoteHints)
 
         // Scheduled posts go to the scheduler API synchronously — the sheet
         // stays open until it answers. PoW + scheduling don't mix (mining
@@ -1605,7 +1717,7 @@ final class ComposeViewModel {
         // snapshot travels with the draft so a rejected or stopped publish can
         // put the composer back the way the user left it.
         let createdAt = NostrClock.now()
-        let relayTargets = await resolvePublishRelays()
+        let relayTargets = await resolvePublishRelays(tags: tags)
         let draft = PreparedDraft(
             kind: kind,
             tags: tags,
@@ -1738,7 +1850,7 @@ final class ComposeViewModel {
         // would just be deduplicated against the canonical set.
         var extras: [[String]] = []
         var existingP = Set<String>()
-        for tag in Nip10.buildReplyTags(replyTo: parent, relayHint: "") where tag.count >= 2 && tag[0] == "p" {
+        for tag in Nip10.buildReplyTags(replyTo: parent, relayHint: "", root: root) where tag.count >= 2 && tag[0] == "p" {
             existingP.insert(tag[1])
         }
         for mention in mentions where !existingP.contains(mention.pubkey) {
@@ -1788,10 +1900,17 @@ final class ComposeViewModel {
     /// so the kind and the tags can never disagree — a kind-1111 carrying
     /// NIP-10 `e`/`p` tags (or a kind-1 carrying `I`/`K`) would be malformed
     /// either way. It is recomputed on each access; nothing is cached.
-    private var nip22ReplyTags: [[String]]? {
+    private func nip22ReplyTags(
+        relayHint: String = "",
+        rootRelayHint: String? = nil
+    ) -> [[String]]? {
         guard !pollEnabled, !galleryMode else { return nil }
         guard case .reply(let parent, _) = mode else { return nil }
-        return Nip22.buildReplyTags(to: parent, relayHint: "")
+        return Nip22.buildReplyTags(
+            to: parent,
+            relayHint: relayHint,
+            rootRelayHint: rootRelayHint
+        )
     }
 
     /// Internal (not private) so `ComposeReplyKindTests` can assert the
@@ -1804,7 +1923,7 @@ final class ComposeViewModel {
         // NIP-22 forbids answering a comment with a kind-1: the reply has to
         // stay kind-1111 so it keeps the parent's root scope — the thing
         // every comment-aware client uses to find the branch again.
-        if nip22ReplyTags != nil { return Nip22.kindComment }
+        if nip22ReplyTags() != nil { return Nip22.kindComment }
         guard galleryMode else { return 1 }
         if attachments.contains(where: { $0.isVideo }) {
             // Pick orientation from the first video.
@@ -1821,13 +1940,20 @@ final class ComposeViewModel {
     /// `attachments` order (the single authoritative ordering). For gallery
     /// events the body is just the caption — upload URLs ride in `imeta`
     /// tags instead.
-    private func bodyForPublish(kind: Int, materialized: String) -> String {
+    private func bodyForPublish(
+        kind: Int,
+        materialized: String,
+        quoteRelayHints: [String] = []
+    ) -> String {
         let trimmed = Self.trimTrailingBlankLines(materialized)
         switch kind {
         case Nip68.kindPicture, Nip71.kindVideoHorizontal, Nip71.kindVideoVertical:
             return trimmed
         default:
-            return appendQuoteUri(to: AttachmentModel.composeNoteContent(text: trimmed, media: attachments))
+            return appendQuoteUri(
+                to: AttachmentModel.composeNoteContent(text: trimmed, media: attachments),
+                quoteRelayHints: quoteRelayHints
+            )
         }
     }
 
@@ -1948,9 +2074,113 @@ final class ComposeViewModel {
     /// In `.quote` mode the embedded `nostr:nevent…` reference is hidden from the
     /// editor and spliced onto the end of the body at publish time, so the user
     /// types their commentary in an empty composer instead of around a 60-char URI.
-    private func appendQuoteUri(to body: String) -> String {
+    private func appendQuoteUri(to body: String, quoteRelayHints: [String] = []) -> String {
         guard case .quote(let event) = mode else { return body }
-        return Nip18.appendQuoteUri(content: body, quoting: event)
+        return Nip18.appendQuoteUri(content: body, quoting: event, relayHints: quoteRelayHints)
+    }
+
+    private func quoteRelayHintsForUri(primaryHint: String) -> [String] {
+        guard case .quote(let event) = mode else { return [] }
+        return RelayHintResolver.publicHints(
+            forEventId: event.id,
+            authorPubkey: event.pubkey,
+            primaryHint: primaryHint,
+            limit: 2
+        )
+    }
+
+    private func cachedTagRelayHints() -> ResolvedTagHints {
+        switch mode {
+        case .new:
+            return ResolvedTagHints()
+        case .reply(let parent, let root):
+            let parentHint = RelayHintResolver.cachedHint(
+                forEventId: parent.id,
+                authorPubkey: parent.pubkey,
+                fallbackHint: restoredParentRelayHint
+            )
+            let rootHint: String?
+            if Nip22.isComment(parent) {
+                if let upstream = Nip22.rootRelayHint(of: parent) {
+                    rootHint = upstream
+                } else if let rootEventId = Nip22.rootEventId(of: parent) {
+                    let hint = RelayHintResolver.cachedHint(
+                        forEventId: rootEventId,
+                        authorPubkey: Nip22.rootAuthor(of: parent),
+                        fallbackHint: restoredRootRelayHint
+                    )
+                    rootHint = hint.isEmpty ? nil : hint
+                } else if let rootCoord = Nip22.rootAddress(of: parent) {
+                    let rootAuthor = Nip22.rootAuthor(of: parent) ?? Nip18.parseCoordinate(rootCoord)?.pubkey
+                    let hint = RelayHintResolver.cachedHint(
+                        forEventId: "",
+                        authorPubkey: rootAuthor,
+                        fallbackHint: restoredRootRelayHint
+                    )
+                    rootHint = hint.isEmpty ? nil : hint
+                } else {
+                    rootHint = nil
+                }
+            } else {
+                let existingRootId = Nip10.rootId(of: parent)
+                let effectiveRootId: String? = {
+                    if let existingRootId, existingRootId != parent.id { return existingRootId }
+                    if let root, !root.id.isEmpty, root.id != parent.id { return root.id }
+                    return nil
+                }()
+                if let rootId = effectiveRootId {
+                    if let upstream = Nip10.rootRelayHint(of: parent) {
+                        rootHint = upstream
+                    } else {
+                        let rootAuthor: String? = {
+                            if let root, root.id == rootId, !root.pubkey.isEmpty { return root.pubkey }
+                            return Nip10.rootAuthorPubkey(of: parent)
+                        }()
+                        let hint = RelayHintResolver.cachedHint(
+                            forEventId: rootId,
+                            authorPubkey: rootAuthor,
+                            fallbackHint: restoredRootRelayHint
+                        )
+                        rootHint = hint.isEmpty ? nil : hint
+                    }
+                } else {
+                    rootHint = nil
+                }
+            }
+            return ResolvedTagHints(parentHint: parentHint, rootHint: rootHint, quoteHint: "")
+        case .quote(let q):
+            let quoteHint = RelayHintResolver.cachedHint(
+                forEventId: q.id,
+                authorPubkey: q.pubkey,
+                fallbackHint: restoredQuoteRelayHint
+            )
+            return ResolvedTagHints(parentHint: "", rootHint: nil, quoteHint: quoteHint)
+        }
+    }
+
+    private func resolveTagRelayHints() async -> ResolvedTagHints {
+        switch mode {
+        case .new:
+            return ResolvedTagHints()
+        case .reply(let parent, let root):
+            let resolved = await RelayHintResolver.resolveReplyHints(
+                parent: parent,
+                root: root,
+                fallbackParentHint: restoredParentRelayHint,
+                fallbackRootHint: restoredRootRelayHint
+            )
+            return ResolvedTagHints(
+                parentHint: resolved.parentHint,
+                rootHint: resolved.rootHint,
+                quoteHint: ""
+            )
+        case .quote(let q):
+            let quoteHint = await RelayHintResolver.resolveHint(
+                for: q,
+                fallbackHint: restoredQuoteRelayHint
+            )
+            return ResolvedTagHints(parentHint: "", rootHint: nil, quoteHint: quoteHint)
+        }
     }
 
     /// Content as it would appear in the published note, including any spliced
@@ -2052,7 +2282,12 @@ final class ComposeViewModel {
 
     /// Internal (not private) for the same reason as `determineKind`: the
     /// reply tag set is worth asserting without publishing.
-    func buildBaseTags(kind: Int, materializedContent: String) -> [[String]] {
+    func buildBaseTags(
+        kind: Int,
+        materializedContent: String,
+        relayHints: ResolvedTagHints? = nil
+    ) -> [[String]] {
+        let effectiveHints = relayHints ?? cachedTagRelayHints()
         var tags: [[String]] = []
 
         // Reply / quote contextual tags.
@@ -2065,27 +2300,24 @@ final class ComposeViewModel {
             // instead of NIP-10 threading. NIP-10 tags here would detach the
             // branch from the root — for an external root they can't express
             // it at all, and for an event root `#E` readers lose the reply.
-            if let commentTags = nip22ReplyTags {
+            if let commentTags = nip22ReplyTags(
+                relayHint: effectiveHints.parentHint,
+                rootRelayHint: effectiveHints.rootHint
+            ) {
                 tags.append(contentsOf: commentTags)
                 break
             }
-            if let root {
-                tags.append(["e", root.id, "", "root"])
-                if root.id != parent.id {
-                    tags.append(["e", parent.id, "", "reply"])
-                }
-            } else {
-                tags.append(["e", parent.id, "", "reply"])
-            }
-            // Re-emit every distinct `p` tag carried in the parent so everyone
-            // already in the thread stays notified, then the parent author.
-            // (Mirrors the private-reply path.) Without the carry-forward we'd
-            // only tag the direct parent author, so a reply to a note that
-            // itself p-tagged others silently drops them — e.g. A↔B then B
-            // replying to B's own note would lose A.
-            tags.append(contentsOf: Nip10.participantTags(replyingTo: parent))
+            tags.append(contentsOf: Nip10.buildReplyTags(
+                replyTo: parent,
+                relayHint: effectiveHints.parentHint,
+                root: root,
+                rootRelayHint: effectiveHints.rootHint
+            ))
         case .quote(let q):
-            tags.append(contentsOf: Nip18.buildQuoteTags(event: q))
+            tags.append(contentsOf: Nip18.buildQuoteTags(
+                event: q,
+                relayHint: effectiveHints.quoteHint
+            ))
         }
 
         // Mentioned `p` tags from inline mentions, not already present.
@@ -2345,22 +2577,69 @@ final class ComposeViewModel {
         return cleaned.isEmpty ? "user" : cleaned
     }
 
-    private func resolvePublishRelays() async -> [String] {
-        var relays = Set(await RelayListRepository.shared.getWriteRelays(signingKeypair.pubkey))
-
+    private func resolvePublishRelays(tags: [[String]]) async -> [String] {
+        let ownWrites = await RelayListRepository.shared.getWriteRelays(signingKeypair.pubkey)
+        var extraPubkeys: [String] = []
         switch mode {
         case .new:
             break
-        case .reply(let parent, _):
-            let authorReads = await RelayListRepository.shared.getReadRelays(parent.pubkey)
-            relays.formUnion(authorReads)
+        case .reply(let parent, let root):
+            extraPubkeys.append(parent.pubkey)
+            if let root, !root.pubkey.isEmpty {
+                extraPubkeys.append(root.pubkey)
+            }
         case .quote(let q):
-            let authorReads = await RelayListRepository.shared.getReadRelays(q.pubkey)
-            relays.formUnion(authorReads)
+            extraPubkeys.append(q.pubkey)
         }
 
-        if !relays.isEmpty { return Array(relays) }
-        return topWriteRelays()
+        let participants = RelayRouting.participantPubkeys(
+            fromTags: tags,
+            extraPubkeys: extraPubkeys,
+            excluding: signingKeypair.pubkey
+        )
+
+        var participantReads: [[String]] = []
+        var uncachedParticipants: [String] = []
+        for pk in participants {
+            if let cached = RelayListRepository.shared.cachedReadRelays(pk) {
+                participantReads.append(cached)
+            } else {
+                uncachedParticipants.append(pk)
+            }
+        }
+
+        if !uncachedParticipants.isEmpty {
+            let fetched = await withTaskGroup(of: [String].self) { group in
+                for pk in uncachedParticipants {
+                    group.addTask {
+                        await withTaskGroup(of: [String]?.self) { race in
+                            race.addTask {
+                                await RelayListRepository.shared.getReadRelays(pk)
+                            }
+                            race.addTask {
+                                try? await Task.sleep(nanoseconds: 2_000_000_000)
+                                return nil
+                            }
+                            let first = await race.next() ?? nil
+                            race.cancelAll()
+                            return first ?? []
+                        }
+                    }
+                }
+                var collected: [[String]] = []
+                for await reads in group where !reads.isEmpty {
+                    collected.append(reads)
+                }
+                return collected
+            }
+            participantReads.append(contentsOf: fetched)
+        }
+
+        return RelayRouting.composePublishRelays(
+            ownWriteRelays: ownWrites,
+            fallbackWriteRelays: topWriteRelays(),
+            participantReadRelays: participantReads
+        )
     }
 
     private func topWriteRelays() -> [String] {

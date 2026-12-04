@@ -26,20 +26,29 @@ struct NoteReviewReplyPublisherTests {
         sig: String(repeating: "0", count: 128)
     )
 
-    /// Recording transport with scripted relays / accepts.
+    /// Recording transport with scripted relays / accepts / hints.
     private final class FakeTransport: NoteReviewReplyTransport {
         let relaySet: [String]
         let accepted: [String]
+        let scriptedHints: (parentHint: String, rootHint: String?)
         var resolved: [(parent: String, author: String)] = []
         var broadcasts: [(id: String, relays: [String], timeout: TimeInterval)] = []
         var persisted: [String] = []
-        init(relays: [String], accepted: [String]) {
+        init(
+            relays: [String],
+            accepted: [String],
+            hints: (parentHint: String, rootHint: String?) = ("", nil)
+        ) {
             self.relaySet = relays
             self.accepted = accepted
+            self.scriptedHints = hints
         }
         func relays(for parent: NostrEvent, author: String) async -> [String] {
             resolved.append((parent.id, author))
             return relaySet
+        }
+        func relayHints(for parent: NostrEvent) async -> (parentHint: String, rootHint: String?) {
+            scriptedHints
         }
         func broadcast(_ event: NostrEvent, to relays: [String], timeout: TimeInterval) async -> [String] {
             broadcasts.append((event.id, relays, timeout))
@@ -57,9 +66,36 @@ struct NoteReviewReplyPublisherTests {
         var expected = Nip10.buildReplyTags(replyTo: Self.parent, relayHint: "")
         if let client = NostrEvent.clientTagIfEnabled() { expected.append(client) }
         #expect(tags == expected)
-        #expect(tags.contains(["e", Self.parent.id, "", "root"]))
+        #expect(tags.contains(["e", Self.parent.id, "", "root", Self.parent.pubkey]))
         #expect(tags.contains(["p", String(repeating: "ef", count: 32)]))
         #expect(tags.contains(["p", Self.parent.pubkey]))
+    }
+
+    @Test func publish_includesSanitizedRelayHintFromTransport_andRejectsPrivateHint() async throws {
+        let keypair = try Self.keypair()
+        let publicTrace = FakeTransport(
+            relays: ["wss://relay.primal.net"],
+            accepted: ["wss://relay.primal.net"],
+            hints: ("wss://relay.primal.net/", nil)
+        )
+        let publicOutcome = await publisher(publicTrace)
+            .publish(content: "great dish", parent: Self.parent, keypair: keypair)
+        guard case .published(let publicEvent) = publicOutcome else {
+            Issue.record("expected published, got \(publicOutcome)"); return
+        }
+        #expect(publicEvent.tags.contains(["e", Self.parent.id, "wss://relay.primal.net", "root", Self.parent.pubkey]))
+
+        let privateTrace = FakeTransport(
+            relays: ["wss://relay.primal.net"],
+            accepted: ["wss://relay.primal.net"],
+            hints: ("wss://pantry.zap.cooking", nil)
+        )
+        let privateOutcome = await publisher(privateTrace)
+            .publish(content: "no leak", parent: Self.parent, keypair: keypair)
+        guard case .published(let privateEvent) = privateOutcome else {
+            Issue.record("expected published, got \(privateOutcome)"); return
+        }
+        #expect(privateEvent.tags.contains(["e", Self.parent.id, "", "root", Self.parent.pubkey]))
     }
 
     @Test func emptyRelaySet_isFailed_withNoBroadcastAndNoPersist() async throws {

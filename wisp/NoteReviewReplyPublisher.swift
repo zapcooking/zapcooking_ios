@@ -52,6 +52,14 @@ protocol NoteReviewReplyTransport {
     func broadcast(_ event: NostrEvent, to relays: [String], timeout: TimeInterval) async -> [String]
     /// Local bookkeeping after an accept.
     func persist(_ event: NostrEvent) async
+    /// Resolve validated public `wss://` relay hints for `parent` and its root, if any.
+    func relayHints(for parent: NostrEvent) async -> (parentHint: String, rootHint: String?)
+}
+
+extension NoteReviewReplyTransport {
+    func relayHints(for parent: NostrEvent) async -> (parentHint: String, rootHint: String?) {
+        ("", nil)
+    }
 }
 
 /// Production transport: `ThreadViewModel`'s reply relay rule,
@@ -67,6 +75,10 @@ struct RelayReplyTransport: NoteReviewReplyTransport {
 
     func persist(_ event: NostrEvent) async {
         await EventStore.shared.persist([event])
+    }
+
+    func relayHints(for parent: NostrEvent) async -> (parentHint: String, rootHint: String?) {
+        await RelayHintResolver.resolveReplyHints(parent: parent)
     }
 }
 
@@ -88,8 +100,16 @@ struct RelayNoteReviewReplyPublisher: NoteReviewReplyPublishing {
     /// The exact tag set the thread composer emits for a plain public reply:
     /// NIP-10 reply tags, then the NIP-89 client tag when the preference
     /// allows. Pure — pinned against `Nip10.buildReplyTags` by the tests.
-    nonisolated static func replyTags(parent: NostrEvent) -> [[String]] {
-        var tags = Nip10.buildReplyTags(replyTo: parent, relayHint: "")
+    nonisolated static func replyTags(
+        parent: NostrEvent,
+        relayHint: String = "",
+        rootRelayHint: String? = nil
+    ) -> [[String]] {
+        var tags = Nip10.buildReplyTags(
+            replyTo: parent,
+            relayHint: relayHint,
+            rootRelayHint: rootRelayHint
+        )
         if let clientTag = NostrEvent.clientTagIfEnabled() { tags.append(clientTag) }
         return tags
     }
@@ -125,7 +145,12 @@ struct RelayNoteReviewReplyPublisher: NoteReviewReplyPublishing {
     func publish(content: String, parent: NostrEvent, keypair: Keypair) async -> NoteReviewPublishOutcome {
         // A watch-only / empty key cannot sign — "your signer, not the relays".
         if !Signer.canSign(keypair) { return .signRejected }
-        let tags = Self.replyTags(parent: parent)
+        let hints = await transport.relayHints(for: parent)
+        let tags = Self.replyTags(
+            parent: parent,
+            relayHint: hints.parentHint,
+            rootRelayHint: hints.rootHint
+        )
         let signed: NostrEvent
         do {
             signed = try await Signer.sign(

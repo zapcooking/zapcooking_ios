@@ -18,11 +18,15 @@ enum RecipeShare {
     /// event.
     static let maxRelayHints = 2
 
-    /// `naddr` for the event, with up to `maxRelayHints` relays it was seen on.
+    /// `naddr` for the event, with up to `maxRelayHints` validated public `wss://` relays.
     static func naddr(for event: NostrEvent) -> String? {
         naddr(
             for: event,
-            relays: NoteSourceTracker.shared.relays(for: event.id)
+            relays: RelayHintResolver.publicHints(
+                forEventId: event.id,
+                authorPubkey: event.pubkey,
+                limit: maxRelayHints
+            )
         )
     }
 
@@ -30,11 +34,19 @@ enum RecipeShare {
     /// without the tracker singleton.
     static func naddr(for event: NostrEvent, relays: [String]) -> String? {
         let dTag = event.tags.first(where: { $0.count >= 2 && $0[0] == "d" })?[1] ?? ""
+        var seen = Set<String>()
+        var publicRelays: [String] = []
+        for raw in relays {
+            guard publicRelays.count < maxRelayHints,
+                  let clean = RelayUrlValidator.sanitizePublicHint(raw),
+                  seen.insert(clean).inserted else { continue }
+            publicRelays.append(clean)
+        }
         return Nip19.naddrEncode(
             kind: event.kind,
             pubkeyHex: event.pubkey,
             dTag: dTag,
-            relays: Array(relays.prefix(maxRelayHints))
+            relays: publicRelays
         )
     }
 

@@ -268,19 +268,19 @@ final class LiveStreamViewModel: EmojiComposing {
         isSending = true
         defer { isSending = false }
 
-        var tags: [[String]] = [
-            ["a", aTagValue, chatRelays.first ?? ""],
-            ["p", hostPubkey]
-        ]
+        let streamHint = RelayUrlValidator.firstPublicHint(in: chatRelays)
         let replyId = replyTarget?.id
-        if let reply = replyTarget {
-            tags.append(["e", reply.id, "", "reply"])
+        let replyInfo: (id: String, pubkey: String)? = replyTarget.map {
+            (id: $0.id, pubkey: $0.senderPubkey)
         }
-        appendMentionPTags(content: text, into: &tags)
-        tags.append(contentsOf: EmojiShortcode.emojiTags(in: text))
-        if let client = NostrEvent.clientTagIfEnabled() {
-            tags.append(client)
-        }
+        let tags = Nip53.buildChatMessageTags(
+            aTagValue: aTagValue,
+            hostPubkey: hostPubkey,
+            streamRelayHint: streamHint,
+            replyTo: replyInfo,
+            mentionPubkeys: extractMentionPubkeys(content: text),
+            emojiTags: EmojiShortcode.emojiTags(in: text)
+        )
 
         let event: NostrEvent
         do {
@@ -323,15 +323,13 @@ final class LiveStreamViewModel: EmojiComposing {
             emoji: emoji
         )
 
-        var tags: [[String]] = [
-            ["e", messageId],
-            ["p", targetPubkey],
-            ["a", aTagValue],
-            ["k", String(Nip53.kindLiveChatMessage)]
-        ]
-        if let client = NostrEvent.clientTagIfEnabled() {
-            tags.append(client)
-        }
+        let streamHint = RelayUrlValidator.firstPublicHint(in: chatRelays)
+        let tags = Nip53.buildChatReactionTags(
+            aTagValue: aTagValue,
+            messageId: messageId,
+            targetPubkey: targetPubkey,
+            streamRelayHint: streamHint
+        )
 
         let event: NostrEvent
         do {
@@ -365,32 +363,28 @@ final class LiveStreamViewModel: EmojiComposing {
             ordered.append(contentsOf: board.scoredRelays.prefix(3).map(\.url))
         }
         var seen = Set<String>()
-        chatRelays = ordered.filter { url in
-            guard url.hasPrefix("wss://") else { return false }
-            return seen.insert(url).inserted
+        chatRelays = ordered.compactMap { url in
+            guard let clean = RelayUrlValidator.sanitizePublicHint(url) else { return nil }
+            return seen.insert(clean).inserted ? clean : nil
         }
         if chatRelays.count > 10 {
             chatRelays = Array(chatRelays.prefix(10))
         }
     }
 
-    private func appendMentionPTags(content: String, into tags: inout [[String]]) {
+    private func extractMentionPubkeys(content: String) -> [String] {
         let pattern = "nostr:(npub1[a-z0-9]+|nprofile1[a-z0-9]+)"
-        guard let regex = try? NSRegularExpression(pattern: pattern, options: []) else { return }
+        guard let regex = try? NSRegularExpression(pattern: pattern, options: []) else { return [] }
         let nsRange = NSRange(content.startIndex..<content.endIndex, in: content)
+        var out: [String] = []
         regex.enumerateMatches(in: content, options: [], range: nsRange) { match, _, _ in
             guard let match, let range = Range(match.range, in: content) else { return }
             let uri = String(content[range])
             guard let data = Nip19.decodeNostrUri(uri) else { return }
-            let pubkey: String?
-            switch data {
-            case .profileRef(let pk, _): pubkey = pk
-            default: pubkey = nil
-            }
-            guard let pubkey else { return }
-            if !tags.contains(where: { $0.count >= 2 && $0[0] == "p" && $0[1] == pubkey }) {
-                tags.append(["p", pubkey])
+            if case .profileRef(let pk, _) = data {
+                out.append(pk)
             }
         }
+        return out
     }
 }

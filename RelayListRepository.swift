@@ -92,6 +92,21 @@ final class RelayListRepository {
         return nil
     }
 
+    /// Synchronous strict NIP-65 `write`-relay lookup against the in-memory +
+    /// UserDefaults cache only (no network, no read-relay fallback). Returns `nil`
+    /// on a cold cache miss, or the cached write list (which may be empty if the
+    /// author only declared read relays).
+    func cachedStrictWriteRelays(_ pubkey: String) -> [String]? {
+        if let entry = cache[pubkey] {
+            return entry.write
+        }
+        if let entry = loadFromDefaults(pubkey) {
+            cache[pubkey] = entry
+            return entry.write
+        }
+        return nil
+    }
+
     /// Synchronous kind-10050 lookup against the in-memory + UserDefaults cache
     /// only (no network). Returns `nil` on a cold miss (never queried), or the
     /// cached list — which may be `[]` if a negative result was previously cached.

@@ -49,7 +49,7 @@ struct Nip18AddressableQuoteTests {
     @Test func recipeQuoteTags_haveQPAndCoordinate() {
         let event = Self.recipe()
         let tags = Nip18.buildQuoteTags(event: event)
-        #expect(tags.contains(["q", event.id, ""]))
+        #expect(tags.contains(["q", event.id, "", event.pubkey]))
         #expect(tags.contains(["p", event.pubkey]))
         #expect(tags.contains(["a", "30023:\(event.pubkey):\(RecipeParser.dTag(event))"]))
     }
