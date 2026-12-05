@@ -55,6 +55,10 @@ final class NotificationsViewModel {
     @ObservationIgnored private let profileRepo = ProfileRepository.shared
     @ObservationIgnored private var started = false
     @ObservationIgnored private var spamScoringInflight: Set<String> = []
+    /// Background lookup for engagement whose target the repository does not
+    /// know yet. Its relay set follows `ownWriteRelays` + `notifRelays`.
+    @ObservationIgnored private let targetSource = RelayNotificationTargetSource()
+    @ObservationIgnored private var targetResolver: NotificationTargetResolver?
 
     static let fallbackRelays = [
         "wss://relay.primal.net",
@@ -121,8 +125,11 @@ final class NotificationsViewModel {
             if !item.isPrivate, !item.isPrivateZap,
                !SafetyFilter.shared.isWotQualified(item.actorPubkey) { continue }
             if !allowed.contains(NotificationFilter.bucket(for: item.kind)) { continue }
-            if item.kind == .zap && !item.referencedEventId.isEmpty {
-                let key = "\(item.actorPubkey)|\(item.referencedEventId)"
+            // A zap that named my coordinate and no event id folds on the
+            // coordinate instead.
+            let zapTarget = item.referencedEventId.isEmpty ? (item.referencedCoordinate ?? "") : item.referencedEventId
+            if item.kind == .zap && !zapTarget.isEmpty {
+                let key = "\(item.actorPubkey)|\(zapTarget)"
                 if let idx = zapIndexByKey[key] {
                     result[idx].mergedZaps.append(item)
                 } else {
@@ -154,6 +161,7 @@ final class NotificationsViewModel {
         // to the default relay list. We refresh in the background and reopen subs only if the
         // resolved set actually differs.
         primeRelaySetsFromCache()
+        installTargetResolver()
         openSubscriptions()
         startRearmCycle()
         startDmObservation()
@@ -174,6 +182,7 @@ final class NotificationsViewModel {
             let beforeRelays = Set(self.notifRelays)
             let beforeIds = self.repo.selfEventIds
             await self.resolveRelaySets()
+            self.updateTargetSourceRelays()
             await self.refreshSelfEventIds()
             let relaysChanged = Set(self.notifRelays) != beforeRelays
             let idsChanged = self.repo.selfEventIds != beforeIds
@@ -199,6 +208,26 @@ final class NotificationsViewModel {
             if SafetyFilter.shared.shouldDrop(event: e, context: .notifications) { continue }
             _ = repo.ingest(e, relayUrl: "", isFromDmRelay: false, persist: false)
         }
+        // Votes on my polls, which the query above cannot find (a vote need
+        // not p-tag me). `ingest` folds them into the per-poll row.
+        let votes = await EventStore.shared.loadPollVotes(pollIds: selfIds, limit: 500)
+        for e in votes {
+            _ = repo.ingest(e, relayUrl: "", isFromDmRelay: false, persist: false)
+        }
+    }
+
+    /// Give the repository its resolver for this account, looking targets up
+    /// where the user's own posts live.
+    private func installTargetResolver() {
+        updateTargetSourceRelays()
+        let resolver = NotificationTargetResolver(me: keypair.pubkey, repository: repo, source: targetSource)
+        targetResolver = resolver
+        repo.targetResolver = resolver
+    }
+
+    private func updateTargetSourceRelays() {
+        var seen = Set<String>()
+        targetSource.relays = (ownWriteRelays + notifRelays).filter { seen.insert($0).inserted }
     }
 
     /// Synchronous relay-set seeding from local caches. Lets `openSubscriptions()` run on the
@@ -232,6 +261,9 @@ final class NotificationsViewModel {
         subQuotesQtag?.cancel(); subQuotesQtag = nil
         subDmZaps?.cancel(); subDmZaps = nil
         subPollVotes?.cancel(); subPollVotes = nil
+        targetResolver?.cancel()
+        if repo.targetResolver === targetResolver { repo.targetResolver = nil }
+        targetResolver = nil
     }
 
     func refresh() async {
@@ -408,47 +440,64 @@ final class NotificationsViewModel {
         for r in ownWriteRelays { relays.insert(r) }
         for r in notifRelays { relays.insert(r) }
         for r in Self.fallbackRelays { relays.insert(r) }
-        let filter = NostrFilter(
-            kinds: [1, Nip22.kindComment, Nip88.kindPoll, Nip69.kindZapPoll],
-            authors: [keypair.pubkey],
-            limit: 100
+        // One query per group of kinds, each with its own limit, so a busy
+        // note history cannot crowd recipes, media posts or polls out of a
+        // single shared limit.
+        let relayList = Array(relays)
+        let author = [keypair.pubkey]
+        async let notes = RelayPool.query(
+            relays: relayList,
+            filter: NostrFilter(kinds: NotificationOwnership.noteKinds, authors: author, limit: 200),
+            timeout: 6
         )
-        let events = await RelayPool.query(relays: Array(relays), filter: filter, timeout: 6)
+        async let polls = RelayPool.query(
+            relays: relayList,
+            filter: NostrFilter(kinds: NotificationOwnership.pollKinds, authors: author, limit: 50),
+            timeout: 6
+        )
+        async let published = RelayPool.query(
+            relays: relayList,
+            filter: NostrFilter(kinds: NotificationOwnership.publishedKinds, authors: author, limit: 100),
+            timeout: 6
+        )
+        let events = await notes + polls + published
         // Cache the poll events themselves so an incoming `.pollVote` notification
         // (the gate is `selfEventIds.contains(pollId)`, the exact set fetched here)
         // can resolve the voter's selected-option label in the collapsed row.
         for e in events where e.kind == Nip88.kindPoll || e.kind == Nip69.kindZapPoll {
             repo.cacheReferencedEvent(e)
         }
-        // Union with whatever the cache had so we don't shrink the horizon if a relay temporarily
-        // returned a partial set.
-        let before = repo.selfEventIds
-        var ids = before
-        for e in events { ids.insert(e.id) }
-        // Cap at the most recent 100 by createdAt so the e-tag filter payload stays bounded.
-        var ranked = events
-        ranked.sort { $0.createdAt > $1.createdAt }
-        let top = ranked.prefix(100).map(\.id)
-        for id in top { ids.insert(id) }
-        if ids.count > 200 {
-            // Keep the most recent 100 from this fetch + drop older cached ids.
-            ids = Set(top)
-        }
         // Restore local synthetic kind-1 events (gift-wrap-materialized private
         // replies the user authored). These never exist on any relay as signed
         // kind-1s, so the network query above can't find them — but their ids
         // must be in `selfEventIds` for `classifyZap` / `classifyReaction` /
         // `classifyKind1` to recognize incoming notifications targeting them.
-        // Done AFTER the cap so the cap can't evict private rumors when the
-        // user has a large public-event history.
+        // Added AFTER the cap so the cap can't evict private rumors when the
+        // user has a large public-event history. Loaded before the merge so
+        // nothing suspends between reading the known set and writing it back
+        // (an id learned in that gap would be lost).
         let localOwn = await EventStore.shared.loadRecentByAuthor(
             pubkey: keypair.pubkey, kinds: [1, Nip22.kindComment], limit: 200
         )
-        for e in localOwn where PrivateInteractionStore.shared.contains(e.id) {
-            ids.insert(e.id)
+        // Fold the fetch into what is already known and keep the most recent.
+        // A partial answer from a relay, or a fetch that reaches less far back
+        // than an earlier one, never shrinks the horizon, and ids learned at
+        // publish time stay.
+        let before = repo.selfEventIds
+        var fetched: [String: Int] = [:]
+        for e in events where e.pubkey == keypair.pubkey {
+            fetched[e.id] = e.createdAt
         }
-        repo.selfEventIds = ids
-        repo.persistSelfEventIds()
+        var refs = NotificationOwnership.mergeSelfEventIds(
+            before: repo.selfEventRefs,
+            fetched: fetched,
+            cap: NotificationOwnership.selfEventCap
+        )
+        for e in localOwn where PrivateInteractionStore.shared.contains(e.id) {
+            refs[e.id] = e.createdAt
+        }
+        let ids = Set(refs.keys)
+        repo.setSelfEvents(refs)
         // Promote any in-memory `.mention` rows whose source event now matches
         // a freshly-known self id to `.reply` / `.quote`. Cheap when nothing
         // grew (early-out on equal sets) but essential when the warm-load /
@@ -491,7 +540,7 @@ final class NotificationsViewModel {
         async let pTagged: [NostrEvent] = RelayPool.query(relays: notifRelays, filter: filter, timeout: 8)
 
         // Poll-vote backfill: kind 1018 events e-tagged at any of our recent polls.
-        let selfPollIds = Array(repo.selfEventIds.prefix(100))
+        let selfPollIds = repo.recentSelfEventIds(limit: 100)
         let pollVotes: [NostrEvent]
         if !selfPollIds.isEmpty {
             let pollVoteFilter = NostrFilter(
@@ -598,7 +647,7 @@ final class NotificationsViewModel {
     private func openSubscriptions() {
         guard !notifRelays.isEmpty else { return }
         let pubkey = keypair.pubkey
-        let selfIds = Array(repo.selfEventIds.prefix(100))
+        let selfIds = repo.recentSelfEventIds(limit: 100)
 
         let f1 = NostrFilter(kinds: [1, Nip22.kindComment, 6, 7, 9735], pTags: [pubkey], limit: 300)
         subNotif = RelayPool.subscribe(relays: notifRelays, filter: f1, id: "notif")
@@ -729,6 +778,7 @@ final class NotificationsViewModel {
                 let beforeRelays = Set(self.notifRelays)
                 let beforeIds = self.repo.selfEventIds
                 await self.resolveRelaySets()
+                self.updateTargetSourceRelays()
                 await self.refreshSelfEventIds()
                 let relaysChanged = Set(self.notifRelays) != beforeRelays
                 let idsChanged = self.repo.selfEventIds != beforeIds

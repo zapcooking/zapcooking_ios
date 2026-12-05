@@ -403,6 +403,32 @@ actor EventStore {
         }
     }
 
+    /// Cached kind-1018 poll responses that vote on one of `pollIds`, newest
+    /// first. Its own query, keyed on the poll id: a vote need not name the
+    /// poll's author in a `p` tag, so `loadNotifications`' pubkey pre-filter
+    /// cannot find it. Without this a vote notified once and was gone after
+    /// the next launch, although it was on disk.
+    func loadPollVotes(pollIds: Set<String>, limit: Int = 500) -> [NostrEvent] {
+        guard let box = ensureBox(), !pollIds.isEmpty else { return [] }
+        do {
+            let query = try box.query { EventEntity.kind == Nip88.kindPollResponse }
+                .ordered(by: EventEntity.createdAt, flags: .descending)
+                .build()
+            let candidates = try query.find(offset: 0, limit: 4000)
+            var out: [NostrEvent] = []
+            for entity in candidates {
+                guard let event = entity.toNostrEvent(),
+                      let pollId = Nip88.getPollEventId(event),
+                      pollIds.contains(pollId) else { continue }
+                out.append(event)
+                if out.count >= limit { break }
+            }
+            return out
+        } catch {
+            return []
+        }
+    }
+
     /// Latest createdAt across cached notification-relevant kinds for the given pubkey.
     /// Drives the `since` cursor on the live-relay backfill query.
     func newestNotificationTimestamp(pubkey: String, selfEventIds: Set<String>) -> Int? {
