@@ -2040,7 +2040,11 @@ struct PostCardView: View {
     }
 
     private func copyNoteId(_ target: NostrEvent) {
-        let relays = Array(NoteSourceTracker.shared.relays(for: target.id).prefix(2))
+        let relays = RelayHintResolver.publicHints(
+            forEventId: target.id,
+            authorPubkey: target.pubkey,
+            limit: 2
+        )
         guard let idBytes = Hex.decode(target.id) else { return }
         let authorBytes = Hex.decode(target.pubkey).map { Array($0) }
         guard let bech = Nip19.neventEncode(eventId32: Array(idBytes), relays: relays, author32: authorBytes) else { return }
@@ -2067,13 +2071,13 @@ struct PostCardView: View {
 
     /// Resolve the thread root for a reply to `target`. If `target` is itself a reply,
     /// build a minimal stub event for its NIP-10 `root` so ComposeView can emit a proper
-    /// `["e", root, "", "root"]` tag. If `target` is the root, return `target` directly.
+    /// `["e", root, relay, "root", author]` tag. If `target` is the root, return `target` directly.
     private func replyRootStub(for target: NostrEvent) -> NostrEvent? {
         guard let rootId = Nip10.rootId(of: target), rootId != target.id else {
             return target
         }
         return NostrEvent(
-            id: rootId, pubkey: "", kind: 1,
+            id: rootId, pubkey: Nip10.rootAuthorPubkey(of: target) ?? "", kind: 1,
             createdAt: 0, tags: [], content: "", sig: ""
         )
     }
@@ -2082,7 +2086,11 @@ struct PostCardView: View {
     /// `/{note1…}`. Returns nil (suppress Share) if neither encodes — never
     /// emit a raw-hex path the web `[nip19]` catch-all will not render.
     private func shareURI(for target: NostrEvent) -> String? {
-        let relays = Array(NoteSourceTracker.shared.relays(for: target.id).prefix(2))
+        let relays = RelayHintResolver.publicHints(
+            forEventId: target.id,
+            authorPubkey: target.pubkey,
+            limit: 2
+        )
         if let idBytes = Hex.decode(target.id),
            let authorBytes = Hex.decode(target.pubkey),
            let nevent = Nip19.neventEncode(eventId32: Array(idBytes), relays: relays, author32: Array(authorBytes)) {

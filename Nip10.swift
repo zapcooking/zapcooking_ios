@@ -34,28 +34,94 @@ nonisolated enum Nip10 {
         return eTags.last?[1]
     }
 
+    /// Validated public `wss://` relay hint from the event's NIP-10 root `e` tag, if any.
+    static func rootRelayHint(of event: NostrEvent) -> String? {
+        guard let root = existingRootETag(of: event), root.count >= 3 else { return nil }
+        return RelayUrlValidator.sanitizePublicHint(root[2])
+    }
+
+    /// Author pubkey carried in the 5th slot of the event's NIP-10 root `e` tag, if any.
+    static func rootAuthorPubkey(of event: NostrEvent) -> String? {
+        guard let root = existingRootETag(of: event),
+              root.count >= 5, !root[4].isEmpty else { return nil }
+        return root[4]
+    }
+
     /// Build the e/p tag set for a kind:1 reply to `replyTo`.
-    /// - If `replyTo` already participates in a thread (has a root marker), the new event keeps that
-    ///   root and marks `replyTo` as `reply`.
+    /// - If `replyTo` already participates in a thread (has a root marker or an explicit
+    ///   distinct `root` event was provided), the new event keeps that root and marks
+    ///   `replyTo` as `reply`.
     /// - Otherwise `replyTo` itself becomes the root.
-    /// Always re-emits every distinct `p` tag from the parent so the whole chain stays notified, plus
-    /// `replyTo.pubkey`.
-    static func buildReplyTags(replyTo: NostrEvent, relayHint: String = "") -> [[String]] {
+    /// - Relay hints are strictly validated public `wss://` URLs (private relays like
+    ///   `wss://pantry.zap.cooking` are rejected). Valid upstream `root[2]` hints are
+    ///   preserved before falling back to `rootRelayHint`.
+    /// - Emits the 5th-slot author pubkey `["e", id, relay, marker, author]` whenever
+    ///   the referenced event's author is known, omitting the 5th slot only when unknown.
+    /// - Always re-emits every distinct `p` tag from the parent so the whole chain stays
+    ///   notified, plus `replyTo.pubkey` (and `root` author if known).
+    static func buildReplyTags(
+        replyTo: NostrEvent,
+        relayHint: String = "",
+        root: NostrEvent? = nil,
+        rootRelayHint: String? = nil,
+        rootAuthorPubkey: String? = nil
+    ) -> [[String]] {
         var tags: [[String]] = []
+        let cleanParentHint = RelayUrlValidator.publicHintOrEmpty(relayHint)
 
-        let parentETags = eTagsExcludingMentions(replyTo)
-        let existingRoot = parentETags.first(where: { $0.count >= 4 && $0[3] == "root" })
-            ?? parentETags.first
+        let existingRoot = existingRootETag(of: replyTo)
+        let resolvedRootId: String? = {
+            if let existingRoot, !existingRoot[1].isEmpty, existingRoot[1] != replyTo.id {
+                return existingRoot[1]
+            }
+            if let root, !root.id.isEmpty, root.id != replyTo.id {
+                return root.id
+            }
+            return nil
+        }()
 
-        if let root = existingRoot, root[1] != replyTo.id {
-            let rootHint = root.count >= 3 ? root[2] : ""
-            tags.append(["e", root[1], rootHint, "root"])
-            tags.append(["e", replyTo.id, relayHint, "reply"])
+        var resolvedRootAuthor: String? = nil
+        if let rootId = resolvedRootId {
+            let upstreamHint: String? = {
+                guard let existingRoot, existingRoot[1] == rootId, existingRoot.count >= 3 else { return nil }
+                return RelayUrlValidator.sanitizePublicHint(existingRoot[2])
+            }()
+            let cleanRootHint = upstreamHint ?? RelayUrlValidator.publicHintOrEmpty(rootRelayHint)
+
+            resolvedRootAuthor = {
+                if let explicit = rootAuthorPubkey, !explicit.isEmpty { return explicit }
+                if let root, root.id == rootId, !root.pubkey.isEmpty { return root.pubkey }
+                if let existingRoot, existingRoot[1] == rootId, existingRoot.count >= 5, !existingRoot[4].isEmpty {
+                    return existingRoot[4]
+                }
+                return nil
+            }()
+
+            var rootTag = ["e", rootId, cleanRootHint, "root"]
+            if let author = resolvedRootAuthor {
+                rootTag.append(author)
+            }
+            tags.append(rootTag)
+
+            var replyTag = ["e", replyTo.id, cleanParentHint, "reply"]
+            if !replyTo.pubkey.isEmpty {
+                replyTag.append(replyTo.pubkey)
+            }
+            tags.append(replyTag)
         } else {
-            tags.append(["e", replyTo.id, relayHint, "root"])
+            var rootTag = ["e", replyTo.id, cleanParentHint, "root"]
+            if !replyTo.pubkey.isEmpty {
+                rootTag.append(replyTo.pubkey)
+            }
+            tags.append(rootTag)
         }
 
-        tags.append(contentsOf: participantTags(replyingTo: replyTo))
+        var participants = participantTags(replyingTo: replyTo)
+        if let author = resolvedRootAuthor,
+           !participants.contains(where: { $0.count >= 2 && $0[0] == "p" && $0[1] == author }) {
+            participants.append(["p", author])
+        }
+        tags.append(contentsOf: participants)
 
         return tags
     }
@@ -71,15 +137,20 @@ nonisolated enum Nip10 {
     static func participantTags(replyingTo parent: NostrEvent) -> [[String]] {
         var tags: [[String]] = []
         var seenP = Set<String>()
-        for tag in parent.tags where tag.count >= 2 && tag[0] == "p" {
+        for tag in parent.tags where tag.count >= 2 && tag[0] == "p" && !tag[1].isEmpty {
             if seenP.insert(tag[1]).inserted {
                 tags.append(["p", tag[1]])
             }
         }
-        if seenP.insert(parent.pubkey).inserted {
+        if !parent.pubkey.isEmpty, seenP.insert(parent.pubkey).inserted {
             tags.append(["p", parent.pubkey])
         }
         return tags
+    }
+
+    private static func existingRootETag(of event: NostrEvent) -> [String]? {
+        let eTags = eTagsExcludingMentions(event)
+        return eTags.first(where: { $0.count >= 4 && $0[3] == "root" }) ?? eTags.first
     }
 
     private static func eTagsExcludingMentions(_ event: NostrEvent) -> [[String]] {

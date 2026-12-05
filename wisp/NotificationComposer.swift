@@ -55,7 +55,7 @@ struct NotificationComposer: View {
             return targetEvent
         }
         return NostrEvent(
-            id: rootId, pubkey: "", kind: 1,
+            id: rootId, pubkey: Nip10.rootAuthorPubkey(of: targetEvent) ?? "", kind: 1,
             createdAt: 0, tags: [], content: "", sig: ""
         )
     }

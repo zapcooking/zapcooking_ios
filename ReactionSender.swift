@@ -83,11 +83,10 @@ final class ReactionSender {
         case .custom(let sc, let url): custom = (sc, url)
         }
 
-        let baseTags = Nip25.reactionTags(targetEvent: targetEvent, customEmoji: custom)
         let baseCreatedAt = NostrClock.now()
         let powSnap = PowPreferences.snapshot()
 
-        // Applied before PoW so the heart fills in on tap, not after the mine.
+        // Applied before hint lookup + PoW so the heart fills in on tap, not after network/mine.
         sent.insert(dedupKey)
         EngagementRepository.shared.applyOptimisticReaction(
             eventId: targetEvent.id,
@@ -110,6 +109,13 @@ final class ReactionSender {
         }
 
         do {
+            let relayHint = await RelayHintResolver.resolveHint(for: targetEvent)
+            let baseTags = Nip25.reactionTags(
+                targetEvent: targetEvent,
+                customEmoji: custom,
+                relayHint: relayHint
+            )
+
             let signTags: [[String]]
             let signCreatedAt: Int
 
@@ -181,21 +187,14 @@ final class ReactionSender {
     }
 
     private func relaySetForReaction(to targetEvent: NostrEvent, reactor: String) async -> [String] {
-        var set = Set<String>()
-        if let reads = RelayListRepository.shared.cachedReadRelays(targetEvent.pubkey) {
-            for relay in reads.prefix(5) { set.insert(relay) }
-        } else {
-            // Author has no cached relay list; trigger an async lookup but don't block —
-            // fall back to top scored relays for this round.
-            let reads = await RelayListRepository.shared.getReadRelays(targetEvent.pubkey)
-            for relay in reads.prefix(5) { set.insert(relay) }
-        }
-        if let board = RelayScoreBoard.load(pubkey: reactor) {
-            for entry in board.scoredRelays.prefix(3) { set.insert(entry.url) }
-        }
-        if set.isEmpty {
-            set = ["wss://relay.primal.net", "wss://nos.lol"]
-        }
-        return Array(set)
+        async let targetReadsTask = RelayListRepository.shared.getReadRelays(targetEvent.pubkey)
+        async let ownWritesTask = RelayListRepository.shared.getWriteRelays(reactor)
+        let (targetReads, ownWrites) = await (targetReadsTask, ownWritesTask)
+        let scoreboard = RelayScoreBoard.load(pubkey: reactor)?.scoredRelays.map(\.url) ?? []
+        return RelayRouting.interactionPublishRelays(
+            ownWriteRelays: ownWrites,
+            targetReadRelays: targetReads,
+            scoreboardRelays: scoreboard
+        )
     }
 }

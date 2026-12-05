@@ -21,12 +21,14 @@ nonisolated enum Nip25 {
         customEmoji: (shortcode: String, url: String)? = nil,
         relayHint: String? = nil
     ) -> [[String]] {
-        var eTag: [String] = ["e", targetEvent.id]
-        var pTag: [String] = ["p", targetEvent.pubkey]
-        if let hint = relayHint, !hint.isEmpty {
-            eTag.append(hint)
+        let cleanHint = RelayUrlValidator.publicHintOrEmpty(relayHint)
+        var eTag: [String] = ["e", targetEvent.id, cleanHint]
+        if !targetEvent.pubkey.isEmpty {
             eTag.append(targetEvent.pubkey)
-            pTag.append(hint)
+        }
+        var pTag: [String] = ["p", targetEvent.pubkey]
+        if !cleanHint.isEmpty {
+            pTag.append(cleanHint)
         }
 
         var tags: [[String]] = [
