@@ -153,9 +153,9 @@ final class NotificationRepository {
         // hydration, future paths — funnels through ingest, so the full
         // SafetyFilter gate lives HERE rather than at each call site (the
         // backfill path once forgot its pre-filter and leaked unfiltered
-        // events). Runs before `insertSeen` so a drop under today's rules
-        // doesn't permanently mark the id seen — if the user later relaxes
-        // the filter, a re-delivered event can still notify. Two carve-outs:
+        // events). A drop under today's rules takes no seen slot — if the
+        // user later relaxes the filter, a re-delivered event can still
+        // notify. Two carve-outs:
         // gift-wrap rumors (`isPrivate`) are e2e-private and WoT/word-exempt
         // by design, and kind-9735 receipts are signed by the LN service —
         // their real sender is judged post-classification below.
@@ -163,11 +163,14 @@ final class NotificationRepository {
            SafetyFilter.shared.shouldDrop(event: event, context: .notifications) {
             return false
         }
-        // Zaps defer the seen-mark until their actor gate below passes — the
-        // gate needs `classifyZap`'s resolved sender first, and marking a
-        // dropped receipt seen here would permanently silence it even after
-        // the user relaxes the filter.
-        guard event.kind == 9735 || insertSeen(event.id) else { return false }
+        // Already notified: nothing below can change the answer. This only
+        // reads the seen set. An event takes its seen slot at the very end,
+        // after it has classified and passed every gate, so one that is turned
+        // away here and now (its target is not in `selfEventIds` yet, or a
+        // gate dropped it under today's rules) can still notify when a relay
+        // delivers it again. Marking it seen up front silenced it for the
+        // rest of the session.
+        if seenEventIds.contains(event.id) { return false }
 
         // Drop the user's own actions for non-zap kinds — your own reply/quote/repost/
         // reaction shouldn't ping you. Zaps are evaluated by the resolved zap-request
@@ -208,12 +211,10 @@ final class NotificationRepository {
         // (`isPrivateZap`, set by `classifyZap` — NOT the gift-wrap `isPrivate`
         // param, which is never true for zaps): an e2e-private zap reached the
         // user through the same trusted channel as a DM, and an anonymous one
-        // has no judgeable sender. Only after the gate passes does the receipt
-        // take its seen slot (deferred from the top of ingest).
+        // has no judgeable sender.
         if item.kind == .zap {
             if SafetyFilter.shared.snapshot.blockedPubkeys.contains(item.actorPubkey) { return false }
             if !item.isPrivateZap, !SafetyFilter.shared.isWotQualified(item.actorPubkey) { return false }
-            guard insertSeen(event.id) else { return false }
         }
         // Sub-thread suppression: for a reply that answers someone *else's*
         // event nested under my content, drop it when that parent's author is
@@ -238,6 +239,10 @@ final class NotificationRepository {
                 return false
             }
         }
+        // Classified, and every gate passed: only now is the event seen.
+        // Everything that fires a sound or a haptic is below this line, so a
+        // re-delivered event reaches the effect path at most once.
+        guard insertSeen(event.id) else { return false }
         eventCache[event.id] = event
 
         // Poll votes don't get a row each — they fold into one consolidated
