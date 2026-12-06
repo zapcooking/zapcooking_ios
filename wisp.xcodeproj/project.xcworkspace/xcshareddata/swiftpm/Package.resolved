@@ -6,8 +6,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/breez/breez-sdk-spark-swift",
       "state" : {
-        "revision" : "ebcab2b2841c3743b48af1c20d2b5435f5f7aa5a",
-        "version" : "0.28.1"
+        "revision" : "74280a9e7cdc5b4fb2c049544d70c76ed87103dd",
+        "version" : "0.29.0"
       }
     },
     {
