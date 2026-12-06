@@ -36,10 +36,22 @@ struct NotificationOwnershipTests {
     }
 
     /// A zap receipt signed by an LN service on behalf of `sender`.
-    private func zapReceipt(sender: String, tags: [[String]]) -> NostrEvent {
-        event(kind: 9735, pubkey: hex(), tags: tags + [
-            ["description", #"{"pubkey":"\#(sender)","content":"","tags":[]}"#]
-        ])
+    private func zapReceipt(sender: String, tags: [[String]], bolt11: String? = nil,
+                            message: String = "") -> NostrEvent {
+        var all = tags + [
+            ["description", #"{"pubkey":"\#(sender)","content":"\#(message)","tags":[]}"#]
+        ]
+        if let bolt11 { all.append(["bolt11", bolt11]) }
+        return event(kind: 9735, pubkey: hex(), tags: all)
+    }
+
+    /// Decodes as 1,000 sats (`10u`); the body is filler `Bolt11.decode` accepts.
+    private let invoice1000 = "lnbc10u1" + String(repeating: "q", count: 120)
+    /// An invoice that states no amount.
+    private let invoiceNoAmount = "lnbc1" + String(repeating: "q", count: 120)
+
+    private func profileZapRow(_ repo: NotificationRepository, for receipt: NostrEvent) -> FlatNotificationItem? {
+        repo.flatItems.first { $0.id == "profilezap:\(receipt.id)" }
     }
 
     private func repository(me: String, selfEventIds: Set<String> = []) -> NotificationRepository {
@@ -840,5 +852,158 @@ struct NotificationOwnershipTests {
         #expect(loaded.contains { $0.id == vote.id })
         #expect(!loaded.contains { $0.id == elsewhere.id }, "a vote on someone else's poll is not mine")
         #expect(none.isEmpty)
+    }
+
+    // MARK: - Profile zaps (PR D)
+
+    /// A profile zap: the receipt names me and no event at all. Android's
+    /// row: id `profilezap:<receipt id>`, the zapper as actor, the amount.
+    @Test func profileZap_notifies_inAndroidsShape() throws {
+        SafetyFilter.shared.install(.empty)
+        defer { SafetyFilter.shared.install(.empty) }
+        let me = hex(), sender = hex()
+        let repo = repository(me: me)
+        let receipt = zapReceipt(sender: sender, tags: [["p", me]], bolt11: invoice1000, message: "great recipes")
+
+        #expect(repo.ingest(receipt, relayUrl: "", persist: false) == true)
+        let item = try #require(profileZapRow(repo, for: receipt))
+        #expect(item.kind == .zap)
+        #expect(item.isProfileZap)
+        #expect(item.actorPubkey == sender)
+        #expect(item.zapSats == 1000)
+        #expect(item.zapMessage == "great recipes")
+        #expect(item.referencedEventId.isEmpty)
+        #expect(item.referencedCoordinate == nil)
+        #expect(row(repo, for: receipt) == nil, "the row is keyed profilezap:<id>, not by the bare receipt id")
+        #expect(repo.summary.zapCount == 1)
+        #expect(repo.summary.zapSats == 1000)
+    }
+
+    /// Android requires an amount above zero and a readable zapper.
+    @Test func profileZap_withoutAnAmountOrAReadableSender_doesNotNotify() {
+        SafetyFilter.shared.install(.empty)
+        defer { SafetyFilter.shared.install(.empty) }
+        let me = hex()
+        let repo = repository(me: me)
+        let noInvoice = zapReceipt(sender: hex(), tags: [["p", me]])
+        let noAmount = zapReceipt(sender: hex(), tags: [["p", me]], bolt11: invoiceNoAmount)
+        let junkInvoice = zapReceipt(sender: hex(), tags: [["p", me]], bolt11: "not-an-invoice")
+        let noRequest = event(kind: 9735, pubkey: hex(), tags: [["p", me], ["bolt11", invoice1000]])
+        let unreadableRequest = event(kind: 9735, pubkey: hex(),
+                                      tags: [["p", me], ["bolt11", invoice1000], ["description", "not json"]])
+        for receipt in [noInvoice, noAmount, junkInvoice, noRequest, unreadableRequest] {
+            #expect(repo.ingest(receipt, relayUrl: "", persist: false) == false)
+            #expect(profileZapRow(repo, for: receipt) == nil)
+            #expect(row(repo, for: receipt) == nil)
+        }
+    }
+
+    /// Guard: a receipt for someone else's profile, and my own zap to
+    /// myself, are not notifications.
+    @Test func profileZap_forSomeoneElse_orFromMyself_doesNotNotify() {
+        SafetyFilter.shared.install(.empty)
+        defer { SafetyFilter.shared.install(.empty) }
+        let me = hex()
+        let repo = repository(me: me)
+        let theirs = zapReceipt(sender: hex(), tags: [["p", hex()]], bolt11: invoice1000)
+        let fromMe = zapReceipt(sender: me, tags: [["p", me]], bolt11: invoice1000)
+        for receipt in [theirs, fromMe] {
+            #expect(repo.ingest(receipt, relayUrl: "", persist: false) == false)
+            #expect(profileZapRow(repo, for: receipt) == nil)
+        }
+    }
+
+    /// Guard: a receipt with an `e` tag is a zap on an event. When that
+    /// event is not mine it stays dropped; it is never shown as a profile zap.
+    @Test func zap_onAnEventThatIsNotMine_isNotAProfileZap() {
+        SafetyFilter.shared.install(.empty)
+        defer { SafetyFilter.shared.install(.empty) }
+        let me = hex()
+        let repo = repository(me: me)
+        let receipt = zapReceipt(sender: hex(), tags: [["p", me], ["e", hex()]], bolt11: invoice1000)
+        #expect(repo.ingest(receipt, relayUrl: "", persist: false) == false)
+        #expect(profileZapRow(repo, for: receipt) == nil)
+        #expect(row(repo, for: receipt) == nil)
+    }
+
+    /// Guard: a zap on my own note or my own coordinate keeps its ordinary
+    /// row, with or without an amount.
+    @Test func zap_onMyNoteOrCoordinate_isNotAProfileZap() throws {
+        SafetyFilter.shared.install(.empty)
+        defer { SafetyFilter.shared.install(.empty) }
+        let me = hex(), note = hex()
+        let repo = repository(me: me, selfEventIds: [note])
+        let onNote = zapReceipt(sender: hex(), tags: [["p", me], ["e", note]], bolt11: invoice1000)
+        let onCoordinate = zapReceipt(sender: hex(), tags: [["p", me], ["a", "30023:\(me):lemon-tart"]])
+        for receipt in [onNote, onCoordinate] {
+            #expect(repo.ingest(receipt, relayUrl: "", persist: false) == true)
+            let item = try #require(row(repo, for: receipt))
+            #expect(!item.isProfileZap)
+            #expect(profileZapRow(repo, for: receipt) == nil)
+        }
+    }
+
+    /// As on Android, a receipt paid to me whose only target is someone
+    /// else's coordinate (a stream hosted under a service's key) is shown as
+    /// a profile zap rather than hidden.
+    @Test func zap_paidToMe_onSomeoneElsesCoordinateOnly_showsAsAProfileZap() throws {
+        SafetyFilter.shared.install(.empty)
+        defer { SafetyFilter.shared.install(.empty) }
+        let me = hex(), sender = hex()
+        let repo = repository(me: me)
+        let receipt = zapReceipt(sender: sender, tags: [["p", me], ["a", "30311:\(hex()):stream"]],
+                                 bolt11: invoice1000)
+        #expect(repo.ingest(receipt, relayUrl: "", persist: false) == true)
+        let item = try #require(profileZapRow(repo, for: receipt))
+        #expect(item.isProfileZap)
+        #expect(item.actorPubkey == sender)
+    }
+
+    /// The same gates as any zap: a sender outside the web of trust is
+    /// dropped and takes no seen slot; a blocked sender is dropped; and a
+    /// profile zap delivered twice notifies and fires once.
+    @Test func profileZap_passesTheSameGates_andDedupes() throws {
+        let me = hex(), friend = hex(), stranger = hex(), blocked = hex()
+        let repo = repository(me: me)
+        var fired = 0
+        repo.effectProbe = { if $0.isProfileZap { fired += 1 } }
+        defer { repo.effectProbe = nil }
+        func snapshot(network: Set<String>) -> SafetyFilterSnapshot {
+            SafetyFilterSnapshot(mutedWords: [], blockedPubkeys: [blocked], mutedThreads: [],
+                                 wotEnabled: true, qualifiedNetwork: network, userPubkey: me)
+        }
+        SafetyFilter.shared.install(snapshot(network: [friend, blocked]))
+        defer { SafetyFilter.shared.install(.empty) }
+
+        let fromStranger = zapReceipt(sender: stranger, tags: [["p", me]], bolt11: invoice1000)
+        let fromBlocked = zapReceipt(sender: blocked, tags: [["p", me]], bolt11: invoice1000)
+        let fromFriend = zapReceipt(sender: friend, tags: [["p", me]], bolt11: invoice1000)
+        #expect(repo.ingest(fromStranger, relayUrl: "", persist: false) == false)
+        #expect(repo.ingest(fromBlocked, relayUrl: "", persist: false) == false)
+        #expect(repo.ingest(fromFriend, relayUrl: "", persist: false) == true)
+        #expect(repo.ingest(fromFriend, relayUrl: "", persist: false) == false)
+        #expect(repo.flatItems.filter { $0.id == "profilezap:\(fromFriend.id)" }.count == 1)
+        #expect(fired == 1)
+
+        SafetyFilter.shared.install(snapshot(network: [friend, blocked, stranger]))
+        #expect(repo.ingest(fromStranger, relayUrl: "", persist: false) == true, "a gate drop took no seen slot")
+        _ = try #require(profileZapRow(repo, for: fromStranger))
+        #expect(profileZapRow(repo, for: fromBlocked) == nil)
+        #expect(fired == 2)
+    }
+
+    /// The row says what was zapped; an ordinary zap keeps its verb.
+    @Test func profileZap_readsZappedYourProfile() {
+        var profile = FlatNotificationItem(id: "profilezap:x", kind: .zap, actorPubkey: hex(),
+                                           referencedEventId: "", timestamp: 1, zapSats: 21)
+        profile.isProfileZap = true
+        let ordinary = FlatNotificationItem(id: "y", kind: .zap, actorPubkey: hex(),
+                                            referencedEventId: hex(), timestamp: 1, zapSats: 21)
+        #expect(NotificationStyle.actionText(for: profile) == "zapped your profile")
+        #expect(NotificationStyle.actionText(for: ordinary) == "zapped")
+        for kind in NotificationKind.allCases {
+            let item = FlatNotificationItem(id: "k", kind: kind, actorPubkey: "", referencedEventId: "", timestamp: 1)
+            #expect(NotificationStyle.actionText(for: item) == NotificationStyle.actionText(kind))
+        }
     }
 }

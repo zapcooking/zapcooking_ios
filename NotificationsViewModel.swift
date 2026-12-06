@@ -127,7 +127,10 @@ final class NotificationsViewModel {
             if !allowed.contains(NotificationFilter.bucket(for: item.kind)) { continue }
             // A zap that named my coordinate and no event id folds on the
             // coordinate instead.
-            let zapTarget = item.referencedEventId.isEmpty ? (item.referencedCoordinate ?? "") : item.referencedEventId
+            // Profile zaps from one sender fold together the same way.
+            let zapTarget = item.isProfileZap
+                ? "profile"
+                : (item.referencedEventId.isEmpty ? (item.referencedCoordinate ?? "") : item.referencedEventId)
             if item.kind == .zap && !zapTarget.isEmpty {
                 let key = "\(item.actorPubkey)|\(zapTarget)"
                 if let idx = zapIndexByKey[key] {

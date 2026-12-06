@@ -6,12 +6,14 @@ import SwiftUI
 /// `-WalletAddressHarness`. Hosts the real row with fixture data: a zap
 /// folded together with two duplicate zaps from the same actor, whose long
 /// display name is the exact squeeze that used to crush the "+N more"
-/// pill into a vertical character stack. No login, no relay traffic —
+/// pill into a vertical character stack; and under it a profile zap, which
+/// has no note beneath it and so says "zapped your profile". No login, no relay traffic —
 /// the actor's kind-0 profile is seeded locally so name resolution
 /// never dials an indexer.
 struct NotificationRowHarness: View {
     @State private var viewModel: NotificationsViewModel
     private let fixture: FlatNotificationItem
+    private let profileZap: FlatNotificationItem
 
     init() {
         let accountKey = Self.randomKeypair()
@@ -20,10 +22,15 @@ struct NotificationRowHarness: View {
         let vm = NotificationsViewModel(keypair: accountKey)
         // Collapsed header only, in either persisted list style: folded shut
         // under `.expanded`, and never opened under the `.compact` accordion.
-        vm.collapsedItemIds = [fixture.id]
+        let profileZapActor = Self.randomKeypair()
+        let profileZap = Self.makeProfileZap(actorPubkey: profileZapActor.pubkey)
+        vm.collapsedItemIds = [fixture.id, profileZap.id]
         _viewModel = State(initialValue: vm)
         self.fixture = fixture
+        self.profileZap = profileZap
         Self.seedActorProfile(pubkey: actorKey.pubkey)
+        Self.seedProfile(pubkey: profileZapActor.pubkey, id: "harness-profile-kind0-b",
+                         json: #"{"name":"amelia","display_name":"Amelia"}"#)
     }
 
     var body: some View {
@@ -31,6 +38,13 @@ struct NotificationRowHarness: View {
             VStack(spacing: 0) {
                 NotificationRowView(
                     item: fixture,
+                    viewModel: viewModel,
+                    onPeerTap: { _ in },
+                    onDmTap: { _ in }
+                )
+                Divider().overlay(Color.wispSurfaceVariant.opacity(0.4))
+                NotificationRowView(
+                    item: profileZap,
                     viewModel: viewModel,
                     onPeerTap: { _ in },
                     onDmTap: { _ in }
@@ -80,14 +94,34 @@ struct NotificationRowHarness: View {
         return primary
     }
 
+    /// A zap to the profile, in the shape `classifyProfileZap` produces.
+    private static func makeProfileZap(actorPubkey: String) -> FlatNotificationItem {
+        var item = FlatNotificationItem(
+            id: "profilezap:harness-receipt",
+            kind: .zap,
+            actorPubkey: actorPubkey,
+            referencedEventId: "",
+            timestamp: Int(Date().timeIntervalSince1970) - 4 * 60,
+            zapSats: 2100,
+            zapMessage: "Thanks for the recipes"
+        )
+        item.isProfileZap = true
+        return item
+    }
+
     private static func seedActorProfile(pubkey: String) {
+        seedProfile(pubkey: pubkey, id: "harness-profile-kind0",
+                    json: #"{"name":"sondre","display_name":"Sondre | satoshiconsult.com"}"#)
+    }
+
+    private static func seedProfile(pubkey: String, id: String, json: String) {
         let event = NostrEvent(
-            id: "harness-profile-kind0",
+            id: id,
             pubkey: pubkey,
             kind: 0,
             createdAt: Int(Date().timeIntervalSince1970),
             tags: [],
-            content: #"{"name":"sondre","display_name":"Sondre | satoshiconsult.com"}"#,
+            content: json,
             sig: ""
         )
         ProfileRepository.shared.updateFromEvent(event)

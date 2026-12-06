@@ -40,4 +40,23 @@ final class NotificationRowScreenshotsUITests: XCTestCase {
         shot.lifetime = .keepAlways
         add(shot)
     }
+
+    /// A profile zap has no note under it, so the row itself has to say
+    /// what was zapped: "zapped your profile", with the amount.
+    func testProfileZapRowSaysZappedYourProfile() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-NotificationRowHarness"]
+        app.launch()
+
+        let caption = app.staticTexts["zapped your profile"]
+        XCTAssertTrue(caption.waitForExistence(timeout: 15),
+                      "profile zap caption not found:\n\(app.debugDescription)")
+        XCTAssertTrue(app.staticTexts["Amelia"].exists, "profile zap actor missing")
+        XCTAssertTrue(app.staticTexts["zapped"].exists, "the ordinary zap row keeps its verb")
+
+        let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        shot.name = "profile-zap-row"
+        shot.lifetime = .keepAlways
+        add(shot)
+    }
 }
