@@ -29,6 +29,10 @@ struct FlatNotificationItem: Identifiable, Hashable {
     var zapSats: Int64 = 0
     var zapMessage: String = ""
     var isPrivateZap: Bool = false
+    /// A zap paid to my profile rather than to one of my events: the receipt
+    /// names me and no event or coordinate. The row's id is
+    /// `profilezap:<receipt id>` (Android's shape) and it references nothing.
+    var isProfileZap: Bool = false
     /// True when this row was materialized from a gift-wrapped rumor (private
     /// reply or private reaction). Drives the lock-icon overlay in
     /// `NotificationRowView`. Independent of `isPrivateZap`, which only flags

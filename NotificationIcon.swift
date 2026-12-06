@@ -15,6 +15,12 @@ enum NotificationStyle {
         }
     }
 
+    /// The row's verb. A profile zap says what was zapped, since there is no
+    /// note under the row to show it (Android: "zapped your profile").
+    static func actionText(for item: FlatNotificationItem) -> String {
+        item.isProfileZap ? "zapped your profile" : actionText(item.kind)
+    }
+
     static func formatSats(_ sats: Int64) -> String {
         if sats >= 1_000_000 { return String(format: "%.1fM", Double(sats) / 1_000_000) }
         if sats >= 1_000 { return String(format: "%.1fk", Double(sats) / 1_000) }

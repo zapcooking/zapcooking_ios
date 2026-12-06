@@ -727,9 +727,14 @@ final class NotificationRepository {
         guard event.tags.contains(where: { $0.first == "p" && $0.count >= 2 && $0[1] == activePubkey }) else { return nil }
         // Targets one of my events — by id, or by a coordinate under my
         // pubkey, which a receipt may carry instead of an id. A receipt with
-        // neither is a profile zap (skipped in v1).
+        // neither names only me: a profile zap.
         let eTag = event.tags.first(where: { $0.first == "e" && $0.count >= 2 })
-        guard let owned = ownedEngagementTarget(of: event, eTag: eTag) else { return nil }
+        guard let owned = ownedEngagementTarget(of: event, eTag: eTag) else {
+            // Paid to me, on no event of mine. With an `e` tag it is a zap on
+            // an event that is not (known to be) mine; without one it is a
+            // zap to my profile.
+            return eTag == nil ? classifyProfileZap(event, isFromDmRelay: isFromDmRelay) : nil
+        }
         let refId = owned.eventId
 
         var sats: Int64 = 0
@@ -768,6 +773,38 @@ final class NotificationRepository {
             zapPollOptionIndex: zapPollOptionIndex
         )
         item.referencedCoordinate = owned.coordinate
+        return item
+    }
+
+    /// A zap to my profile: the receipt `p`-tags me (checked by the caller),
+    /// carries no `e` tag and names no coordinate of mine. Android's shape
+    /// (`NotificationRepository.mergeProfileZap`): the row id is
+    /// `profilezap:<receipt id>`, and the receipt must carry an amount above
+    /// zero and a zap request the sender can be read from. Unlike a zap on a
+    /// note there is nothing else on the row to vouch for it, so a receipt
+    /// with no amount or no readable request is dropped rather than shown as
+    /// "0 sats from the LN service".
+    ///
+    /// A receipt whose only target is an `a` coordinate under someone else's
+    /// pubkey lands here too, as on Android: the money was still paid to me
+    /// (a live stream hosted under the streaming service's key, say), and
+    /// dropping it would hide a payment.
+    private func classifyProfileZap(_ event: NostrEvent, isFromDmRelay: Bool) -> FlatNotificationItem? {
+        guard let bolt = event.tags.first(where: { $0.first == "bolt11" && $0.count >= 2 })?[1],
+              let sats = Bolt11.decode(bolt)?.amountSats, sats > 0 else { return nil }
+        guard let resolved = Nip57.resolveZapSender(receipt: event, recipientPrivkey32: activePrivkey32),
+              !resolved.pubkey.isEmpty else { return nil }
+        var item = FlatNotificationItem(
+            id: "profilezap:\(event.id)",
+            kind: .zap,
+            actorPubkey: resolved.pubkey,
+            referencedEventId: "",
+            timestamp: event.createdAt,
+            zapSats: sats,
+            zapMessage: resolved.message,
+            isPrivateZap: resolved.isPrivate || isFromDmRelay
+        )
+        item.isProfileZap = true
         return item
     }
 

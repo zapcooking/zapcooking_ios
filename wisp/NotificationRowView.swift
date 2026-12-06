@@ -66,7 +66,7 @@ struct NotificationRowView: View {
                             .font(.subheadline.weight(.semibold))
                             .lineLimit(1)
                             .layoutPriority(1)
-                        Text(NotificationStyle.actionText(item.kind))
+                        Text(NotificationStyle.actionText(for: item))
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
