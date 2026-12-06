@@ -1216,6 +1216,11 @@ surprise* (Chief): `notifRelays = Array(combined.prefix(10)).sorted()` where
 `combined` is a **Set** — it takes ten in hash order and *then* sorts, so which
 read relays survive the cap is nondeterministic. The coverage argument above
 holds in the common case and rests on that cap.
+**Fixed (2026-12-05, notification ownership C):** both sites now call the pure
+`NotificationRelaySelection.selectNotifRelays(read:scored:fallback:cap:)`,
+which keeps read relays first, then scored, then fallbacks, then caps at 10.
+A read relay is dropped only when the user has more than ten of them, so the
+coverage argument no longer rests on hash order.
 
 *One string, Growth's — and it is one string serving four surfaces.*
 `RelaySettingsView:73` is `Text("No \(tab.rawValue.lowercased()) relays yet")`,
