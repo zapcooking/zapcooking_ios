@@ -1,6 +1,9 @@
 import SwiftUI
 
 enum ProfileTab: String, CaseIterable, Hashable {
+    /// Leads the bar, as on Android and the web, but is not where a profile
+    /// opens: `ProfileView` still starts on Notes.
+    case recipes
     case notes
     case replies
     case comments
@@ -14,6 +17,7 @@ enum ProfileTab: String, CaseIterable, Hashable {
 
     var label: String {
         switch self {
+        case .recipes: return "Recipes"
         case .notes: return "Notes"
         case .replies: return "Replies"
         case .comments: return "Comments"
@@ -24,6 +28,53 @@ enum ProfileTab: String, CaseIterable, Hashable {
         case .followers: return "Followers"
         case .groups: return "Chat Rooms"
         case .relays: return "Relays"
+        }
+    }
+}
+
+// MARK: - Recipes
+
+/// The author's recipes, in the same poster grid as My Kitchen › Published.
+///
+/// Renders a `RecipeAuthorSession` and nothing else: articles, HiddenRecipes,
+/// muted and reported recipes, and older versions of a coordinate are already
+/// gone by the time `recipes` is published. Do not re-filter here.
+///
+/// A card is a `NavigationLink` to `RecipeRoute`, so it opens the reader on
+/// any stack that registers `.recipeNavigation`.
+struct RecipesTabView: View {
+    /// Nil until `ProfileViewModel.loadTab(.recipes)` has asked for one.
+    let session: RecipeAuthorSession?
+    let isOwnProfile: Bool
+
+    @Environment(\.horizontalSizeClass) private var sizeClass
+
+    private var columns: [GridItem] {
+        let count = sizeClass == .regular ? 3 : 2
+        return Array(repeating: GridItem(.flexible(), spacing: 12), count: count)
+    }
+
+    private var emptyLine: String {
+        isOwnProfile ? "You haven't published any recipes yet" : "No recipes yet"
+    }
+
+    var body: some View {
+        let recipes = session?.recipes ?? []
+        Group {
+            if !recipes.isEmpty {
+                LazyVGrid(columns: columns, spacing: 12) {
+                    ForEach(recipes, id: \.id) { event in
+                        RecipeCardView(event: event)
+                    }
+                }
+                .padding(16)
+            } else if session?.hasLoaded == true {
+                // No error state, like the other tabs and like Android: a
+                // fetch that fails or times out ends here.
+                emptyState(emptyLine)
+            } else {
+                loading("Loading recipes…")
+            }
         }
     }
 }

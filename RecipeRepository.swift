@@ -102,6 +102,14 @@ final class RecipeRepository {
     @ObservationIgnored private(set) var authoredInFlight: Task<Void, Never>?
     @ObservationIgnored private var authoredSubmitGeneration = 0
 
+    /// Live profile Recipes-tab sessions, keyed by author pubkey. Held
+    /// **weakly**: a session belongs to the profile screen that asked for it
+    /// (`ProfileViewModel` keeps the only strong reference) and is released
+    /// when that screen goes away, so nothing here needs a cap. Kept at all
+    /// so ``removeRecipe(coordinate:asOf:)`` and ``dropHidden()`` reach every
+    /// profile on the navigation stack, not just My Kitchen.
+    @ObservationIgnored private var profileSessions: [String: WeakAuthorSession] = [:]
+
     /// Coordinates the author deleted this session, mapped to the deleted
     /// event's `created_at` (Concern 3.2). Ingest drops any copy dated at or
     /// before that stamp, so a laggard relay that has not yet received the
@@ -244,6 +252,9 @@ final class RecipeRepository {
         recipes = visible(Self.deduped(Array(byCoordinate.values)))
         tagRecipes = visible(Self.deduped(Array(tagByCoordinate.values)))
         authoredRecipes = visible(Self.deduped(Array(authoredByCoordinate.values)))
+        for session in liveProfileSessions {
+            session.recipes = visible(Self.deduped(Array(session.byCoordinate.values)))
+        }
     }
 
     // MARK: - Feed
@@ -432,7 +443,7 @@ final class RecipeRepository {
         }
         let key = Self.coordinate(kind: RecipeParser.recipeKind, author: author, dTag: dTag)
         if ReportedContent.shared.isHidden(coordinate: key) { return nil }
-        if let cached = byCoordinate[key] ?? tagByCoordinate[key] {
+        if let cached = byCoordinate[key] ?? tagByCoordinate[key] ?? heldByProfileSession(key) {
             return isReported(cached) ? nil : cached
         }
 
@@ -462,7 +473,8 @@ final class RecipeRepository {
         }
         let key = Self.coordinate(kind: RecipeParser.recipeKind, author: author, dTag: dTag)
         if ReportedContent.shared.isHidden(coordinate: key) { return nil }
-        guard let cached = byCoordinate[key] ?? tagByCoordinate[key] else { return nil }
+        guard let cached = byCoordinate[key] ?? tagByCoordinate[key] ?? heldByProfileSession(key)
+        else { return nil }
         return isReported(cached) ? nil : cached
     }
 
@@ -653,6 +665,118 @@ final class RecipeRepository {
         hasAuthoredLoaded = true
     }
 
+    // MARK: - Profile sessions (the profile Recipes tab)
+
+    /// Any author's recipes, for the Recipes tab on a profile. Port of
+    /// Android's second `AuthoredSession` (`profileAuthored`), with one
+    /// difference: iOS stacks profiles on one navigation stack, so there is
+    /// a session **per pubkey** rather than one that the next profile
+    /// overwrites.
+    ///
+    /// Deliberately not the My Kitchen slot. ``loadAuthoredFeed(author:limit:)``
+    /// holds one author at a time and clears ``authoredRecipes`` when the
+    /// author changes — pointing it at someone else's pubkey would blank
+    /// Published and make the next ``refreshAuthoredFeed(limit:)`` query the
+    /// wrong person. Nothing in this section reads or writes that slot.
+    ///
+    /// Returns the live session for `author` when a profile already on the
+    /// stack holds one, otherwise a new one. The caller owns it: the
+    /// repository keeps only a weak reference.
+    func profileSession(for author: String) -> RecipeAuthorSession {
+        let trimmed = author.trimmingCharacters(in: .whitespacesAndNewlines)
+        profileSessions = profileSessions.filter { $0.value.session != nil }
+        if let live = profileSessions[trimmed]?.session { return live }
+        let session = RecipeAuthorSession(author: trimmed, repository: self)
+        profileSessions[trimmed] = WeakAuthorSession(session: session)
+        return session
+    }
+
+    /// How many profile sessions are still alive. Internal so a test can
+    /// assert a session is released with its screen.
+    var liveProfileSessionCount: Int { liveProfileSessions.count }
+
+    private var liveProfileSessions: [RecipeAuthorSession] {
+        profileSessions.values.compactMap(\.session)
+    }
+
+    private func heldByProfileSession(_ coordinate: String) -> NostrEvent? {
+        for session in liveProfileSessions {
+            if let event = session.byCoordinate[coordinate] { return event }
+        }
+        return nil
+    }
+
+    /// One-shot per session, like ``loadAuthoredFeed(author:limit:)``:
+    /// SwiftUI re-runs `.task` on state changes and an identical filter must
+    /// not re-hit the same connection (§7.4). Paints ObjectBox and whatever
+    /// the main feed holds for this author before the union is contacted.
+    ///
+    /// One request, `limit` 200, no paging — Android's
+    /// `loadProfileAuthoredRecipes`.
+    fileprivate func load(_ session: RecipeAuthorSession, limit: Int) {
+        guard !session.hasLoaded, !session.isLoading else { return }
+        submit(session, limit: limit, paintFirst: true)
+    }
+
+    /// Re-query. Merges — an empty union must not blank a painted grid.
+    fileprivate func refresh(_ session: RecipeAuthorSession, limit: Int) {
+        submit(session, limit: limit, paintFirst: false)
+    }
+
+    /// Fold events into one profile session. Events by any other pubkey are
+    /// dropped, and the same ``deduped(_:)`` / ``dropDeleted(_:)`` /
+    /// ``visible(_:)`` reduction applies as everywhere else: articles and
+    /// HiddenRecipes out, one event per coordinate with the newest winning,
+    /// muted and reported out.
+    fileprivate func ingest(_ events: [NostrEvent], into session: RecipeAuthorSession) {
+        let matching = events.filter { $0.pubkey == session.author }
+        let merged = dropDeleted(Self.deduped(Array(session.byCoordinate.values) + matching))
+        session.byCoordinate = Dictionary(
+            merged.map { (Self.coordinate($0), $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        session.recipes = visible(merged)
+    }
+
+    /// The session's own submit path — it never cancels the main-feed, tag or
+    /// My Kitchen jobs, and they never cancel it.
+    ///
+    /// The task holds the session **weakly** and re-acquires it after each
+    /// suspension, so a profile popped mid-fetch releases its session at once
+    /// rather than when the relays time out.
+    private func submit(_ session: RecipeAuthorSession, limit: Int, paintFirst: Bool) {
+        let author = session.author
+        guard !author.isEmpty else { return }
+        session.inFlight?.cancel()
+        session.submitGeneration += 1
+        let generation = session.submitGeneration
+        session.isLoading = true
+        session.inFlight = Task { @MainActor [weak session] in
+            if paintFirst {
+                let cached = await self.seedCache()
+                guard !Task.isCancelled, let session else { return }
+                let matches = (cached + Array(self.byCoordinate.values)).filter { $0.pubkey == author }
+                if !matches.isEmpty { self.ingest(matches, into: session) }
+            }
+
+            let events = await RelayPool.query(
+                relays: self.relays,
+                filter: self.authorFeedFilter(author: author, limit: limit),
+                timeout: 12,
+                waitForAllRelays: true
+            )
+
+            // A cancelled job must not publish over a newer one, and a
+            // session whose screen has gone has nobody to publish to.
+            guard !Task.isCancelled, let session else { return }
+            let matched = events.filter { $0.pubkey == author }
+            self.ingest(matched, into: session)
+            self.persist(matched.filter { !HiddenRecipes.isHidden($0) })
+            session.hasLoaded = true
+            if generation == session.submitGeneration { session.isLoading = false }
+        }
+    }
+
     // MARK: - Author delete (Concern 3.2)
 
     /// Evict an author-deleted coordinate from every session — feed, tag
@@ -676,6 +800,10 @@ final class RecipeRepository {
         recipes = visible(Self.deduped(Array(byCoordinate.values)))
         tagRecipes = visible(Self.deduped(Array(tagByCoordinate.values)))
         authoredRecipes = visible(Self.deduped(Array(authoredByCoordinate.values)))
+        for session in liveProfileSessions
+        where session.byCoordinate.removeValue(forKey: coordinate) != nil {
+            session.recipes = visible(Self.deduped(Array(session.byCoordinate.values)))
+        }
     }
 
     /// Drop copies of author-deleted coordinates dated at or before the
@@ -710,4 +838,64 @@ final class RecipeRepository {
             if !added { tagExhausted = true }
         }
     }
+}
+
+// MARK: - Profile session state
+
+/// One author's recipes for the Recipes tab on their profile.
+///
+/// State only — every fetch and every reduction is `RecipeRepository`'s, so a
+/// profile cannot grow a second dedup or a second hide list. Obtain one from
+/// ``RecipeRepository/profileSession(for:)`` and keep it for as long as the
+/// profile screen lives; the repository holds it weakly and forgets it when
+/// the screen lets go.
+@Observable
+@MainActor
+final class RecipeAuthorSession {
+
+    /// Hex pubkey whose recipes this session holds. Fixed for its lifetime.
+    let author: String
+
+    /// Deduped, visible recipes, newest first. The tab renders this directly.
+    fileprivate(set) var recipes: [NostrEvent] = []
+
+    fileprivate(set) var isLoading = false
+
+    /// True once a fetch has completed, whatever it returned — an author with
+    /// no recipes must read as "empty", not "never loaded".
+    fileprivate(set) var hasLoaded = false
+
+    @ObservationIgnored fileprivate var byCoordinate: [String: NostrEvent] = [:]
+    @ObservationIgnored fileprivate var submitGeneration = 0
+
+    /// Internal rather than private so tests can await the fetch.
+    @ObservationIgnored fileprivate(set) var inFlight: Task<Void, Never>?
+
+    @ObservationIgnored private weak var repository: RecipeRepository?
+
+    fileprivate init(author: String, repository: RecipeRepository) {
+        self.author = author
+        self.repository = repository
+    }
+
+    /// Cache paint, then one request for up to `limit` recipes. A no-op once
+    /// loaded or while loading.
+    func load(limit: Int = 200) {
+        repository?.load(self, limit: limit)
+    }
+
+    /// Ask the relays again and merge what comes back.
+    func refresh(limit: Int = 200) {
+        repository?.refresh(self, limit: limit)
+    }
+
+    /// Fold events in without opening a socket and without marking the
+    /// session loaded. For tests and the DEBUG screenshot harness.
+    func ingest(_ events: [NostrEvent]) {
+        repository?.ingest(events, into: self)
+    }
+}
+
+private struct WeakAuthorSession {
+    weak var session: RecipeAuthorSession?
 }
