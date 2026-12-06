@@ -1,7 +1,7 @@
 # Gate 273: a kind-16 generic repost of mine gets a notification row (notification ownership E of E)
 
 Branch `fix/notification-generic-reposts`, cut from main at 17409f6 (after #270).
-**Code frozen at e4e44dc.** Only this file changes after it (two commits: the file, then a correction
+**Code frozen at e4e44dc.** Only this file changes after it (the file, then two corrections
 to its last paragraph), and it is the HEAD commit. A review fix breaks the freeze: push a fresh gate file last.
 
 Changes: `wisp/NotificationOwnership.swift` (`repostKinds`, `pTaggedKinds`),
@@ -60,8 +60,8 @@ cold-build count of the whole project.
 `genericRepost_ofMyEvent_notifies` was run on main at f7aa6e2 in Step 1 and
 failed there: `ingest` has no case for kind 16 and returned false. The seven
 tests here were not run against main's tree again. Five cannot pass without
-the fix by construction: four assert a row from a kind 16 (by id, by
-coordinate, with and without an id, and through the resolver), `pTaggedKinds`
-does not exist on main, and kind 16 is outside main's `persistedKinds`. Two
+the fix by construction: three assert a row from a kind 16 (by id, by
+coordinate, and through the resolver), one reads `pTaggedKinds`, which does
+not exist on main, and one needs kind 16 in `persistedKinds`. Two
 are guards that pass on main for the wrong reason, because nothing of kind 16
 notifies there.
