@@ -682,7 +682,7 @@ final class SparkWallet: Wallet {
                 // decimals come from the token's definition, and the row's
                 // payment hash is the token tx hash — the identifier that
                 // matches what the network shows for it.
-                var tokenMetadata: TokenMetadata?
+                var tokenMetadata: PaymentTokenMetadata?
                 if case .token(let metadata, let txHash, _, _, _) = payment.details {
                     tokenMetadata = metadata
                     paymentHash = txHash
