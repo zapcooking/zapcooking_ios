@@ -13,6 +13,16 @@ nonisolated enum NotificationOwnership {
     /// addressable forms.
     static let publishedKinds: [Int] = [30023, 20, 21, 22, 34235, 34236]
 
+    /// NIP-18 reposts: kind 6 wraps a kind-1 note, kind 16 ("generic
+    /// repost") wraps anything else — a picture, a video, a recipe. Both tag
+    /// the target the same way, so one classifier reads both.
+    static let repostKinds: [Int] = [6, 16]
+
+    /// What the notification subscription and backfill ask for by `#p`:
+    /// replies and mentions, comments, reposts, reactions, zap receipts.
+    /// One list for both, so a kind cannot be classified and never asked for.
+    static let pTaggedKinds: [Int] = [1, 1111] + repostKinds + [7, 9735]
+
     /// Every kind whose id is remembered as one of the user's own events.
     static let ownKinds: Set<Int> = Set(noteKinds + pollKinds + publishedKinds)
 

@@ -226,7 +226,7 @@ final class NotificationRepository {
         switch event.kind {
         case 1:    item = classifyKind1(event)
         case Nip22.kindComment: item = classifyComment(event)
-        case 6:    item = classifyRepost(event)
+        case 6, 16: item = classifyRepost(event)
         case 7:    item = classifyReaction(event)
         case 9735: item = classifyZap(event, isFromDmRelay: isFromDmRelay)
         case Nip88.kindPollResponse: item = classifyPollVote(event)
@@ -605,6 +605,8 @@ final class NotificationRepository {
         return nil
     }
 
+    /// A NIP-18 repost of something of mine: kind 6 (a kind-1 note) or kind
+    /// 16 (anything else). Both name the target in the same `e` / `a` tags.
     private func classifyRepost(_ event: NostrEvent) -> FlatNotificationItem? {
         let eTag = event.tags.first(where: { $0.first == "e" && $0.count >= 2 })
         guard let owned = ownedEngagementTarget(of: event, eTag: eTag) else { return nil }
@@ -659,7 +661,7 @@ final class NotificationRepository {
         case 7:
             // NIP-25: last "e" tag is the reaction target.
             return event.tags.last(where: { $0.first == "e" && $0.count >= 2 })?[1]
-        case 6, 9735:
+        case 6, 16, 9735:
             return event.tags.first(where: { $0.first == "e" && $0.count >= 2 })?[1]
         case Nip88.kindPollResponse:
             return Nip88.getPollEventId(event)

@@ -533,7 +533,7 @@ final class NotificationsViewModel {
         ) ?? 0
         let since = cachedNewest > 0 ? max(0, cachedNewest - 60) : (now - 86400)
         let filter = NostrFilter(
-            kinds: [1, Nip22.kindComment, 6, 7, 9735],
+            kinds: NotificationOwnership.pTaggedKinds,
             authors: nil,
             pTags: [keypair.pubkey],
             limit: 300,
@@ -651,7 +651,7 @@ final class NotificationsViewModel {
         let pubkey = keypair.pubkey
         let selfIds = repo.recentSelfEventIds(limit: 100)
 
-        let f1 = NostrFilter(kinds: [1, Nip22.kindComment, 6, 7, 9735], pTags: [pubkey], limit: 300)
+        let f1 = NostrFilter(kinds: NotificationOwnership.pTaggedKinds, pTags: [pubkey], limit: 300)
         subNotif = RelayPool.subscribe(relays: notifRelays, filter: f1, id: "notif")
         listenerTasks.append(Task { [weak self] in
             guard let sub = self?.subNotif else { return }
