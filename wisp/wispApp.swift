@@ -84,6 +84,15 @@ struct wispApp: App {
                     .environment(settings)
                     .environment(powPrefs)
                     .environment(audioPlayer)
+            } else if let flag = ProcessInfo.processInfo.arguments.firstIndex(of: "-NotificationRowTargetHarness"),
+                      ProcessInfo.processInfo.arguments.indices.contains(flag + 1),
+                      let scenario = NotificationRowTargetHarness.Scenario(
+                          rawValue: ProcessInfo.processInfo.arguments[flag + 1]) {
+                NotificationRowTargetHarness(scenario: scenario)
+                    .environment(settings)
+                    .environment(powPrefs)
+                    .environment(audioPlayer)
+                    .preferredColorScheme(settings.preferredColorScheme)
             } else if ProcessInfo.processInfo.arguments.contains("-VideoCardHarness") {
                 VideoCardHarness()
                     .environment(settings)

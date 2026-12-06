@@ -340,17 +340,60 @@ struct NotificationRowView: View {
 
     @ViewBuilder
     private var referencedNoteExpansion: some View {
-        if !item.referencedEventId.isEmpty {
+        if engagementTarget != .none {
+            engagementTargetCard
+                .padding(.leading, Self.captionLeadingIndent)
+                .padding(.trailing, 12)
+        }
+    }
+
+    /// What this reaction / repost / zap row points at. A coordinate of mine
+    /// wins over the event id beside it, which the sender chose and nobody
+    /// checked — see `NotificationRowTarget`.
+    private var engagementTarget: NotificationRowTarget {
+        NotificationRowTarget.resolve(
+            eventId: item.referencedEventId,
+            coordinate: item.referencedCoordinate,
+            isKnownOwnId: { repo.selfEventIds.contains($0) }
+        )
+    }
+
+    /// The card under a reaction / repost / zap row. By coordinate it is the
+    /// same card a `nostr:naddr1…` link gets, which fetches the current
+    /// version and opens the recipe, article or video reader on tap.
+    @ViewBuilder
+    private var engagementTargetCard: some View {
+        switch engagementTarget {
+        case .coordinate(let kind, let author, let dTag):
+            if kind == 30023 {
+                ArticleCardView(
+                    dTag: dTag,
+                    author: author,
+                    relayHints: [],
+                    profiles: profiles,
+                    onProfileTap: onPeerTap
+                )
+            } else {
+                VideoCardView(
+                    dTag: dTag,
+                    author: author,
+                    kind: kind,
+                    relayHints: [],
+                    profiles: profiles,
+                    onProfileTap: onPeerTap
+                )
+            }
+        case .event(let id):
             QuotedNoteView(
-                eventId: item.referencedEventId,
+                eventId: id,
                 relayHints: [],
                 profiles: profiles,
                 onProfileTap: onPeerTap,
                 onNoteTap: { id in onNoteTap?(id, nil) },
                 nestedHorizontalInset: Self.quotedNoteHorizontalInset
             )
-            .padding(.leading, Self.captionLeadingIndent)
-            .padding(.trailing, 12)
+        case .none:
+            EmptyView()
         }
     }
 
@@ -379,16 +422,7 @@ struct NotificationRowView: View {
     @ViewBuilder
     private var zapExpansion: some View {
         VStack(alignment: .leading, spacing: 10) {
-            if !item.referencedEventId.isEmpty {
-                QuotedNoteView(
-                    eventId: item.referencedEventId,
-                    relayHints: [],
-                    profiles: profiles,
-                    onProfileTap: onPeerTap,
-                    onNoteTap: { id in onNoteTap?(id, nil) },
-                    nestedHorizontalInset: Self.quotedNoteHorizontalInset
-                )
-            }
+            engagementTargetCard
             if item.mergedZaps.isEmpty {
                 let msg = item.zapMessage.trimmingCharacters(in: .whitespacesAndNewlines)
                 if !msg.isEmpty {
