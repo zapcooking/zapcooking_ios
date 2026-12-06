@@ -38,10 +38,57 @@ final class NotificationRepository {
         if eventCache[event.id] == nil { eventCache[event.id] = event }
     }
 
-    /// Caller-supplied set of the user's most-recent kind-1 ids. Drives reply/
+    /// Caller-supplied set of the user's most-recent own event ids. Drives reply/
     /// quote/repost/reaction reference-event ownership checks. NotificationsViewModel
     /// keeps this fresh.
     var selfEventIds: Set<String> = []
+
+    /// `createdAt` for the ids in `selfEventIds`, where known. Lets the set
+    /// be cut to its most recent entries and sliced newest-first. An id with
+    /// no entry (set directly, or persisted by an older build) counts as 0.
+    private(set) var selfEventCreatedAt: [String: Int] = [:]
+
+    /// `selfEventIds` with their timestamps.
+    var selfEventRefs: [String: Int] {
+        var refs: [String: Int] = [:]
+        refs.reserveCapacity(selfEventIds.count)
+        for id in selfEventIds { refs[id] = selfEventCreatedAt[id] ?? 0 }
+        return refs
+    }
+
+    /// Replace the own-event set wholesale (the result of a merge).
+    func setSelfEvents(_ refs: [String: Int]) {
+        selfEventIds = Set(refs.keys)
+        selfEventCreatedAt = refs
+        persistSelfEventIds()
+    }
+
+    /// Add one own event. `owner` is the account the caller learned it for;
+    /// returns false, changing nothing, when that is no longer the bound
+    /// account (a lookup that finished after an account switch).
+    @discardableResult
+    func learnSelfEvent(id: String, createdAt: Int, owner: String) -> Bool {
+        guard !activePubkey.isEmpty, owner == activePubkey else { return false }
+        let inserted = selfEventIds.insert(id).inserted
+        let known = selfEventCreatedAt[id] ?? 0
+        if createdAt > known { selfEventCreatedAt[id] = createdAt }
+        if inserted || createdAt > known { persistSelfEventIds() }
+        return true
+    }
+
+    /// The newest `limit` own event ids, newest first. The `#e` / `#q`
+    /// subscription filters are bounded, so they take the ids most likely to
+    /// be answered rather than an arbitrary slice of the set.
+    func recentSelfEventIds(limit: Int) -> [String] {
+        selfEventRefs
+            .sorted { $0.value != $1.value ? $0.value > $1.value : $0.key < $1.key }
+            .prefix(limit)
+            .map(\.key)
+    }
+
+    /// Looks up engagement targets `ingest` could not place. Installed by
+    /// `NotificationsViewModel`; nil in a repository nothing has started.
+    var targetResolver: NotificationTargetResolver?
 
     private var seenEventIds: Set<String> = []
     private var seenOrder: [String] = []
@@ -108,19 +155,15 @@ final class NotificationRepository {
     private func trackOwnPublish(_ note: Notification) {
         guard let event = note.userInfo?["event"] as? NostrEvent else { return }
         guard !activePubkey.isEmpty, event.pubkey == activePubkey else { return }
-        switch event.kind {
-        case 1, Nip22.kindComment, Nip88.kindPoll, Nip69.kindZapPoll:
-            // A comment I just published is an own event too: without it a
-            // reply to that comment misclassifies until the next refresh.
-            if selfEventIds.insert(event.id).inserted {
-                persistSelfEventIds()
-            }
-            // Cache the poll itself so a vote landing later this session can
-            // resolve its selected-option label(s) in the collapsed row.
-            cacheReferencedEvent(event)
-        default:
-            return
-        }
+        // Notes, comments, polls, and everything else published as a post:
+        // recipes, pictures, videos. A comment I just published is an own
+        // event too: without it a reply to that comment misclassifies until
+        // the next refresh.
+        guard NotificationOwnership.ownKinds.contains(event.kind) else { return }
+        learnSelfEvent(id: event.id, createdAt: event.createdAt, owner: activePubkey)
+        // Cache the poll itself so a vote landing later this session can
+        // resolve its selected-option label(s) in the collapsed row.
+        cacheReferencedEvent(event)
     }
 
     func bind(activePubkey: String) {
@@ -136,6 +179,8 @@ final class NotificationRepository {
             // the first network call returns.
             let cached = UserDefaults.standard.stringArray(forKey: "notif_self_eventids_\(activePubkey)") ?? []
             selfEventIds = Set(cached)
+            let stamps = UserDefaults.standard.dictionary(forKey: "notif_self_event_ts_\(activePubkey)") as? [String: Int] ?? [:]
+            selfEventCreatedAt = stamps.filter { selfEventIds.contains($0.key) }
         }
     }
 
@@ -190,7 +235,11 @@ final class NotificationRepository {
 
         if isPrivate { item?.isPrivate = true }
 
-        guard let item else { return false }
+        guard let item else {
+            requestTargetResolution(for: event, relayUrl: relayUrl, isFromDmRelay: isFromDmRelay,
+                                    isPrivate: isPrivate, persist: persist)
+            return false
+        }
         // Hellthread reference suppression: reactions/zaps/reposts whose target
         // event is a hellthread pass the p-tag count check (they have few p-tags
         // themselves) but are still noise. If the referenced event is already in
@@ -557,23 +606,91 @@ final class NotificationRepository {
     }
 
     private func classifyRepost(_ event: NostrEvent) -> FlatNotificationItem? {
-        guard let eTag = event.tags.first(where: { $0.first == "e" && $0.count >= 2 }) else { return nil }
-        let refId = eTag[1]
-        guard selfEventIds.contains(refId) else { return nil }
-        return FlatNotificationItem(
+        let eTag = event.tags.first(where: { $0.first == "e" && $0.count >= 2 })
+        guard let owned = ownedEngagementTarget(of: event, eTag: eTag) else { return nil }
+        var item = FlatNotificationItem(
             id: event.id,
             kind: .repost,
             actorPubkey: event.pubkey,
-            referencedEventId: refId,
+            referencedEventId: owned.eventId,
             timestamp: event.createdAt
+        )
+        item.referencedCoordinate = owned.coordinate
+        return item
+    }
+
+    // MARK: - Ownership of an engagement target
+
+    /// Whether a repost / reaction / zap targets something of mine, and what
+    /// to point the row at. Three signals, strongest first:
+    ///
+    /// 1. the `e` tag names an id in `selfEventIds`;
+    /// 2. an `a` tag names a coordinate under my pubkey — mine by
+    ///    construction, no lookup (`NotificationOwnership.coordinate`);
+    /// 3. the `e` tag's author slot names me and the event `p`-tags me. This
+    ///    is how NIP-25 reactions carry the target's author
+    ///    (`["e", id, relay, author]`; this app sends it since #261). Zap
+    ///    receipts and kind-1 `e` tags carry no author there.
+    ///
+    /// `eventId` is empty when the event names my coordinate and no event id;
+    /// `coordinate` is set whenever the event carries one of mine, so the row
+    /// can open the current version.
+    private func ownedEngagementTarget(of event: NostrEvent, eTag: [String]?) -> (eventId: String, coordinate: String?)? {
+        let coordinate = NotificationOwnership.coordinate(ownedBy: activePubkey, in: event.tags)
+        let eventId = eTag?[1] ?? ""
+        if !eventId.isEmpty, selfEventIds.contains(eventId) { return (eventId, coordinate) }
+        if coordinate != nil { return (eventId, coordinate) }
+        if event.kind != 9735, let eTag,
+           NotificationOwnership.authorHint(of: eTag) == activePubkey,
+           pTagsMe(event) {
+            return (eventId, nil)
+        }
+        return nil
+    }
+
+    private func pTagsMe(_ event: NostrEvent) -> Bool {
+        event.tags.contains { $0.first == "p" && $0.count >= 2 && $0[1] == activePubkey }
+    }
+
+    /// The event id whose ownership decides this engagement event, by the
+    /// same tag each classifier reads. Nil for kinds that are not engagement.
+    private func engagementTargetId(of event: NostrEvent) -> String? {
+        switch event.kind {
+        case 7:
+            // NIP-25: last "e" tag is the reaction target.
+            return event.tags.last(where: { $0.first == "e" && $0.count >= 2 })?[1]
+        case 6, 9735:
+            return event.tags.first(where: { $0.first == "e" && $0.count >= 2 })?[1]
+        case Nip88.kindPollResponse:
+            return Nip88.getPollEventId(event)
+        default:
+            return nil
+        }
+    }
+
+    /// Hand an event that classified to nothing to the resolver, when the
+    /// reason may be that its target is mine but not known yet: it names me
+    /// in a `p` tag and targets an event id outside `selfEventIds`. The event
+    /// took no seen slot, so the resolver's re-ingest is an ordinary delivery.
+    private func requestTargetResolution(for event: NostrEvent, relayUrl: String, isFromDmRelay: Bool,
+                                         isPrivate: Bool, persist: Bool) {
+        guard let targetResolver, targetResolver.me == activePubkey,
+              event.pubkey != activePubkey,
+              let targetId = engagementTargetId(of: event), !targetId.isEmpty,
+              !selfEventIds.contains(targetId),
+              pTagsMe(event) else { return }
+        targetResolver.enqueue(
+            targetId: targetId,
+            pending: .init(event: event, relayUrl: relayUrl, isFromDmRelay: isFromDmRelay,
+                           isPrivate: isPrivate, persist: persist)
         )
     }
 
     private func classifyReaction(_ event: NostrEvent) -> FlatNotificationItem? {
         // NIP-25: last "e" tag is the reaction target.
-        guard let eTag = event.tags.last(where: { $0.first == "e" && $0.count >= 2 }) else { return nil }
-        let refId = eTag[1]
-        guard selfEventIds.contains(refId) else { return nil }
+        let eTag = event.tags.last(where: { $0.first == "e" && $0.count >= 2 })
+        guard let owned = ownedEngagementTarget(of: event, eTag: eTag) else { return nil }
+        let refId = owned.eventId
         let raw = event.content.trimmingCharacters(in: .whitespacesAndNewlines)
         let emoji: String
         switch raw {
@@ -592,7 +709,7 @@ final class NotificationRepository {
                 EmojiImageCache.shared.ensureLoaded(tag[2])
             }
         }
-        return FlatNotificationItem(
+        var item = FlatNotificationItem(
             id: event.id,
             kind: .reaction,
             actorPubkey: event.pubkey,
@@ -601,15 +718,19 @@ final class NotificationRepository {
             emoji: emoji,
             emojiUrl: emojiUrl
         )
+        item.referencedCoordinate = owned.coordinate
+        return item
     }
 
     private func classifyZap(_ event: NostrEvent, isFromDmRelay: Bool) -> FlatNotificationItem? {
         // Receipt must p-tag the recipient.
         guard event.tags.contains(where: { $0.first == "p" && $0.count >= 2 && $0[1] == activePubkey }) else { return nil }
-        // Either targets a specific note (verify ownership) or is a profile zap (skip in v1).
-        guard let eTag = event.tags.first(where: { $0.first == "e" && $0.count >= 2 }) else { return nil }
-        let refId = eTag[1]
-        guard selfEventIds.contains(refId) else { return nil }
+        // Targets one of my events — by id, or by a coordinate under my
+        // pubkey, which a receipt may carry instead of an id. A receipt with
+        // neither is a profile zap (skipped in v1).
+        let eTag = event.tags.first(where: { $0.first == "e" && $0.count >= 2 })
+        guard let owned = ownedEngagementTarget(of: event, eTag: eTag) else { return nil }
+        let refId = owned.eventId
 
         var sats: Int64 = 0
         if let bolt = event.tags.first(where: { $0.first == "bolt11" && $0.count >= 2 })?[1],
@@ -635,7 +756,7 @@ final class NotificationRepository {
             zapPollOptionIndex = Nip69.getZapPollOptionFromZapReceipt(event)
         }
 
-        return FlatNotificationItem(
+        var item = FlatNotificationItem(
             id: event.id,
             kind: .zap,
             actorPubkey: actor,
@@ -646,6 +767,8 @@ final class NotificationRepository {
             isPrivateZap: isPrivate || isFromDmRelay,
             zapPollOptionIndex: zapPollOptionIndex
         )
+        item.referencedCoordinate = owned.coordinate
+        return item
     }
 
     private func classifyPollVote(_ event: NostrEvent) -> FlatNotificationItem? {
@@ -756,6 +879,7 @@ final class NotificationRepository {
     private var lastReadKey: String { "notif_last_read_\(activePubkey)" }
     private var latestTsKey: String { "notif_latest_ts_\(activePubkey)" }
     private var selfIdsKey: String { "notif_self_eventids_\(activePubkey)" }
+    private var selfStampsKey: String { "notif_self_event_ts_\(activePubkey)" }
 
     var lastReadTimestamp: Int {
         get { UserDefaults.standard.integer(forKey: lastReadKey) }
@@ -783,6 +907,8 @@ final class NotificationRepository {
 
     func persistSelfEventIds() {
         UserDefaults.standard.set(Array(selfEventIds), forKey: selfIdsKey)
+        selfEventCreatedAt = selfEventCreatedAt.filter { selfEventIds.contains($0.key) }
+        UserDefaults.standard.set(selfEventCreatedAt, forKey: selfStampsKey)
     }
 
     private func bumpLatestTimestamp(_ ts: Int) {

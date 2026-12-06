@@ -40,6 +40,12 @@ struct FlatNotificationItem: Identifiable, Hashable {
     var dmConversationKey: String? = nil
     var dmUnread: Int = 0
     var relayHints: [String] = []
+    /// `kind:pubkey:d` of the addressable event (a recipe, say) this row is
+    /// about, when the reaction / repost / zap named one of my coordinates.
+    /// `referencedEventId` is one version of it, or empty when the event
+    /// named the coordinate only; the coordinate is what still points at the
+    /// work after an edit, so a row opens the current version from it.
+    var referencedCoordinate: String? = nil
     /// For `.reply` rows: whether `referencedEventId` (the immediate parent the
     /// actor replied to) is one of my own notes. Drives the caption — "replying
     /// to your note" vs "replying in your thread" when the parent is someone

@@ -290,4 +290,555 @@ struct NotificationOwnershipTests {
         #expect(!repo.flatItems.contains { $0.actorPubkey == alice })
         #expect(repo.flatItems.contains { $0.actorPubkey == dmSender })
     }
+
+    // MARK: - Finding 1: ownership by coordinate
+
+    /// `30023:<my pubkey>:<d>` is mine by construction. The `e` beside it
+    /// names a version of the recipe the app has not learned.
+    @Test func reaction_onMyRecipeCoordinate_notifies() throws {
+        SafetyFilter.shared.install(.empty)
+        defer { SafetyFilter.shared.install(.empty) }
+        let me = hex()
+        let repo = repository(me: me)
+        let reaction = event(kind: 7, pubkey: hex(), tags: [
+            ["e", hex()], ["a", "30023:\(me):lemon-tart"], ["p", me], ["k", "30023"],
+        ], content: "🍋")
+
+        #expect(repo.ingest(reaction, relayUrl: "", persist: false) == true)
+        let item = try #require(row(repo, for: reaction))
+        #expect(item.kind == .reaction)
+    }
+
+    @Test func repost_ofMyRecipeCoordinate_notifies() throws {
+        SafetyFilter.shared.install(.empty)
+        defer { SafetyFilter.shared.install(.empty) }
+        let me = hex()
+        let repo = repository(me: me)
+        let repost = event(kind: 6, pubkey: hex(), tags: [
+            ["e", hex()], ["a", "30023:\(me):lemon-tart"], ["p", me], ["k", "30023"],
+        ])
+
+        #expect(repo.ingest(repost, relayUrl: "", persist: false) == true)
+        let item = try #require(row(repo, for: repost))
+        #expect(item.kind == .repost)
+    }
+
+    @Test func zap_onMyRecipeCoordinate_withAnUnknownEventId_notifies() throws {
+        SafetyFilter.shared.install(.empty)
+        defer { SafetyFilter.shared.install(.empty) }
+        let me = hex()
+        let repo = repository(me: me)
+        let receipt = zapReceipt(sender: hex(), tags: [
+            ["p", me], ["e", hex()], ["a", "30023:\(me):lemon-tart"],
+        ])
+
+        #expect(repo.ingest(receipt, relayUrl: "", persist: false) == true)
+        let item = try #require(row(repo, for: receipt))
+        #expect(item.kind == .zap)
+    }
+
+    /// Guard: a coordinate under someone else's pubkey is not mine, even
+    /// when the event names me in a `p` tag and my pubkey appears in the
+    /// coordinate's `d` part.
+    @Test func engagement_onSomeoneElsesCoordinate_doesNotNotify() {
+        SafetyFilter.shared.install(.empty)
+        defer { SafetyFilter.shared.install(.empty) }
+        let me = hex(), other = hex()
+        let repo = repository(me: me)
+        let theirs = "30023:\(other):lemon-tart"
+        let lookalike = "30023:\(other):\(me)"
+
+        for coordinate in [theirs, lookalike] {
+            let reaction = event(kind: 7, pubkey: hex(),
+                                 tags: [["e", hex()], ["a", coordinate], ["p", me]], content: "+")
+            let repost = event(kind: 6, pubkey: hex(),
+                               tags: [["e", hex()], ["a", coordinate], ["p", me]])
+            let receipt = zapReceipt(sender: hex(),
+                                     tags: [["p", me], ["e", hex()], ["a", coordinate]])
+            for e in [reaction, repost, receipt] {
+                #expect(repo.ingest(e, relayUrl: "", persist: false) == false, "kind \(e.kind) on \(coordinate)")
+                #expect(row(repo, for: e) == nil, "kind \(e.kind) on \(coordinate)")
+            }
+        }
+    }
+
+    /// Guard: my own reaction to my own recipe is still not a notification.
+    @Test func myOwnReaction_onMyRecipeCoordinate_doesNotNotify() {
+        SafetyFilter.shared.install(.empty)
+        defer { SafetyFilter.shared.install(.empty) }
+        let me = hex()
+        let repo = repository(me: me)
+        let reaction = event(kind: 7, pubkey: me,
+                             tags: [["e", hex()], ["a", "30023:\(me):lemon-tart"], ["p", me]], content: "+")
+        #expect(repo.ingest(reaction, relayUrl: "", persist: false) == false)
+        #expect(row(repo, for: reaction) == nil)
+    }
+
+    // MARK: - Finding 1: learning my own publishes
+
+    /// A recipe, picture or video post published in this app is mine from
+    /// the moment it is published. iOS reacts by `e` tag only, so the id has
+    /// to be learned for the reaction to classify.
+    @Test(arguments: [30023, 20, 21, 22, 34235, 34236])
+    func reaction_onAPostOfThisKindIJustPublished_notifies(kind: Int) throws {
+        SafetyFilter.shared.install(.empty)
+        defer { SafetyFilter.shared.install(.empty) }
+        let me = hex()
+        let repo = repository(me: me)
+        let mine = event(kind: kind, pubkey: me, tags: [["d", "lemon-tart"]])
+        NotificationCenter.default.post(name: .nostrEventPublished, object: nil, userInfo: ["event": mine])
+
+        let reaction = event(kind: 7, pubkey: hex(),
+                             tags: [["e", mine.id], ["p", me], ["k", String(kind)]], content: "+")
+        #expect(repo.ingest(reaction, relayUrl: "", persist: false) == true)
+        let item = try #require(row(repo, for: reaction))
+        #expect(item.referencedEventId == mine.id)
+    }
+
+    /// Guard: the publish hook already works for a note. Passes on main, and
+    /// proves the hook reaches a repository built by these tests.
+    @Test func reaction_onANoteIJustPublished_alreadyNotifies() throws {
+        SafetyFilter.shared.install(.empty)
+        defer { SafetyFilter.shared.install(.empty) }
+        let me = hex()
+        let repo = repository(me: me)
+        let mine = event(kind: 1, pubkey: me, tags: [])
+        NotificationCenter.default.post(name: .nostrEventPublished, object: nil, userInfo: ["event": mine])
+
+        let reaction = event(kind: 7, pubkey: hex(), tags: [["e", mine.id], ["p", me]], content: "+")
+        #expect(repo.ingest(reaction, relayUrl: "", persist: false) == true)
+        _ = try #require(row(repo, for: reaction))
+    }
+
+    // MARK: - Finding 4: zaps without an e tag
+
+    /// A receipt that names my recipe only by coordinate.
+    @Test func zap_carryingOnlyMyCoordinate_notifies() throws {
+        SafetyFilter.shared.install(.empty)
+        defer { SafetyFilter.shared.install(.empty) }
+        let me = hex(), sender = hex()
+        let repo = repository(me: me)
+        let receipt = zapReceipt(sender: sender, tags: [["p", me], ["a", "30023:\(me):lemon-tart"]])
+
+        #expect(repo.ingest(receipt, relayUrl: "", persist: false) == true)
+        let item = try #require(row(repo, for: receipt))
+        #expect(item.kind == .zap)
+        #expect(item.actorPubkey == sender)
+    }
+
+    /// Guard: a receipt for someone else is not mine, with or without an
+    /// event tag.
+    @Test func zap_forSomeoneElse_doesNotNotify() {
+        SafetyFilter.shared.install(.empty)
+        defer { SafetyFilter.shared.install(.empty) }
+        let me = hex(), other = hex(), note = hex()
+        let repo = repository(me: me, selfEventIds: [note])
+        let profile = zapReceipt(sender: hex(), tags: [["p", other]])
+        let onMyNoteButPaidToThem = zapReceipt(sender: hex(), tags: [["p", other], ["e", note]])
+        for receipt in [profile, onMyNoteButPaidToThem] {
+            #expect(repo.ingest(receipt, relayUrl: "", persist: false) == false)
+            #expect(row(repo, for: receipt) == nil)
+        }
+    }
+
+    // MARK: - Finding 1: the coordinate is kept on the row
+
+    @Test func engagementOnMyCoordinate_keepsTheCoordinateOnTheRow() throws {
+        SafetyFilter.shared.install(.empty)
+        defer { SafetyFilter.shared.install(.empty) }
+        let me = hex(), version = hex()
+        let coordinate = "30023:\(me):lemon-tart"
+        let repo = repository(me: me)
+
+        let reaction = event(kind: 7, pubkey: hex(),
+                             tags: [["e", version], ["a", coordinate], ["p", me]], content: "+")
+        #expect(repo.ingest(reaction, relayUrl: "", persist: false) == true)
+        let withId = try #require(row(repo, for: reaction))
+        #expect(withId.referencedEventId == version)
+        #expect(withId.referencedCoordinate == coordinate)
+
+        // Named by coordinate only: the row is there at once, with no event
+        // id; the coordinate is what it opens.
+        let receipt = zapReceipt(sender: hex(), tags: [["p", me], ["a", coordinate]])
+        #expect(repo.ingest(receipt, relayUrl: "", persist: false) == true)
+        let coordinateOnly = try #require(row(repo, for: receipt))
+        #expect(coordinateOnly.referencedEventId.isEmpty)
+        #expect(coordinateOnly.referencedCoordinate == coordinate)
+    }
+
+    @Test func coordinateOwnership_readsOnlyAWellFormedCoordinateUnderMyPubkey() {
+        let me = hex(), other = hex()
+        func owned(_ value: String) -> String? {
+            NotificationOwnership.coordinate(ownedBy: me, in: [["e", hex()], ["a", value]])
+        }
+        #expect(owned("30023:\(me):lemon-tart") == "30023:\(me):lemon-tart")
+        #expect(owned("30023:\(me):a:d:with:colons") == "30023:\(me):a:d:with:colons")
+        #expect(owned("30023:\(me):") == "30023:\(me):", "an empty d is still a coordinate")
+        #expect(owned("30023:\(other):lemon-tart") == nil)
+        #expect(owned("30023:\(other):\(me)") == nil)
+        #expect(owned("\(me):30023:lemon-tart") == nil)
+        #expect(owned("recipe:\(me):lemon-tart") == nil)
+        #expect(owned("30023:\(me)") == nil)
+        #expect(owned(me) == nil)
+        #expect(NotificationOwnership.coordinate(ownedBy: "", in: [["a", "30023::x"]]) == nil)
+    }
+
+    // MARK: - The author slot on a reaction's e tag (sent by this app since #261)
+
+    /// `["e", id, relay, author]`: the reactor names the target's author.
+    /// When that is me, and the event p-tags me, the reaction is on my event
+    /// even though the id is not one the app has learned.
+    @Test func reaction_whoseETagNamesMeAsTheAuthor_notifies() throws {
+        SafetyFilter.shared.install(.empty)
+        defer { SafetyFilter.shared.install(.empty) }
+        let me = hex(), recipeVersion = hex()
+        let repo = repository(me: me)
+        let reaction = event(kind: 7, pubkey: hex(), tags: [
+            ["e", recipeVersion, "", me], ["p", me], ["k", "30023"],
+        ], content: "+")
+
+        #expect(repo.ingest(reaction, relayUrl: "", persist: false) == true)
+        let item = try #require(row(repo, for: reaction))
+        #expect(item.kind == .reaction)
+        #expect(item.referencedEventId == recipeVersion)
+    }
+
+    /// Guards: an author slot naming someone else, an author slot naming me
+    /// on an event that does not p-tag me, and a zap receipt (whose `e` tag
+    /// carries no author) are not accepted on that signal.
+    @Test func authorSlot_isNotEnoughWithoutTheRestOfTheSignal() {
+        SafetyFilter.shared.install(.empty)
+        defer { SafetyFilter.shared.install(.empty) }
+        let me = hex(), other = hex()
+        let repo = repository(me: me)
+        let namesSomeoneElse = event(kind: 7, pubkey: hex(),
+                                     tags: [["e", hex(), "", other], ["p", me]], content: "+")
+        let doesNotTagMe = event(kind: 7, pubkey: hex(),
+                                 tags: [["e", hex(), "", me], ["p", other]], content: "+")
+        let receipt = zapReceipt(sender: hex(), tags: [["p", other], ["e", hex(), "", me]])
+        for e in [namesSomeoneElse, doesNotTagMe, receipt] {
+            #expect(repo.ingest(e, relayUrl: "", persist: false) == false, "kind \(e.kind)")
+            #expect(row(repo, for: e) == nil)
+        }
+    }
+
+    // MARK: - Finding 2: the self-id set keeps the most recent, and never resets
+
+    @Test func mergeSelfEventIds_keepsWhatWasKnown_whenTheFetchIsSmall() {
+        let before = ["published-here": 500, "old-note": 100]
+        let merged = NotificationOwnership.mergeSelfEventIds(
+            before: before, fetched: ["new-note": 600], cap: 500
+        )
+        #expect(merged == ["published-here": 500, "old-note": 100, "new-note": 600])
+    }
+
+    /// The bug: past 200 ids the set was replaced by the fetch's top 100,
+    /// dropping ids learned at publish time. Here 250 known ids meet a fetch
+    /// of 100 older ones; every known id newer than the cut survives.
+    @Test func mergeSelfEventIds_pastTheCap_keepsTheMostRecent_notTheFetch() {
+        var before: [String: Int] = [:]
+        for i in 0..<250 { before["known-\(i)"] = 10_000 + i }
+        var fetched: [String: Int] = [:]
+        for i in 0..<100 { fetched["fetched-\(i)"] = i }
+
+        let merged = NotificationOwnership.mergeSelfEventIds(before: before, fetched: fetched, cap: 300)
+        #expect(merged.count == 300)
+        for i in 0..<250 { #expect(merged["known-\(i)"] == 10_000 + i) }
+        // The 50 newest of the fetch fill the rest.
+        for i in 50..<100 { #expect(merged["fetched-\(i)"] == i) }
+        for i in 0..<50 { #expect(merged["fetched-\(i)"] == nil) }
+    }
+
+    @Test func mergeSelfEventIds_takesTheNewerTimestamp_andCutsTheSameWayEveryTime() {
+        let merged = NotificationOwnership.mergeSelfEventIds(
+            before: ["a": 0, "b": 7], fetched: ["a": 9, "b": 3], cap: 10
+        )
+        #expect(merged == ["a": 9, "b": 7])
+
+        // Equal timestamps: the cut is by id, so it does not depend on
+        // dictionary order.
+        let tied = ["d": 5, "b": 5, "a": 5, "c": 5]
+        for _ in 0..<20 {
+            let cut = NotificationOwnership.mergeSelfEventIds(before: tied, fetched: [:], cap: 2)
+            #expect(cut == ["a": 5, "b": 5])
+        }
+        #expect(NotificationOwnership.mergeSelfEventIds(before: tied, fetched: [:], cap: 0).isEmpty)
+    }
+
+    /// The bounded `#e` filters take the newest ids, not an arbitrary slice.
+    @Test func recentSelfEventIds_areNewestFirst() {
+        let me = hex()
+        let repo = repository(me: me)
+        var refs: [String: Int] = [:]
+        for i in 0..<150 { refs["id-\(i)"] = i }
+        repo.setSelfEvents(refs)
+        let recent = repo.recentSelfEventIds(limit: 100)
+        #expect(recent.count == 100)
+        #expect(recent.first == "id-149")
+        #expect(recent.last == "id-50")
+        #expect(repo.selfEventIds.count == 150)
+    }
+
+    // MARK: - Background resolve of an unknown target
+
+    /// Counts what the resolver asks for.
+    @MainActor
+    final class FakeTargetSource: NotificationTargetSource {
+        var local: [String: NostrEvent] = [:]
+        var remote: [String: NostrEvent] = [:]
+        private(set) var localCalls: [[String]] = []
+        private(set) var remoteCalls: [[String]] = []
+
+        func localEvents(ids: [String]) async -> [NostrEvent] {
+            localCalls.append(ids)
+            return ids.compactMap { local[$0] }
+        }
+
+        func remoteEvents(ids: [String]) async -> [NostrEvent] {
+            remoteCalls.append(ids)
+            return ids.compactMap { remote[$0] }
+        }
+    }
+
+    private func keypair() throws -> (priv: Data, pub: String) {
+        let priv = Schnorr.randomPrivkey()
+        return (priv, Hex.encode(try Schnorr.xonlyPubkey(privkey32: priv)))
+    }
+
+    private func signedNote(by key: (priv: Data, pub: String), kind: Int = 1) throws -> NostrEvent {
+        try NostrEvent.sign(privkey32: key.priv, pubkey: key.pub, kind: kind,
+                            createdAt: Int(Date().timeIntervalSince1970),
+                            tags: [["nonce", hex()]], content: "mine")
+    }
+
+    private func resolving(
+        _ repo: NotificationRepository, me: String, source: FakeTargetSource
+    ) -> NotificationTargetResolver {
+        var limits = NotificationTargetResolver.Limits()
+        limits.debounce = .milliseconds(5)
+        let resolver = NotificationTargetResolver(me: me, repository: repo, source: source, limits: limits)
+        repo.targetResolver = resolver
+        return resolver
+    }
+
+    /// A reaction that p-tags me on a note the app has not learned: false
+    /// now, then the note is fetched, found to be mine, and the reaction
+    /// comes back through `ingest`.
+    @Test func unknownTarget_thatIsMine_isFetched_andTheReactionNotifies() async throws {
+        SafetyFilter.shared.install(.empty)
+        defer { SafetyFilter.shared.install(.empty) }
+        let mine = try keypair()
+        let note = try signedNote(by: mine)
+        let source = FakeTargetSource()
+        source.remote[note.id] = note
+        let repo = repository(me: mine.pub)
+        let resolver = resolving(repo, me: mine.pub, source: source)
+        var fired = 0
+        let reaction = event(kind: 7, pubkey: hex(), tags: [["e", note.id], ["p", mine.pub]], content: "+")
+        repo.effectProbe = { if $0.id == reaction.id { fired += 1 } }
+        defer { repo.effectProbe = nil }
+
+        #expect(repo.ingest(reaction, relayUrl: "wss://r.example", persist: false) == false)
+        #expect(row(repo, for: reaction) == nil, "nothing is shown until the target is known to be mine")
+        await resolver.waitUntilIdle()
+
+        let item = try #require(row(repo, for: reaction))
+        #expect(item.kind == .reaction)
+        #expect(item.referencedEventId == note.id)
+        #expect(repo.selfEventIds.contains(note.id))
+        #expect(fired == 1)
+        #expect(source.remoteCalls == [[note.id]])
+        // The hellthread reference check reads `eventCache`; my own note
+        // must not have been put there by the lookup.
+        #expect(repo.event(forId: note.id) == nil)
+
+        // Delivered again: a duplicate, and no second lookup.
+        #expect(repo.ingest(reaction, relayUrl: "", persist: false) == false)
+        await resolver.waitUntilIdle()
+        #expect(fired == 1)
+        #expect(source.remoteCalls.count == 1)
+    }
+
+    /// A target already on disk costs no relay request.
+    @Test func unknownTarget_foundOnDisk_sendsNoRelayRequest() async throws {
+        SafetyFilter.shared.install(.empty)
+        defer { SafetyFilter.shared.install(.empty) }
+        let me = hex(), recipe = hex()
+        let source = FakeTargetSource()
+        source.local[recipe] = NostrEvent(id: recipe, pubkey: me, kind: 30023, createdAt: 100,
+                                          tags: [["d", "lemon-tart"]], content: "", sig: "")
+        let repo = repository(me: me)
+        let resolver = resolving(repo, me: me, source: source)
+        let receipt = zapReceipt(sender: hex(), tags: [["p", me], ["e", recipe]])
+
+        #expect(repo.ingest(receipt, relayUrl: "", persist: false) == false)
+        await resolver.waitUntilIdle()
+
+        let item = try #require(row(repo, for: receipt))
+        #expect(item.kind == .zap)
+        #expect(source.remoteCalls.isEmpty)
+        #expect(resolver.remoteRequestCount == 0)
+    }
+
+    /// A target that turns out to be someone else's is asked for once. The
+    /// same reaction delivered again, and a second reaction on the same
+    /// target, cost nothing.
+    @Test func unknownTarget_thatIsNotMine_isFetchedOnceOnly() async throws {
+        SafetyFilter.shared.install(.empty)
+        defer { SafetyFilter.shared.install(.empty) }
+        let me = hex()
+        let theirs = try signedNote(by: try keypair())
+        let source = FakeTargetSource()
+        source.remote[theirs.id] = theirs
+        let repo = repository(me: me)
+        let resolver = resolving(repo, me: me, source: source)
+        let first = event(kind: 7, pubkey: hex(), tags: [["e", theirs.id], ["p", me]], content: "+")
+        let second = event(kind: 6, pubkey: hex(), tags: [["e", theirs.id], ["p", me]])
+
+        for _ in 0..<3 {
+            for e in [first, second] {
+                #expect(repo.ingest(e, relayUrl: "", persist: false) == false)
+            }
+            await resolver.waitUntilIdle()
+        }
+        #expect(source.remoteCalls == [[theirs.id]])
+        #expect(source.localCalls.count == 1)
+        #expect(row(repo, for: first) == nil)
+        #expect(row(repo, for: second) == nil)
+        #expect(!repo.selfEventIds.contains(theirs.id))
+    }
+
+    /// 120 reactions on 120 different unknown targets cost three requests of
+    /// at most 50 ids, and delivering all of them again costs none.
+    @Test func backlogOfUnknownTargets_costsABoundedNumberOfRequests() async {
+        SafetyFilter.shared.install(.empty)
+        defer { SafetyFilter.shared.install(.empty) }
+        let me = hex()
+        let source = FakeTargetSource()
+        let repo = repository(me: me)
+        let resolver = resolving(repo, me: me, source: source)
+        let reactions = (0..<120).map { _ in
+            event(kind: 7, pubkey: hex(), tags: [["e", hex()], ["p", me]], content: "+")
+        }
+
+        for e in reactions { _ = repo.ingest(e, relayUrl: "", persist: false) }
+        await resolver.waitUntilIdle()
+        #expect(source.remoteCalls.count == 3)
+        #expect(source.remoteCalls.allSatisfy { $0.count <= 50 })
+        #expect(Set(source.remoteCalls.flatMap { $0 }).count == 120)
+
+        for e in reactions { _ = repo.ingest(e, relayUrl: "", persist: false) }
+        await resolver.waitUntilIdle()
+        #expect(source.remoteCalls.count == 3, "targets no relay returned are left alone for a while")
+        #expect(resolver.remoteRequestCount == 3)
+    }
+
+    /// Many events on one unknown target are one id in one request.
+    @Test func manyEventsOnOneUnknownTarget_areOneRequest() async throws {
+        SafetyFilter.shared.install(.empty)
+        defer { SafetyFilter.shared.install(.empty) }
+        let mine = try keypair()
+        let note = try signedNote(by: mine)
+        let source = FakeTargetSource()
+        source.remote[note.id] = note
+        let repo = repository(me: mine.pub)
+        let resolver = resolving(repo, me: mine.pub, source: source)
+        let reactions = (0..<10).map { _ in
+            event(kind: 7, pubkey: hex(), tags: [["e", note.id], ["p", mine.pub]], content: "+")
+        }
+
+        for e in reactions { _ = repo.ingest(e, relayUrl: "", persist: false) }
+        await resolver.waitUntilIdle()
+        #expect(source.remoteCalls == [[note.id]])
+        for e in reactions { #expect(row(repo, for: e) != nil) }
+    }
+
+    /// A relay's answer is only believed when the event is signed by its
+    /// author: an unsigned event carrying my pubkey does not make the target
+    /// mine.
+    @Test func unknownTarget_claimedForMeByAnUnsignedEvent_isNotMine() async {
+        SafetyFilter.shared.install(.empty)
+        defer { SafetyFilter.shared.install(.empty) }
+        let me = hex(), forged = hex()
+        let source = FakeTargetSource()
+        source.remote[forged] = NostrEvent(id: forged, pubkey: me, kind: 1, createdAt: 100,
+                                           tags: [], content: "", sig: "")
+        let repo = repository(me: me)
+        let resolver = resolving(repo, me: me, source: source)
+        let reaction = event(kind: 7, pubkey: hex(), tags: [["e", forged], ["p", me]], content: "+")
+
+        _ = repo.ingest(reaction, relayUrl: "", persist: false)
+        await resolver.waitUntilIdle()
+        #expect(row(repo, for: reaction) == nil)
+        #expect(!repo.selfEventIds.contains(forged))
+    }
+
+    /// The re-ingest is an ordinary delivery: an actor blocked while the
+    /// lookup was running is dropped by the same gate as any other.
+    @Test func resolvedEngagement_stillPassesThroughTheGates() async throws {
+        let mine = try keypair()
+        let note = try signedNote(by: mine)
+        let source = FakeTargetSource()
+        source.remote[note.id] = note
+        let repo = repository(me: mine.pub)
+        let resolver = resolving(repo, me: mine.pub, source: source)
+        SafetyFilter.shared.install(.empty)
+        defer { SafetyFilter.shared.install(.empty) }
+        let blockedActor = hex(), friend = hex()
+        let fromBlocked = event(kind: 7, pubkey: blockedActor, tags: [["e", note.id], ["p", mine.pub]], content: "+")
+        let fromFriend = event(kind: 7, pubkey: friend, tags: [["e", note.id], ["p", mine.pub]], content: "+")
+
+        _ = repo.ingest(fromBlocked, relayUrl: "", persist: false)
+        _ = repo.ingest(fromFriend, relayUrl: "", persist: false)
+        SafetyFilter.shared.install(blockedSnapshot([blockedActor]))
+        await resolver.waitUntilIdle()
+
+        #expect(row(repo, for: fromBlocked) == nil)
+        #expect(row(repo, for: fromFriend) != nil)
+    }
+
+    /// Guard: nothing is looked up for an event that does not name me, for
+    /// my own action, or for a target already known.
+    @Test func eventsThatCannotBeMine_areNeverLookedUp() async {
+        SafetyFilter.shared.install(.empty)
+        defer { SafetyFilter.shared.install(.empty) }
+        let me = hex(), known = hex()
+        let source = FakeTargetSource()
+        let repo = repository(me: me, selfEventIds: [known])
+        let resolver = resolving(repo, me: me, source: source)
+
+        _ = repo.ingest(event(kind: 7, pubkey: hex(), tags: [["e", hex()], ["p", hex()]], content: "+"),
+                        relayUrl: "", persist: false)
+        _ = repo.ingest(event(kind: 7, pubkey: me, tags: [["e", hex()], ["p", me]], content: "+"),
+                        relayUrl: "", persist: false)
+        _ = repo.ingest(event(kind: 7, pubkey: hex(), tags: [["e", known], ["p", me]], content: "+"),
+                        relayUrl: "", persist: false)
+        _ = repo.ingest(event(kind: 1, pubkey: hex(), tags: [["e", hex(), "", "reply"], ["p", me]]),
+                        relayUrl: "", persist: false)
+        await resolver.waitUntilIdle()
+        #expect(source.localCalls.isEmpty)
+        #expect(source.remoteCalls.isEmpty)
+    }
+
+    // MARK: - Finding 7: poll votes reloaded from disk
+
+    /// A vote on my poll that is on disk comes back on the next launch.
+    /// Votes need not name me in a `p` tag; the poll id is the only link.
+    @Test func pollVote_onDisk_isLoadedByPollId() async throws {
+        let poll = hex(), otherPoll = hex(), voter = hex()
+        let vote = event(kind: Nip88.kindPollResponse, pubkey: voter,
+                         tags: [["e", poll], ["response", "opt1"]])
+        let elsewhere = event(kind: Nip88.kindPollResponse, pubkey: voter,
+                              tags: [["e", otherPoll], ["response", "opt1"]])
+        await EventStore.shared.persist([vote, elsewhere])
+        let stored = await EventStore.shared.eventsByIds([vote.id, elsewhere.id])
+        _ = try #require(stored.first { $0.id == vote.id }, "premise: the vote is on disk")
+
+        let loaded = await EventStore.shared.loadPollVotes(pollIds: [poll], limit: 500)
+        let none = await EventStore.shared.loadPollVotes(pollIds: [], limit: 500)
+        _ = await EventStore.shared.removeByAuthor(voter)
+        #expect(loaded.contains { $0.id == vote.id })
+        #expect(!loaded.contains { $0.id == elsewhere.id }, "a vote on someone else's poll is not mine")
+        #expect(none.isEmpty)
+    }
 }
