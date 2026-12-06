@@ -832,6 +832,127 @@ struct NotificationOwnershipTests {
         #expect(source.remoteCalls.isEmpty)
     }
 
+    // MARK: - Finding 6: kind-16 generic reposts (PR E)
+
+    /// A repost of my picture is a kind 16, not a kind 6. It gets the same
+    /// row a note repost gets.
+    @Test func genericRepost_ofMyEvent_notifies() throws {
+        SafetyFilter.shared.install(.empty)
+        defer { SafetyFilter.shared.install(.empty) }
+        let me = hex(), picture = hex()
+        let repo = repository(me: me, selfEventIds: [picture])
+        let repost = event(kind: 16, pubkey: hex(), tags: [["e", picture], ["p", me], ["k", "20"]])
+        var fired = 0
+        repo.effectProbe = { if $0.id == repost.id { fired += 1 } }
+        defer { repo.effectProbe = nil }
+
+        #expect(repo.ingest(repost, relayUrl: "", persist: false) == true)
+        let item = try #require(row(repo, for: repost))
+        #expect(item.kind == .repost)
+        #expect(item.referencedEventId == picture)
+        #expect(repo.summary.repostCount == 1)
+
+        #expect(repo.ingest(repost, relayUrl: "", persist: false) == false, "delivered twice, shown once")
+        #expect(repo.flatItems.filter { $0.id == repost.id }.count == 1)
+        #expect(fired == 1)
+    }
+
+    /// A recipe is addressable: its repost may name the coordinate and an id
+    /// the app has never seen, or no id at all. The coordinate under my
+    /// pubkey is enough, and stays on the row.
+    @Test func genericRepost_ofMyRecipeCoordinate_notifies_andKeepsTheCoordinate() throws {
+        SafetyFilter.shared.install(.empty)
+        defer { SafetyFilter.shared.install(.empty) }
+        let me = hex()
+        let repo = repository(me: me)
+        let coordinate = "30023:\(me):pasta"
+        let withId = event(kind: 16, pubkey: hex(),
+                           tags: [["e", hex()], ["a", coordinate], ["p", me], ["k", "30023"]])
+        let coordinateOnly = event(kind: 16, pubkey: hex(),
+                                   tags: [["a", coordinate], ["p", me], ["k", "30023"]])
+
+        #expect(repo.ingest(withId, relayUrl: "", persist: false) == true)
+        #expect(repo.ingest(coordinateOnly, relayUrl: "", persist: false) == true)
+        #expect(try #require(row(repo, for: withId)).referencedCoordinate == coordinate)
+        let bare = try #require(row(repo, for: coordinateOnly))
+        #expect(bare.kind == .repost)
+        #expect(bare.referencedEventId.isEmpty)
+        #expect(bare.referencedCoordinate == coordinate)
+    }
+
+    /// Guard: a generic repost of someone else's event that only mentions me.
+    @Test func genericRepost_ofSomeoneElsesEvent_doesNotNotify() {
+        SafetyFilter.shared.install(.empty)
+        defer { SafetyFilter.shared.install(.empty) }
+        let me = hex(), mine = hex(), other = hex()
+        let repo = repository(me: me, selfEventIds: [mine])
+        let byId = event(kind: 16, pubkey: hex(), tags: [["e", hex()], ["p", other], ["p", me], ["k", "20"]])
+        let byCoordinate = event(kind: 16, pubkey: hex(),
+                                 tags: [["a", "30023:\(other):pasta"], ["p", me], ["k", "30023"]])
+        for repost in [byId, byCoordinate] {
+            #expect(repo.ingest(repost, relayUrl: "", persist: false) == false)
+            #expect(row(repo, for: repost) == nil)
+        }
+    }
+
+    /// Guards: my own generic repost does not ping me, and a blocked
+    /// reposter is dropped like a blocked kind-6 reposter.
+    @Test func genericRepost_byMe_orByABlockedAuthor_doesNotNotify() {
+        let me = hex(), picture = hex(), blocked = hex()
+        SafetyFilter.shared.install(blockedSnapshot([blocked]))
+        defer { SafetyFilter.shared.install(.empty) }
+        let repo = repository(me: me, selfEventIds: [picture])
+        let own = event(kind: 16, pubkey: me, tags: [["e", picture], ["p", me], ["k", "20"]])
+        let fromBlocked = event(kind: 16, pubkey: blocked, tags: [["e", picture], ["p", me], ["k", "20"]])
+        for repost in [own, fromBlocked] {
+            #expect(repo.ingest(repost, relayUrl: "", persist: false) == false)
+            #expect(row(repo, for: repost) == nil)
+        }
+    }
+
+    /// A generic repost of a picture the app has not learned goes to the
+    /// resolver like a kind 6 does: the picture is fetched, found to be
+    /// mine, and the repost comes back through `ingest`.
+    @Test func genericRepost_ofAnUnknownTargetThatIsMine_isResolved_andNotifies() async throws {
+        SafetyFilter.shared.install(.empty)
+        defer { SafetyFilter.shared.install(.empty) }
+        let mine = try keypair()
+        let picture = try signedNote(by: mine, kind: 20)
+        let source = FakeTargetSource()
+        source.remote[picture.id] = picture
+        let repo = repository(me: mine.pub)
+        let resolver = resolving(repo, me: mine.pub, source: source)
+        let repost = event(kind: 16, pubkey: hex(), tags: [["e", picture.id], ["p", mine.pub], ["k", "20"]])
+
+        #expect(repo.ingest(repost, relayUrl: "wss://r.example", persist: false) == false)
+        #expect(row(repo, for: repost) == nil)
+        await resolver.waitUntilIdle()
+
+        let item = try #require(row(repo, for: repost))
+        #expect(item.kind == .repost)
+        #expect(item.referencedEventId == picture.id)
+        #expect(source.remoteCalls == [[picture.id]])
+    }
+
+    /// The subscription and the backfill ask relays for kind 16 alongside
+    /// kind 6. A kind that is classified but never requested never arrives.
+    @Test func notificationFilters_askForBothRepostKinds() {
+        #expect(NotificationOwnership.repostKinds == [6, 16])
+        #expect(Set(NotificationOwnership.pTaggedKinds) == [1, Nip22.kindComment, 6, 16, 7, 9735])
+    }
+
+    /// A generic repost is written to disk and comes back from the
+    /// notification query on the next launch. Before this it was outside
+    /// `persistedKinds`, so the row would have lasted one session.
+    @Test func genericRepost_onDisk_isLoadedAsANotification() async throws {
+        let me = hex(), picture = hex(), reposter = hex()
+        let repost = event(kind: 16, pubkey: reposter, tags: [["e", picture], ["p", me], ["k", "20"]])
+        await EventStore.shared.persist([repost])
+        let loaded = await EventStore.shared.loadNotifications(pubkey: me, selfEventIds: [picture], limit: 500)
+        _ = await EventStore.shared.removeByAuthor(reposter)
+        #expect(loaded.contains { $0.id == repost.id })
+    }
+
     // MARK: - Finding 7: poll votes reloaded from disk
 
     /// A vote on my poll that is on disk comes back on the next launch.

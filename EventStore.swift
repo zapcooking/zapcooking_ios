@@ -11,8 +11,10 @@ actor EventStore {
     // 30023 is NIP-23 long-form articles.
     // 5 is NIP-09 deletion requests, persisted so the DeletionTracker can
     // re-seed from disk on launch. 1111 is NIP-22 comments (replies scoped to
-    // an external item or event).
-    private static let persistedKinds: Set<Int> = [0, 1, 5, 6, 7, 9735, 10002, 10012, 10030, 20, 21, 22, 30000, 30002, 30003, 30023, 30030, 1068, 1018, 6969, 1111, 34235, 34236]
+    // an external item or event). 16 is a NIP-18 generic repost, kept so a
+    // repost notification of a picture / video / recipe survives a relaunch
+    // (`loadNotifications`); no feed read path queries it.
+    private static let persistedKinds: Set<Int> = [0, 1, 5, 6, 7, 16, 9735, 10002, 10012, 10030, 20, 21, 22, 30000, 30002, 30003, 30023, 30030, 1068, 1018, 6969, 1111, 34235, 34236]
 
     /// Kinds retained on disk *even for a blocked author* so the block-list
     /// settings UI, name/avatar resolution, and installed emoji packs keep
@@ -357,7 +359,7 @@ actor EventStore {
         }
     }
 
-    /// Returns cached notification-relevant events (kinds 1/6/7/9735) that target the given
+    /// Returns cached notification-relevant events (kinds 1/1111/6/16/7/9735) that target the given
     /// pubkey, ordered by `createdAt` desc. Tags are stored as a JSON blob — we use a
     /// substring `contains(pubkey)` filter at the DB level to narrow candidates, then
     /// confirm tag-by-tag in Swift since the substring may also hit authors-of-content etc.
@@ -366,8 +368,8 @@ actor EventStore {
         do {
             let query = try box.query {
                 (EventEntity.kind == 1 || EventEntity.kind == Nip22.kindComment ||
-                 EventEntity.kind == 6 || EventEntity.kind == 7 ||
-                 EventEntity.kind == 9735) &&
+                 EventEntity.kind == 6 || EventEntity.kind == 16 ||
+                 EventEntity.kind == 7 || EventEntity.kind == 9735) &&
                 EventEntity.tags.contains(pubkey)
             }
             .ordered(by: EventEntity.createdAt, flags: .descending)
