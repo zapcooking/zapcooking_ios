@@ -238,14 +238,13 @@ final class NotificationsViewModel {
         let cachedWrite = UserDefaults.standard.stringArray(forKey: "notif_write_relays_\(pubkey)") ?? []
         let scored = RelayScoreBoard.load(pubkey: pubkey)?.scoredRelays.prefix(5).map(\.url) ?? []
 
-        var combined = Set<String>()
-        for r in cachedRead { combined.insert(r) }
-        for r in scored { combined.insert(r) }
-        for r in Self.fallbackRelays { combined.insert(r) }
-
-        // Cap to a reasonable fanout — too many concurrent sockets actually slows first-event
-        // latency on iOS. ~10 relays gives strong coverage without thrashing.
-        notifRelays = Array(combined.prefix(10)).sorted()
+        // Capped fanout, read relays first — see `selectNotifRelays`.
+        notifRelays = NotificationRelaySelection.selectNotifRelays(
+            read: cachedRead,
+            scored: Array(scored),
+            fallback: Self.fallbackRelays,
+            cap: NotificationRelaySelection.cap
+        )
         ownWriteRelays = cachedWrite.isEmpty ? Self.fallbackRelays : cachedWrite
     }
 
@@ -411,12 +410,12 @@ final class NotificationsViewModel {
 
         let dms = await resolveOwnDmRelays()
 
-        var combined = Set<String>()
-        for r in readRelays { combined.insert(r) }
-        for r in scored { combined.insert(r) }
-        for r in Self.fallbackRelays { combined.insert(r) }
-
-        notifRelays = Array(combined.prefix(10)).sorted()
+        notifRelays = NotificationRelaySelection.selectNotifRelays(
+            read: readRelays,
+            scored: Array(scored),
+            fallback: Self.fallbackRelays,
+            cap: NotificationRelaySelection.cap
+        )
         ownWriteRelays = writeRelays.isEmpty ? Self.fallbackRelays : writeRelays
         dmRelays = dms
     }
