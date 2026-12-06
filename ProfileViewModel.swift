@@ -34,6 +34,11 @@ final class ProfileViewModel {
     var noRepliesAvailable: Bool = false
 
     // Other tabs
+    /// This author's recipes for the Recipes tab. The only strong reference
+    /// to the session — `RecipeRepository` holds it weakly — so it is
+    /// released with this profile screen. Nil until the tab is first opened.
+    private(set) var recipeSession: RecipeAuthorSession?
+
     var galleryPosts: [NostrEvent] = []
     var isLoadingGallery: Bool = false
     var galleryLoaded: Bool = false
@@ -238,6 +243,12 @@ final class ProfileViewModel {
         switch tab {
         case .notes, .replies, .media:
             return  // Notes/replies always loaded; media derives from them.
+        case .recipes:
+            // Asked for on first open of the tab, not at init: SwiftUI builds
+            // (and discards) a view model on every `ProfileView.init`.
+            let session = recipeSession ?? RecipeRepository.shared.profileSession(for: pubkey)
+            recipeSession = session
+            session.load()
         case .comments:
             if !commentsLoaded { await loadComments() }
         case .gallery:

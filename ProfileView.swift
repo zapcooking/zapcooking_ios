@@ -269,6 +269,8 @@ struct ProfileView: View {
             blockedBanner
         } else {
             switch selectedTab {
+            case .recipes:
+                RecipesTabView(session: viewModel.recipeSession, isOwnProfile: isMe)
             case .notes:
                 NotesTabView(
                     viewModel: viewModel,
