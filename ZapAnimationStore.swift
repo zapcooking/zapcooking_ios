@@ -40,6 +40,9 @@ final class ZapAnimationStore {
     /// Hand off the zap. Returns immediately; the underlying `ZapSender.sendZap`
     /// runs on a retained Task. `eventId == nil` is allowed (profile / live-stream
     /// host zaps) — those skip per-id state but still play sound + haptic on success.
+    /// With `onFailure` set the caller reports the failure itself and it is kept
+    /// out of `errors`, so it isn't raised twice — once by the caller, once by
+    /// the post card's "Zap Failed" alert.
     func send(
         keypair: Keypair,
         wallet: WalletStore,
@@ -52,7 +55,8 @@ final class ZapAnimationStore {
         extraTags: [[String]] = [],
         isAnonymous: Bool = false,
         isPrivate: Bool = false,
-        onSuccessSats: ((Int64) -> Void)? = nil
+        onSuccessSats: ((Int64) -> Void)? = nil,
+        onFailure: ((ZapSender.Failure) -> Void)? = nil
     ) {
         if let eventId, inFlight.contains(eventId) {
             // Re-entrancy guard. The bolt is already pulsing for this event;
@@ -107,11 +111,15 @@ final class ZapAnimationStore {
                     }
                 }
             case .failure(let err):
-                let friendly = Self.friendlyMessage(for: err.localizedDescription)
-                if let eventId {
-                    self.errors[eventId] = friendly
+                if let onFailure {
+                    onFailure(err)
                 } else {
-                    self.lastErrorBanner = friendly
+                    let friendly = Self.friendlyMessage(for: err.localizedDescription)
+                    if let eventId {
+                        self.errors[eventId] = friendly
+                    } else {
+                        self.lastErrorBanner = friendly
+                    }
                 }
             }
 

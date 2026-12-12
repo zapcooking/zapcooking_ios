@@ -450,6 +450,7 @@ struct ArticleView: View {
                 tags: article.tags,
                 profiles: viewModel.profiles,
                 authorPubkey: article.pubkey,
+                eventId: article.id,
                 onProfileTap: { pk in path.append(ProfileRoute(pubkey: pk)) },
                 onNoteTap: { eid in path.append(ThreadRoute(eventId: eid, authorPubkey: nil)) },
                 onHashtagTap: { tag in path.append(HashtagFeedRoute(tag: tag)) },

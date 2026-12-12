@@ -714,6 +714,14 @@ struct SendInvoiceSheet: View {
     /// inline Lightning invoice card so the user lands on a sheet that
     /// already has the invoice in the editor and detection in progress.
     var initialInvoice: String? = nil
+    /// Fires when the Pay went through, so an invoice card that opened this
+    /// sheet can show itself paid.
+    var onPaid: (() -> Void)? = nil
+    /// Fires when the wallet refused to pay because the invoice was already
+    /// paid or has expired — an invoice card then offers a zap of the same
+    /// amount instead. With a handler set the sheet closes and leaves the
+    /// message to the card; without one it stays open on the error.
+    var onRefused: ((InvoiceZapInstead.PayRefusal) -> Void)? = nil
     @State private var invoice: String = ""
     @State private var amountText: String = ""
     @State private var inputType: WalletInputType = .unknown
@@ -1071,8 +1079,15 @@ struct SendInvoiceSheet: View {
         }
 
         switch result {
-        case .success: dismiss()
-        case .failure(let err): status = err.localizedDescription
+        case .success:
+            onPaid?()
+            dismiss()
+        case .failure(let err):
+            status = err.localizedDescription
+            if let onRefused, let refusal = InvoiceZapInstead.payRefusal(forError: err) {
+                onRefused(refusal)
+                dismiss()
+            }
         }
     }
 

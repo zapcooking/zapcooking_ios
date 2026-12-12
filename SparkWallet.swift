@@ -632,7 +632,9 @@ final class SparkWallet: Wallet {
         if lower.contains("insufficient") {
             return "Insufficient balance to pay this invoice."
         }
-        if lower.contains("expired") {
+        if lower.contains("expired"),
+           !lower.contains("paymentexpired"),
+           !lower.contains("payment expired") {
             return "This invoice has expired."
         }
         if lower.contains("route") && lower.contains("not found") {
