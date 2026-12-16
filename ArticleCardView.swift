@@ -23,6 +23,9 @@ struct ArticleCardView: View {
     @State private var loaded = false
     @State private var blocked = false
     @State private var safetyHidden = false
+    @State private var wotHidden = false
+    @State private var wotHiddenEvent: NostrEvent?
+    @State private var wotRevealed = false
     @State private var profile: ProfileData?
     @State private var attempt: Int = 0
 
@@ -34,6 +37,8 @@ struct ArticleCardView: View {
         Group {
             if blocked {
                 stubCard(icon: "nosign", text: "Article from a muted user")
+            } else if wotHidden && !wotRevealed {
+                wotHiddenCard
             } else if safetyHidden {
                 stubCard(icon: "eye.slash", text: "Article hidden by your safety filters")
             } else if let event {
@@ -50,13 +55,43 @@ struct ArticleCardView: View {
         // filter tightens (and a hidden one stays hidden after it relaxes)
         // unless we re-evaluate here.
         .onReceive(NotificationCenter.default.publisher(for: .safetyFilterChanged)) { _ in
-            if let event,
-               SafetyFilter.shared.shouldDrop(event: event, context: .feed) {
-                self.event = nil
-                safetyHidden = true
-                loaded = true
-            } else if safetyHidden {
+            if let candidate = event ?? wotHiddenEvent {
+                switch SafetyFilter.shared.dropReason(event: candidate, context: .feed) {
+                case .blocked:
+                    self.event = nil
+                    wotHiddenEvent = nil
+                    wotHidden = false
+                    wotRevealed = false
+                    safetyHidden = false
+                    blocked = true
+                    loaded = true
+                case .wot:
+                    if !wotRevealed {
+                        self.event = nil
+                        wotHiddenEvent = candidate
+                        wotHidden = true
+                        safetyHidden = false
+                        loaded = true
+                    }
+                case .deleted, .reported, .mutedWord, .mutedThread, .hellthread:
+                    self.event = nil
+                    wotHiddenEvent = nil
+                    wotHidden = false
+                    wotRevealed = false
+                    safetyHidden = true
+                    loaded = true
+                case nil:
+                    wotHidden = false
+                    wotHiddenEvent = nil
+                    safetyHidden = false
+                    if self.event == nil {
+                        promoteEvent(candidate)
+                    }
+                }
+            } else if safetyHidden || wotHidden {
                 safetyHidden = false
+                wotHidden = false
+                wotHiddenEvent = nil
                 loaded = false
                 attempt += 1
             }
@@ -111,6 +146,36 @@ struct ArticleCardView: View {
         )
         .padding(.vertical, 6)
         .accessibilityLabel(text)
+    }
+
+    private var wotHiddenCard: some View {
+        Button {
+            revealWotHidden()
+        } label: {
+            HStack(spacing: 8) {
+                Image(systemName: "eye.slash")
+                    .font(.caption)
+                    .foregroundStyle(.tertiary)
+                (Text("Article hidden by Web of Trust filter · ")
+                    .foregroundStyle(.secondary)
+                    + Text("Show").foregroundStyle(Color.zapLink))
+                    .font(.caption)
+                Spacer(minLength: 0)
+            }
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color.wispSurfaceVariant.opacity(0.3))
+            .clipShape(RoundedRectangle(cornerRadius: 12))
+            .overlay(
+                RoundedRectangle(cornerRadius: 12)
+                    .stroke(Color.wispSurfaceVariant, lineWidth: 1)
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 12))
+        }
+        .buttonStyle(.plain)
+        .padding(.vertical, 6)
+        .accessibilityLabel("Article hidden by Web of Trust filter. Show article")
+        .accessibilityIdentifier("article-wot-hidden-reveal")
     }
 
     private var missingCard: some View {
@@ -297,14 +362,7 @@ struct ArticleCardView: View {
             return
         }
         if let cached = ArticleCache.shared.cached(author: author, dTag: dTag) {
-            if SafetyFilter.shared.shouldDrop(event: cached, context: .feed) {
-                self.safetyHidden = true
-                loaded = true
-                return
-            }
-            self.event = cached
-            self.profile = profiles[author] ?? ProfileRepository.shared.get(author)
-            loaded = true
+            present(cached)
             return
         }
         // Re-enter the loading state so a tap-to-retry hides the missing
@@ -330,28 +388,66 @@ struct ArticleCardView: View {
         if Task.isCancelled { return }
 
         if let result {
-            if SafetyFilter.shared.shouldDrop(event: result, context: .feed) {
-                self.safetyHidden = true
-                loaded = true
-                return
-            }
-            self.event = result
-            self.profile = profiles[author] ?? ProfileRepository.shared.get(author)
-            loaded = true
-            // The card may render before the author's profile has resolved —
-            // hydrate it in the background so the footer fills in.
-            if self.profile == nil {
-                Task {
-                    let got = await ProfileRepository.shared.ensure([author])
-                    if let p = got[author] { self.profile = p }
-                }
-            }
+            present(result)
             return
         }
         if attempt < Self.autoRetryAttempts {
             attempt += 1
         } else {
             loaded = true
+        }
+    }
+
+    private func present(_ resolved: NostrEvent) {
+        if let reason = SafetyFilter.shared.dropReason(event: resolved, context: .feed) {
+            switch reason {
+            case .blocked:
+                wotHiddenEvent = nil
+                wotHidden = false
+                wotRevealed = false
+                safetyHidden = false
+                blocked = true
+                loaded = true
+                return
+            case .wot:
+                if !wotRevealed {
+                    wotHiddenEvent = resolved
+                    wotHidden = true
+                    safetyHidden = false
+                    loaded = true
+                    return
+                }
+            case .deleted, .reported, .mutedWord, .mutedThread, .hellthread:
+                wotHiddenEvent = nil
+                wotHidden = false
+                wotRevealed = false
+                safetyHidden = true
+                loaded = true
+                return
+            }
+        }
+        promoteEvent(resolved)
+    }
+
+    private func revealWotHidden() {
+        guard let hidden = wotHiddenEvent else { return }
+        wotRevealed = true
+        wotHidden = false
+        promoteEvent(hidden)
+    }
+
+    private func promoteEvent(_ resolved: NostrEvent) {
+        self.event = resolved
+        self.profile = profiles[author] ?? ProfileRepository.shared.get(author)
+        loaded = true
+        // The card may render before the author's profile has resolved —
+        // hydrate it in the background so the footer fills in.
+        if self.profile == nil {
+            let pubkey = author
+            Task {
+                let got = await ProfileRepository.shared.ensure([pubkey])
+                if let p = got[pubkey] { self.profile = p }
+            }
         }
     }
 }

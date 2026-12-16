@@ -9,6 +9,7 @@ struct TrendingFeedView: View {
     var onProfileTap: (String) -> Void = { _ in }
     var onNoteTap: (String) -> Void = { _ in }
     var onHashtagTap: (String) -> Void = { _ in }
+    var onCardTap: ((NostrEvent) -> Void)? = nil
 
     @State private var viewModel: TrendingFeedViewModel
     @State private var engagementRepo = EngagementRepository.shared
@@ -18,12 +19,14 @@ struct TrendingFeedView: View {
         keypair: Keypair,
         onProfileTap: @escaping (String) -> Void = { _ in },
         onNoteTap: @escaping (String) -> Void = { _ in },
-        onHashtagTap: @escaping (String) -> Void = { _ in }
+        onHashtagTap: @escaping (String) -> Void = { _ in },
+        onCardTap: ((NostrEvent) -> Void)? = nil
     ) {
         self.keypair = keypair
         self.onProfileTap = onProfileTap
         self.onNoteTap = onNoteTap
         self.onHashtagTap = onHashtagTap
+        self.onCardTap = onCardTap
         _viewModel = State(initialValue: TrendingFeedViewModel(keypair: keypair))
     }
 
@@ -169,18 +172,24 @@ struct TrendingFeedView: View {
             ScrollView {
                 LazyVStack(spacing: 0) {
                     ForEach(viewModel.events, id: \.id) { event in
-                        FeedEventNavigationLink(event: event) {
-                            PostCardView(
-                                event: event,
-                                profile: viewModel.profiles[event.pubkey],
-                                profiles: viewModel.profiles,
-                                engagement: nil,
-                                onProfileTap: { pubkey in onProfileTap(pubkey) },
-                                onNoteTap: { eventId in onNoteTap(eventId) },
-                                onHashtagTap: { tag in onHashtagTap(tag) }
-                            )
+                        PostCardView(
+                            event: event,
+                            profile: viewModel.profiles[event.pubkey],
+                            profiles: viewModel.profiles,
+                            engagement: nil,
+                            onProfileTap: { pubkey in onProfileTap(pubkey) },
+                            onNoteTap: { eventId in onNoteTap(eventId) },
+                            onHashtagTap: { tag in onHashtagTap(tag) }
+                        )
+                        .equatable()
+                        .contentShape(Rectangle())
+                        .onTapGesture {
+                            if let onCardTap {
+                                onCardTap(event)
+                            } else {
+                                onNoteTap(event.id)
+                            }
                         }
-                        .buttonStyle(.plain)
                         .onAppear {
                             engagementRepo.markVisible(event: event)
                             MediaLookaheadPrefetcher.shared.noteAppeared(

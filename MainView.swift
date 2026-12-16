@@ -1009,6 +1009,9 @@ struct MainView: View {
                     },
                     onHashtagTap: { tag in
                         feedPath.append(HashtagFeedRoute(tag: tag))
+                    },
+                    onCardTap: { event in
+                        ArticleTapRouting.appendCardTap(to: &feedPath, event: event)
                     }
                 )
             }
@@ -1024,6 +1027,9 @@ struct MainView: View {
                     },
                     onHashtagTap: { tag in
                         feedPath.append(HashtagFeedRoute(tag: tag))
+                    },
+                    onCardTap: { event in
+                        ArticleTapRouting.appendCardTap(to: &feedPath, event: event)
                     }
                 )
             }
@@ -1079,6 +1085,9 @@ struct MainView: View {
                     },
                     onHashtagTap: { tag in
                         feedPath.append(HashtagFeedRoute(tag: tag))
+                    },
+                    onCardTap: { event in
+                        ArticleTapRouting.appendCardTap(to: &feedPath, event: event)
                     }
                 )
             }
@@ -1308,6 +1317,9 @@ struct MainView: View {
                                         authorPubkey: authorHint ?? keypair.pubkey
                                     ))
                                 }
+                            },
+                            onHashtagTap: { tag in
+                                notificationsPath.append(HashtagFeedRoute(tag: tag))
                             }
                         )
                         .navigationDestination(for: ProfileRoute.self) { route in
@@ -2280,6 +2292,7 @@ struct MainView: View {
                                 engagement: nil,
                                 onProfileTap: { pubkey in
                                     Task { await viewModel.requestProfileIfNeeded(pubkey) }
+                                    feedPath.append(ProfileRoute(pubkey: pubkey))
                                 },
                                 onNoteTap: { eventId in
                                     feedPath.append(ThreadRoute(eventId: eventId, authorPubkey: event.pubkey))
@@ -2688,8 +2701,17 @@ struct MainView: View {
             HashtagFeedView(
                 keypair: keypair,
                 source: .single(tag),
+                onProfileTap: { pk in
+                    path.wrappedValue.append(ProfileRoute(pubkey: pk))
+                },
+                onNoteTap: { eid in
+                    path.wrappedValue.append(ThreadRoute(eventId: eid, authorPubkey: nil))
+                },
                 onHashtagTap: { newTag in
                     path.wrappedValue.append(HashtagFeedRoute(tag: newTag))
+                },
+                onCardTap: { event in
+                    ArticleTapRouting.appendCardTap(to: &path.wrappedValue, event: event)
                 }
             )
         } else if let dTag = route.setDTag,
@@ -2697,8 +2719,17 @@ struct MainView: View {
             HashtagFeedView(
                 keypair: keypair,
                 source: .set(set),
+                onProfileTap: { pk in
+                    path.wrappedValue.append(ProfileRoute(pubkey: pk))
+                },
+                onNoteTap: { eid in
+                    path.wrappedValue.append(ThreadRoute(eventId: eid, authorPubkey: nil))
+                },
                 onHashtagTap: { newTag in
                     path.wrappedValue.append(HashtagFeedRoute(tag: newTag))
+                },
+                onCardTap: { event in
+                    ArticleTapRouting.appendCardTap(to: &path.wrappedValue, event: event)
                 }
             )
         } else {

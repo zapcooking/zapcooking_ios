@@ -118,12 +118,19 @@ final class ThreadViewModel {
     @ObservationIgnored private var perTargetFloor: [String: Int] = [:]
     @ObservationIgnored private var hiddenSpamPubkeys: Set<String> = []
     @ObservationIgnored private var blockedEventIds: Set<String> = []
+    /// Events retracted by their author via NIP-09 kind-5. Kept distinct from
+    /// `wotHiddenEventIds` and `blockedEventIds` so a deleted note renders the
+    /// accurate "Note deleted by its author" placeholder instead of being
+    /// mislabeled as "Hidden by Web of Trust filter".
+    @ObservationIgnored private var deletedEventIds: Set<String> = []
     /// Events the WoT filter hides but which are structurally required (root /
     /// focal / ancestors) or were already held when the filter tightened.
     /// Marked rather than evicted — structural slots render a neutral
     /// placeholder, replies drop from the rebuilt tree — so relaxing the
     /// filter restores the thread without a refetch.
     @ObservationIgnored private var wotHiddenEventIds: Set<String> = []
+    /// WoT-hidden notes the reader tapped "Show" on. Consulted by `makeRow`.
+    @ObservationIgnored private var revealedWotEventIds: Set<String> = []
     @ObservationIgnored private var spamScoringInflight: Set<String> = []
     /// Memoized `Nip10.replyTarget` per event id. Events are immutable value
     /// types keyed by id, so the reply target never changes — caching it turns
@@ -152,6 +159,7 @@ final class ThreadViewModel {
     @ObservationIgnored private var blockObserver: NSObjectProtocol?
     @ObservationIgnored private var hideObserver: NSObjectProtocol?
     @ObservationIgnored private var safetyObserver: NSObjectProtocol?
+    @ObservationIgnored private var deletionObserver: NSObjectProtocol?
 
     private static let indexerRelays = RelayDefaults.indexers
 
@@ -211,6 +219,16 @@ final class ThreadViewModel {
                 self?.reapplyWotFilter()
             }
         }
+        deletionObserver = NotificationCenter.default.addObserver(
+            forName: .eventDeletionRecorded,
+            object: nil,
+            queue: .main
+        ) { [weak self] note in
+            let ids = Set(note.userInfo?["eventIds"] as? [String] ?? [])
+            Task { @MainActor [weak self] in
+                self?.markDeleted(eventIds: ids)
+            }
+        }
     }
 
     deinit {
@@ -218,6 +236,41 @@ final class ThreadViewModel {
         if let blockObserver { NotificationCenter.default.removeObserver(blockObserver) }
         if let hideObserver { NotificationCenter.default.removeObserver(hideObserver) }
         if let safetyObserver { NotificationCenter.default.removeObserver(safetyObserver) }
+        if let deletionObserver { NotificationCenter.default.removeObserver(deletionObserver) }
+    }
+
+    /// Apply a NIP-09 kind-5 deletion event to the tracker, persistence queue,
+    /// and any matching event already loaded in this thread (enforcing NIP-09
+    /// author ownership).
+    @MainActor
+    func applyDeletionEvent(_ deletionEvent: NostrEvent) {
+        guard deletionEvent.kind == Nip09.kindDeletion else { return }
+        DeletionTracker.shared.ingest(deletionEvent)
+        Task { await EventPersistQueue.shared.enqueue(deletionEvent) }
+        let targets = Nip09.deletedEventIds(deletionEvent)
+        guard !targets.isEmpty else { return }
+        var changed = false
+        for id in targets {
+            guard let existing = events[id], existing.pubkey == deletionEvent.pubkey else { continue }
+            if deletedEventIds.insert(id).inserted { changed = true }
+            if wotHiddenEventIds.remove(id) != nil { changed = true }
+        }
+        if changed { rebuildSlices() }
+    }
+
+    @MainActor
+    private func markDeleted(eventIds: Set<String>) {
+        guard !eventIds.isEmpty else { return }
+        var changed = false
+        for id in eventIds {
+            guard let existing = events[id],
+                  DeletionTracker.shared.isDeletedForEvent(eventId: id, author: existing.pubkey) else {
+                continue
+            }
+            if deletedEventIds.insert(id).inserted { changed = true }
+            if wotHiddenEventIds.remove(id) != nil { changed = true }
+        }
+        if changed { rebuildSlices() }
     }
 
     @MainActor
@@ -247,21 +300,62 @@ final class ThreadViewModel {
     }
 
     /// Insert a structurally-required event (root / focal / ancestor) into the
-    /// tree, MARKING rather than dropping it when the safety filter wants it
+    /// tree, MARKING rather than dropping it when retracted, blocked, or WoT-
     /// hidden — the placeholder keeps the reply chain coherent where a plain
-    /// drop would collapse the thread. Replies do NOT route through here; they
-    /// drop outright at their ingest sites. Blocked authors get the blocked
-    /// placeholder (honest copy); everything else `shouldDrop(.thread)` flags
-    /// is the WoT filter, since word/thread mutes are disabled in that context.
+    /// drop would collapse the thread.
+    ///
+    /// Precedence matters: NIP-09 deletion is checked first (even for the
+    /// user's own notes), then blocked / reported authors, and finally
+    /// `SafetyFilter.wotHides(event)` directly — never `shouldDrop(.thread)`,
+    /// which conflates deletions and reports with WoT and mislabeled deleted
+    /// notes as "Hidden by Web of Trust filter".
     @MainActor
-    private func insertStructural(_ event: NostrEvent) {
+    func insertStructural(_ event: NostrEvent) {
         events[event.id] = event
+        if DeletionTracker.shared.isDeletedForEvent(eventId: event.id, author: event.pubkey) {
+            deletedEventIds.insert(event.id)
+            wotHiddenEventIds.remove(event.id)
+            return
+        }
         guard event.pubkey != keypair.pubkey else { return }
         guard !PrivateInteractionStore.shared.contains(event.id) else { return }
-        if SafetyFilter.shared.snapshot.blockedPubkeys.contains(event.pubkey) {
+        let snap = SafetyFilter.shared.snapshot
+        if snap.blockedPubkeys.contains(event.pubkey)
+            || snap.reportedEventIds.contains(event.id)
+            || snap.reportedPubkeys.contains(event.pubkey) {
             blockedEventIds.insert(event.id)
-        } else if SafetyFilter.shared.shouldDrop(event: event, context: .thread(rootId: rootId)) {
+        } else if SafetyFilter.shared.wotHides(event) {
             wotHiddenEventIds.insert(event.id)
+            maybeScoreReplyForSpam(event)
+        }
+    }
+
+    /// Reveal a WoT-hidden note the reader chose to view — per note, ephemeral,
+    /// and it never touches the filter or the author's trust. Hydrates any
+    /// missing author profiles so the reader sees who posted and can tap
+    /// through to follow / add them to their Web of Trust.
+    @MainActor
+    func revealWotHidden(_ ids: [String]) {
+        revealedWotEventIds.formUnion(ids)
+        rebuildSlices()
+        let missingAuthors = Array(
+            Set(ids.compactMap { events[$0]?.pubkey })
+                .filter { profiles[$0] == nil }
+        )
+        guard !missingAuthors.isEmpty else { return }
+        for pk in missingAuthors {
+            if let cached = ProfileRepository.shared.get(pk) {
+                profiles[pk] = cached
+            }
+        }
+        let stillMissing = missingAuthors.filter { profiles[$0] == nil }
+        guard !stillMissing.isEmpty else { return }
+        Task { @MainActor [weak self] in
+            let fetched = await ProfileRepository.shared.ensure(stillMissing)
+            guard let self, !fetched.isEmpty else { return }
+            for (pk, profile) in fetched {
+                self.profiles[pk] = profile
+            }
         }
     }
 
@@ -273,21 +367,33 @@ final class ThreadViewModel {
     /// Marking instead of evicting means a toggle round-trip restores the
     /// thread without refetching.
     @MainActor
-    private func reapplyWotFilter() {
+    func reapplyWotFilter() {
         // Skip the O(n) tree scan on installs that can't change WoT state:
         // WoT off AND nothing currently marked. When WoT turns off, the set is
         // non-empty so the scan still runs once to un-mark everything; later
         // mute/block installs then early-out here.
-        guard SafetyFilter.shared.snapshot.wotEnabled || !wotHiddenEventIds.isEmpty else { return }
+        let snap = SafetyFilter.shared.snapshot
+        guard snap.wotEnabled || !wotHiddenEventIds.isEmpty else { return }
         var changed = false
         for event in events.values {
+            if deletedEventIds.contains(event.id)
+                || DeletionTracker.shared.isDeletedForEvent(eventId: event.id, author: event.pubkey) {
+                if deletedEventIds.insert(event.id).inserted { changed = true }
+                if wotHiddenEventIds.remove(event.id) != nil { changed = true }
+                continue
+            }
             let hide: Bool = {
                 guard event.pubkey != keypair.pubkey else { return false }
                 if PrivateInteractionStore.shared.contains(event.id) { return false }
-                // Blocked authors stay on the blocked path (purgeAuthor / seed
-                // marking) — don't relabel them as WoT-hidden.
-                if SafetyFilter.shared.snapshot.blockedPubkeys.contains(event.pubkey) { return false }
-                return SafetyFilter.shared.shouldDrop(event: event, context: .thread(rootId: rootId))
+                // Blocked / reported events stay on the blocked path — don't
+                // relabel them as WoT-hidden.
+                if blockedEventIds.contains(event.id)
+                    || snap.blockedPubkeys.contains(event.pubkey)
+                    || snap.reportedEventIds.contains(event.id)
+                    || snap.reportedPubkeys.contains(event.pubkey) {
+                    return false
+                }
+                return SafetyFilter.shared.wotHides(event)
             }()
             if hide {
                 if wotHiddenEventIds.insert(event.id).inserted { changed = true }
@@ -736,6 +842,11 @@ final class ThreadViewModel {
         // the comments — which the `#e`-only stream never fully did.
         for event in cached where event.kind == 1 || event.kind == Nip22.kindComment {
             if event.id != rootId {
+                if DeletionTracker.shared.isDeletedForEvent(eventId: event.id, author: event.pubkey) {
+                    events[event.id] = event
+                    deletedEventIds.insert(event.id)
+                    continue
+                }
                 // Blocked authors' replies are no longer persisted (see
                 // `ingestReply`), so this branch normally only matches legacy
                 // rows written before the source-level block filter shipped.
@@ -751,16 +862,14 @@ final class ThreadViewModel {
                 // private reply whose sender isn't in the network.
                 let isPrivate = PrivateInteractionStore.shared.contains(event.id)
                 if !isPrivate {
-                    let snap = SafetyFilter.shared.snapshot
-                    if snap.wotEnabled,
-                       !SafetyFilter.wotExemptKinds.contains(event.kind),
-                       event.pubkey != snap.userPubkey,
-                       !snap.qualifiedNetwork.contains(event.pubkey) {
+                    if event.pubkey != SafetyFilter.shared.snapshot.userPubkey,
+                       SafetyFilter.shared.wotHides(event) {
                         // Mark as WoT-hidden rather than dropping — renders as a
                         // placeholder so qualified users' replies to this event
                         // remain navigable.
                         events[event.id] = event
                         wotHiddenEventIds.insert(event.id)
+                        maybeScoreReplyForSpam(event)
                         continue
                     }
                 }
@@ -1119,10 +1228,10 @@ final class ThreadViewModel {
         let consumer = Task { [weak self, targets = eTagTargets] in
             for await (event, _) in sub.events {
                 guard let self else { break }
-                // Intercept deletion requests so the tracker learns before
-                // the deleted reply renders.
+                // Intercept deletion requests so the tracker, EventStore, and
+                // any already-loaded thread row update immediately.
                 if event.kind == Nip09.kindDeletion {
-                    DeletionTracker.shared.ingest(event)
+                    self.applyDeletionEvent(event)
                     continue
                 }
                 guard event.kind == 1 || event.kind == Nip22.kindComment else { continue }
@@ -1130,8 +1239,14 @@ final class ThreadViewModel {
                 // convention — lowercase `e` for NIP-10 replies, uppercase
                 // `E` for NIP-22 comments (see `threadsOffRoot`).
                 guard Nip22.threadsOffRoot(event, targets: targets) else { continue }
+                if DeletionTracker.shared.isDeletedForEvent(eventId: event.id, author: event.pubkey) {
+                    self.ingestReply(event, deleted: true, coalesceRebuild: true)
+                    continue
+                }
                 let snap = SafetyFilter.shared.snapshot
-                if snap.blockedPubkeys.contains(event.pubkey) {
+                if snap.blockedPubkeys.contains(event.pubkey)
+                    || snap.reportedEventIds.contains(event.id)
+                    || snap.reportedPubkeys.contains(event.pubkey) {
                     // Keep as a placeholder; do not score for spam.
                     self.ingestReply(event, blocked: true, coalesceRebuild: true)
                     continue
@@ -1140,10 +1255,7 @@ final class ThreadViewModel {
                 // dropped — so a qualified user's reply to an unqualified one
                 // remains navigable, with the unqualified post showing the
                 // "Hidden by Web of Trust filter" indicator.
-                if snap.wotEnabled,
-                   !SafetyFilter.wotExemptKinds.contains(event.kind),
-                   event.pubkey != snap.userPubkey,
-                   !snap.qualifiedNetwork.contains(event.pubkey) {
+                if SafetyFilter.shared.wotHides(event) {
                     self.ingestReply(event, wotHidden: true, coalesceRebuild: true)
                     continue
                 }
@@ -1163,16 +1275,23 @@ final class ThreadViewModel {
         streamTasks.append(watchdog)
     }
 
-    private func ingestReply(_ event: NostrEvent, blocked: Bool = false, wotHidden: Bool = false, coalesceRebuild: Bool = false) {
+    private func ingestReply(
+        _ event: NostrEvent,
+        deleted: Bool = false,
+        blocked: Bool = false,
+        wotHidden: Bool = false,
+        coalesceRebuild: Bool = false
+    ) {
         guard events[event.id] == nil else { return }
         events[event.id] = event
+        if deleted { deletedEventIds.insert(event.id) }
         if blocked { blockedEventIds.insert(event.id) }
         if wotHidden { wotHiddenEventIds.insert(event.id) }
-        // Blocked authors' replies are kept only as an in-session placeholder
-        // (the in-memory `events` map above) — never persisted. WoT-hidden replies
-        // ARE persisted: WoT is a reversible preference and the event should be
-        // available if the filter is toggled off.
-        if !blocked { Task { await eventStore.persist([event]) } }
+        // Blocked and retracted replies are kept only as an in-session
+        // placeholder (the in-memory `events` map above) — never persisted.
+        // WoT-hidden replies ARE persisted: WoT is a reversible preference and
+        // the event should be available if the filter is toggled off.
+        if !deleted && !blocked { Task { await eventStore.persist([event]) } }
 
         // Hydrate every referenced author (note author + repost inner + npub mentions) from
         // cache; the watcher takes care of fetching anything we haven't seen.
@@ -1406,17 +1525,19 @@ final class ThreadViewModel {
     /// replies / nested replies. Missing the lookup on any site would render a
     /// private reply as a public card with repost/quote actions exposed.
     private func makeRow(_ event: NostrEvent, isBlocked: Bool? = nil) -> ThreadRow {
-        ThreadRow(
+        let isDeleted = deletedEventIds.contains(event.id)
+        return ThreadRow(
             event: event,
-            isBlocked: isBlocked ?? blockedEventIds.contains(event.id),
-            isWotHidden: wotHiddenEventIds.contains(event.id),
+            isDeleted: isDeleted,
+            isBlocked: !isDeleted && (isBlocked ?? blockedEventIds.contains(event.id)),
+            isWotHidden: !isDeleted && wotHiddenEventIds.contains(event.id) && !revealedWotEventIds.contains(event.id),
             isPrivate: PrivateInteractionStore.shared.contains(event.id)
         )
     }
 
     /// Recompute `ancestors`, `focal`, `replies`, `childCounts`, and `hiddenSpamReplies`
     /// from the current `events` map. Called whenever events change.
-    private func rebuildSlices() {
+    func rebuildSlices() {
         // Render against the seed until the re-rooted focal actually loads.
         //
         // `seedFromCache` re-roots `focalEventId` to `Nip10.rootId` optimistically,
@@ -1494,7 +1615,7 @@ final class ThreadViewModel {
             var hidden: [ThreadRow] = []
             for event in wotVisibleReplies {
                 let row = makeRow(event)
-                if row.isBlocked { visible.append(row); continue }
+                if row.isDeleted || row.isBlocked { visible.append(row); continue }
                 if hiddenSpamPubkeys.contains(event.pubkey) { hidden.append(row) }
                 else { visible.append(row) }
             }
@@ -1518,9 +1639,9 @@ final class ThreadViewModel {
 
     /// DFS preorder walk from the focal through every known descendant, over the
     /// pre-built (oldest-first per parent) adjacency map from `rebuildSlices` so
-    /// the tree isn't regrouped a second time. Blocked rows render a placeholder
-    /// and the walk continues into their children (same as WoT-hidden), so the
-    /// user's own replies nested under a blocked note are never silently dropped.
+    /// the tree isn't regrouped a second time. Deleted and blocked rows render
+    /// a placeholder and the walk continues into their children (same as
+    /// WoT-hidden), so visible replies nested underneath are never orphaned.
     /// Spam-hidden authors drop with their subtree.
     private func buildNestedReplies(childrenByParent: [String: [NostrEvent]], rootId: String) -> [NestedReplyRow] {
         var result: [NestedReplyRow] = []
@@ -1530,6 +1651,11 @@ final class ThreadViewModel {
             guard let kids = childrenByParent[parentId] else { return }
             for kid in kids {
                 guard visited.insert(kid.id).inserted else { continue }
+                if deletedEventIds.contains(kid.id) {
+                    result.append(NestedReplyRow(row: makeRow(kid), depth: depth))
+                    walk(parentId: kid.id, depth: depth + 1)
+                    continue
+                }
                 if blockedEventIds.contains(kid.id) {
                     // Render the blocked placeholder and continue the walk so
                     // the user's own replies nested under a blocked note remain
@@ -1574,7 +1700,9 @@ final class ThreadViewModel {
             .sorted { $0.createdAt < $1.createdAt }
         for top in orphanedTops {
             guard visited.insert(top.id).inserted else { continue }
-            if hiddenSpamPubkeys.contains(top.pubkey), !blockedEventIds.contains(top.id),
+            if hiddenSpamPubkeys.contains(top.pubkey),
+               !deletedEventIds.contains(top.id),
+               !blockedEventIds.contains(top.id),
                !wotHiddenEventIds.contains(top.id) { continue }
             result.append(NestedReplyRow(row: makeRow(top), depth: 0))
             walk(parentId: top.id, depth: 1)
@@ -1582,11 +1710,11 @@ final class ThreadViewModel {
         return result
     }
 
-    /// Whether any descendant of `id` would render (not WoT-hidden, blocked,
-    /// or spam-hidden). Drives the placeholder-vs-drop decision for WoT-hidden
-    /// mid-tree replies. The read-only `visited` snapshot (plus the local
-    /// `probed` set) guards against id cycles in forged reply tags; nothing is
-    /// consumed, so the main walk still visits every kept node itself.
+    /// Whether any descendant of `id` would render (not deleted, WoT-hidden,
+    /// blocked, or spam-hidden). Drives the placeholder-vs-drop decision for
+    /// WoT-hidden mid-tree replies. The read-only `visited` snapshot (plus the
+    /// local `probed` set) guards against id cycles in forged reply tags;
+    /// nothing is consumed, so the main walk still visits every kept node itself.
     private func hasVisibleDescendant(of id: String, childrenByParent: [String: [NostrEvent]], visited: Set<String>) -> Bool {
         var probed = Set<String>()
         func probe(_ parentId: String) -> Bool {
@@ -1594,7 +1722,8 @@ final class ThreadViewModel {
             for child in children {
                 guard probed.insert(child.id).inserted else { continue }
                 if visited.contains(child.id) { continue }
-                if !wotHiddenEventIds.contains(child.id),
+                if !deletedEventIds.contains(child.id),
+                   !wotHiddenEventIds.contains(child.id),
                    !blockedEventIds.contains(child.id),
                    !hiddenSpamPubkeys.contains(child.pubkey) {
                     return true
@@ -1668,6 +1797,10 @@ final class ThreadViewModel {
 
 struct ThreadRow: Identifiable {
     let event: NostrEvent
+    /// True when the event's author retracted it via a NIP-09 kind-5 deletion
+    /// request — renders the non-revealable deleted placeholder instead of
+    /// mislabeling it as WoT-hidden.
+    var isDeleted: Bool = false
     var isBlocked: Bool = false
     /// True when the Web-of-Trust filter hides this structurally-required
     /// event (root / focal / ancestor) — renders the neutral WoT placeholder

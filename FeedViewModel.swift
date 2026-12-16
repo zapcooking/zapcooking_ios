@@ -297,6 +297,87 @@ final class FeedViewModel {
         }
         observeBlocks()
         observeOwnPublishes()
+        observeDeletions()
+    }
+
+    /// Listen for `.eventDeletionRecorded` (published by `DeletionSender` after
+    /// the active user retracts one of their own notes) and evict matching
+    /// notes and reposts from the in-memory feed immediately.
+    private func observeDeletions() {
+        NotificationCenter.default.addObserver(
+            forName: .eventDeletionRecorded, object: nil, queue: .main
+        ) { [weak self] note in
+            let eventIds = Set(note.userInfo?["eventIds"] as? [String] ?? [])
+            guard !eventIds.isEmpty else { return }
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.evictDeleted(ids: eventIds, author: nil)
+            }
+        }
+    }
+
+    /// Ingest a live NIP-09 kind-5 deletion event, persist it so strict
+    /// author-verified lookup survives app restarts, and immediately evict any
+    /// author-matching notes (and kind-6 reposts wrapping them) from the
+    /// visible feed and pending live buffer.
+    @MainActor
+    func applyDeletionEvent(_ deletionEvent: NostrEvent) {
+        guard deletionEvent.kind == Nip09.kindDeletion else { return }
+        DeletionTracker.shared.ingest(deletionEvent)
+        Task { await EventPersistQueue.shared.enqueue(deletionEvent) }
+        let targetIds = Set(Nip09.deletedEventIds(deletionEvent))
+        guard !targetIds.isEmpty else { return }
+        evictDeleted(ids: targetIds, author: deletionEvent.pubkey)
+    }
+
+    @MainActor
+    private func evictDeleted(ids: Set<String>, author: String?) {
+        events.removeAll { Self.matchesDeletion(feedEvent: $0, deletedIds: ids, deletionAuthor: author) }
+        pendingInserts.removeAll { Self.matchesDeletion(feedEvent: $0, deletedIds: ids, deletionAuthor: author) }
+        if holdNewPosts {
+            pendingNewCount = pendingInserts.count
+        }
+    }
+
+    /// Whether `feedEvent` should be evicted for a deletion naming `deletedIds`.
+    /// When `deletionAuthor` is provided (NIP-09 kind-5 from a relay), enforces
+    /// NIP-09 author ownership on both direct notes and the inner event of a
+    /// kind-6 repost so a stranger's kind-5 cannot remove another author's post.
+    nonisolated static func matchesDeletion(
+        feedEvent: NostrEvent,
+        deletedIds: Set<String>,
+        deletionAuthor: String?
+    ) -> Bool {
+        if deletedIds.contains(feedEvent.id) {
+            if let deletionAuthor {
+                return feedEvent.pubkey == deletionAuthor
+            }
+            return true
+        }
+        guard feedEvent.kind == 6 else { return false }
+        let inner = repostInnerIdentity(feedEvent)
+        guard let innerId = inner.id, deletedIds.contains(innerId) else { return false }
+        if let deletionAuthor {
+            return inner.pubkey == deletionAuthor
+        }
+        return true
+    }
+
+    /// Extract the wrapped event's `(id, pubkey)` from a kind-6 repost —
+    /// prefers embedded JSON content and falls back to `e` / `p` tags.
+    private nonisolated static func repostInnerIdentity(_ event: NostrEvent) -> (id: String?, pubkey: String?) {
+        if !event.content.isEmpty,
+           let data = event.content.data(using: .utf8),
+           let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            let id = obj["id"] as? String
+            let pubkey = obj["pubkey"] as? String
+            if id != nil || pubkey != nil {
+                return (id, pubkey)
+            }
+        }
+        let tagId = event.tags.first(where: { $0.count >= 2 && $0[0] == "e" })?[1]
+        let tagPubkey = event.tags.first(where: { $0.count >= 2 && $0[0] == "p" })?[1]
+        return (tagId, tagPubkey)
     }
 
     /// Listen for `.nostrEventPublished` and insert the user's own renderable
@@ -1075,7 +1156,7 @@ final class FeedViewModel {
                 if Task.isCancelled { return }
                 // Intercept deletion requests before any other processing.
                 if event.kind == Nip09.kindDeletion {
-                    DeletionTracker.shared.ingest(event)
+                    self.applyDeletionEvent(event)
                     continue
                 }
                 if SafetyFilter.shared.shouldDrop(event: event, context: .feed) { continue }
@@ -1415,21 +1496,19 @@ final class FeedViewModel {
     /// One element of the Follows subscription: gate it, and buffer it for
     /// the next flush. Returns whether it went into the feed.
     private func acceptFollowsEvent(_ event: NostrEvent) -> Bool {
+        // Kind 5 is a deletion request, not feed content — ingest, persist,
+        // and evict any author-matching note or repost already in the feed
+        // before it can be short-circuited by `shouldDrop`.
+        if event.kind == Nip09.kindDeletion {
+            self.applyDeletionEvent(event)
+            return false
+        }
         // Same gate as every other feed write path (startSubscription,
         // seed, loadOlder, loadMore). A followed author is in the WoT
         // network by definition, but their kind-6 can wrap a stranger's
         // note — `shouldDrop` fail-closes on the inner author, and this
         // was the one live path that skipped it.
         if SafetyFilter.shared.shouldDrop(event: event, context: .feed) { return false }
-        // Kind 5 is a deletion request, not feed content — feed it to
-        // the tracker and drop it before it can reach the render path.
-        // This runs AFTER shouldDrop so the tracker has already learned
-        // about the deletion from the `shouldDrop` call above for any
-        // matching event id; this ingestion is for future events.
-        if event.kind == Nip09.kindDeletion {
-            DeletionTracker.shared.ingest(event)
-            return false
-        }
         guard Self.isFeedRenderable(event, includeReplies: AppSettings.shared.includeRepliesInFeed) else { return false }
         guard self.seenIds.insert(event.id).inserted else { return false }
         enqueueLiveEvent(event)

@@ -263,6 +263,14 @@ struct ProfileView: View {
         .padding(.vertical, 8)
     }
 
+    private func handleCardTap(_ event: NostrEvent) {
+        if let path {
+            ArticleTapRouting.appendCardTap(to: &path.wrappedValue, event: event)
+        } else {
+            onNoteTap?(event.id)
+        }
+    }
+
     @ViewBuilder
     private var tabBody: some View {
         if !isMe && muteRepo.isBlocked(pubkey) {
@@ -276,28 +284,32 @@ struct ProfileView: View {
                     viewModel: viewModel,
                     onProfileTap: onProfileTap,
                     onNoteTap: onNoteTap,
-                    onHashtagTap: onHashtagTap
+                    onHashtagTap: onHashtagTap,
+                    onCardTap: handleCardTap
                 )
             case .replies:
                 RepliesTabView(
                     viewModel: viewModel,
                     onProfileTap: onProfileTap,
                     onNoteTap: onNoteTap,
-                    onHashtagTap: onHashtagTap
+                    onHashtagTap: onHashtagTap,
+                    onCardTap: handleCardTap
                 )
             case .conversation:
                 ConversationTabView(
                     viewModel: viewModel,
                     onProfileTap: onProfileTap,
                     onNoteTap: onNoteTap,
-                    onHashtagTap: onHashtagTap
+                    onHashtagTap: onHashtagTap,
+                    onCardTap: handleCardTap
                 )
             case .comments:
                 CommentsTabView(
                     viewModel: viewModel,
                     onProfileTap: onProfileTap,
                     onNoteTap: onNoteTap,
-                    onHashtagTap: onHashtagTap
+                    onHashtagTap: onHashtagTap,
+                    onCardTap: handleCardTap
                 )
             case .gallery:
                 GalleryTabView(viewModel: viewModel, onNoteTap: onNoteTap)

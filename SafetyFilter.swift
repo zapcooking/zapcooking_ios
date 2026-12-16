@@ -52,6 +52,21 @@ final class SafetyFilterSnapshot: @unchecked Sendable {
     )
 }
 
+/// Why `SafetyFilter` hid an event. Allows card surfaces (`QuotedNoteView`,
+/// `ArticleCardView`, `MusicTrackCardView`) to distinguish a Web-of-Trust hide
+/// (which offers a quiet per-item "Show" link so the reader can inspect a
+/// newcomer and optionally add them to their WoT) from non-revealable hides
+/// (deleted, blocked, reported, muted word/thread, hellthread).
+enum SafetyDropReason: Equatable, Sendable {
+    case deleted
+    case reported
+    case blocked
+    case mutedWord
+    case mutedThread
+    case hellthread
+    case wot
+}
+
 /// Global event-ingestion filter. View models call `shouldDrop` on every event from every
 /// live subscription. The call is lockless: it reads `_current` (a class reference) and runs
 /// a few Set lookups + at most one substring sweep. Mutation goes through `rebuildSnapshot`,
@@ -80,6 +95,14 @@ final class SafetyFilter: @unchecked Sendable {
 
     /// Hot path. Single pointer read of `_current`; no actor hop, no lock.
     func shouldDrop(event: NostrEvent, context: SafetyContext) -> Bool {
+        dropReason(event: event, context: context) != nil
+    }
+
+    /// Pure drop-reason classification for render gates that distinguish a
+    /// Web-of-Trust hide (quiet per-item reveal allowed) from non-revealable
+    /// hides (deleted, blocked, reported, muted word/thread, hellthread).
+    /// Shares the exact priority order and rules of `shouldDrop`.
+    func dropReason(event: NostrEvent, context: SafetyContext) -> SafetyDropReason? {
         let s = _current
 
         // NIP-09: hide events their author has deleted. Checked here so every
@@ -88,7 +111,7 @@ final class SafetyFilter: @unchecked Sendable {
         // Sits above the fork's reported-content gates — the two features are
         // orthogonal and both stay.
         if DeletionTracker.shared.isDeleted(event.id) {
-            return true
+            return .deleted
         }
 
         // The user's own content is never hidden by their own safety filters —
@@ -98,18 +121,18 @@ final class SafetyFilter: @unchecked Sendable {
         // Kind-6 reposts by the user still fall through so a repost of a
         // blocked author's note keeps its inner-author gates.
         if !s.userPubkey.isEmpty, event.pubkey == s.userPubkey, event.kind != 6 {
-            return false
+            return nil
         }
 
         if !s.reportedEventIds.isEmpty, s.reportedEventIds.contains(event.id) {
-            return true
+            return .reported
         }
         if !s.reportedPubkeys.isEmpty, s.reportedPubkeys.contains(event.pubkey) {
-            return true
+            return .reported
         }
 
         if !s.blockedPubkeys.isEmpty, s.blockedPubkeys.contains(event.pubkey) {
-            return true
+            return .blocked
         }
 
         // Kind-6 reposts wrap an inner kind-1 from another author. If the
@@ -119,7 +142,7 @@ final class SafetyFilter: @unchecked Sendable {
         if event.kind == 6, !s.blockedPubkeys.isEmpty,
            let innerPubkey = Self.repostInnerPubkey(event),
            s.blockedPubkeys.contains(innerPubkey) {
-            return true
+            return .blocked
         }
 
         let allowsWordCheck: Bool = {
@@ -130,7 +153,7 @@ final class SafetyFilter: @unchecked Sendable {
         }()
         if allowsWordCheck, !s.mutedWords.isEmpty,
            containsMutedWord(eventId: event.id, content: event.content, words: s.mutedWords) {
-            return true
+            return .mutedWord
         }
 
         if !s.mutedThreads.isEmpty {
@@ -138,7 +161,7 @@ final class SafetyFilter: @unchecked Sendable {
             case .feed, .notifications:
                 // Drop any reply anchored to a muted root.
                 for tag in event.tags where tag.count >= 2 && tag[0] == "e" {
-                    if s.mutedThreads.contains(tag[1]) { return true }
+                    if s.mutedThreads.contains(tag[1]) { return .mutedThread }
                 }
             case .thread, .messages:
                 break
@@ -148,7 +171,7 @@ final class SafetyFilter: @unchecked Sendable {
         if s.hellthreadFilterEnabled {
             switch context {
             case .feed, .notifications:
-                if event.isHellthread(threshold: s.hellthreadThreshold) { return true }
+                if event.isHellthread(threshold: s.hellthreadThreshold) { return .hellthread }
             case .thread, .messages:
                 break
             }
@@ -176,15 +199,21 @@ final class SafetyFilter: @unchecked Sendable {
                 // leaks a stranger's content. An unparseable inner author
                 // fails closed. JSON parse cost is paid only for kind-6 with
                 // WoT on, same profile as the block check above.
-                if !wotQualifies(event.pubkey, s) { return true }
+                if !wotQualifies(event.pubkey, s) { return .wot }
                 guard let inner = Self.repostInnerPubkey(event),
-                      wotQualifies(inner, s) else { return true }
+                      wotQualifies(inner, s) else { return .wot }
             default:
-                if !wotQualifies(event.pubkey, s) { return true }
+                if !wotQualifies(event.pubkey, s) { return .wot }
             }
         }
 
-        return false
+        return nil
+    }
+
+    /// Whether the Web-of-Trust filter alone hides `event` under the current
+    /// snapshot (never conflating NIP-09 deletions, blocks, or reports with WoT).
+    func wotHides(_ event: NostrEvent) -> Bool {
+        dropReason(event: event, context: .thread(rootId: "")) == .wot
     }
 
     /// Whether `pubkey`'s content may render under the current snapshot's WoT

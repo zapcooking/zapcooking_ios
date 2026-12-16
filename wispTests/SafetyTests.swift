@@ -300,6 +300,32 @@ struct SafetyTests {
         #expect(!SafetyFilter.shared.isWotQualified("bob"))
     }
 
+    @Test func dropReasonDistinguishesWotFromOtherSafetyFilters() {
+        let snap = SafetyFilterSnapshot(
+            mutedWords: ["scam"],
+            blockedPubkeys: ["blockedAuthor"],
+            mutedThreads: [],
+            wotEnabled: true,
+            qualifiedNetwork: ["trusted"],
+            userPubkey: "me",
+            reportedEventIds: ["reportedNote"]
+        )
+        SafetyFilter.shared.install(snap)
+        defer { SafetyFilter.shared.install(.empty) }
+
+        let trustedNote = makeEvent(kind: 1, pubkey: "trusted", content: "hello", id: "ok")
+        let wotOnlyNote = makeEvent(kind: 1, pubkey: "stranger", content: "hi there", id: "stranger1")
+        let mutedWordStranger = makeEvent(kind: 1, pubkey: "stranger", content: "total scam", id: "stranger2")
+        let blockedNote = makeEvent(kind: 1, pubkey: "blockedAuthor", content: "hi", id: "blocked1")
+        let reportedNote = makeEvent(kind: 1, pubkey: "stranger", content: "bad", id: "reportedNote")
+
+        #expect(SafetyFilter.shared.dropReason(event: trustedNote, context: .feed) == nil)
+        #expect(SafetyFilter.shared.dropReason(event: wotOnlyNote, context: .feed) == .wot)
+        #expect(SafetyFilter.shared.dropReason(event: mutedWordStranger, context: .feed) == .mutedWord)
+        #expect(SafetyFilter.shared.dropReason(event: blockedNote, context: .feed) == .blocked)
+        #expect(SafetyFilter.shared.dropReason(event: reportedNote, context: .feed) == .reported)
+    }
+
     @Test func mutedAuthorRepostDroppedWhenEmbeddedJsonPresent() {
         let snap = SafetyFilterSnapshot(
             mutedWords: [],

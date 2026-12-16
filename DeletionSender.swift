@@ -67,6 +67,7 @@ final class DeletionSender {
         // read "deleted by its author" immediately, not after some relay
         // happens to answer a kind-5 query.
         DeletionTracker.shared.ingest(event)
+        await EventPersistQueue.shared.enqueue(event)
         Self.announce(event)
     }
 
@@ -106,6 +107,7 @@ final class DeletionSender {
         let succeeded = await RelayPool.publish(event: event, to: Array(set), timeout: 8)
         if succeeded.isEmpty { throw SendError.publishFailed }
         DeletionTracker.shared.ingest(event)
+        await EventPersistQueue.shared.enqueue(event)
         Self.announce(event)
     }
 }

@@ -98,7 +98,7 @@ enum ThreadReplyFolder {
 
     enum DisplayItem: Identifiable {
         case single(NestedReplyRow, midAir: Bool)
-        case wotGroup(count: Int, depth: Int, id: String)
+        case wotGroup(ids: [String], depth: Int)
         /// A folded subtree under `anchor`, expandable inline. `depth` is
         /// the anchor's depth + 1 (one level deeper).
         case collapsedReplies(anchor: NestedReplyRow, depth: Int, hiddenCount: Int)
@@ -106,7 +106,7 @@ enum ThreadReplyFolder {
         var id: String {
             switch self {
             case .single(let r, _): return r.id
-            case .wotGroup(_, _, let gid): return "wot-\(gid)"
+            case .wotGroup(let ids, _): return "wot-\(ids.first ?? "")"
             case .collapsedReplies(let anchor, _, _): return "collapsed-\(anchor.id)"
             }
         }
@@ -166,14 +166,13 @@ enum ThreadReplyFolder {
             let item = folded[k]
             if item.row.isWotHidden {
                 let groupDepth = item.depth
-                let groupId = item.id
-                var count = 1
+                var groupIds = [item.id]
                 var j = k + 1
                 while j < folded.count && folded[j].row.isWotHidden && folded[j].depth == groupDepth {
-                    count += 1
+                    groupIds.append(folded[j].id)
                     j += 1
                 }
-                result.append(.wotGroup(count: count, depth: groupDepth, id: groupId))
+                result.append(.wotGroup(ids: groupIds, depth: groupDepth))
                 prevPostDepth = groupDepth
                 // A WoT-hidden row can itself be a fold anchor (its subtree
                 // still walks into `items` one level deeper) — preserve

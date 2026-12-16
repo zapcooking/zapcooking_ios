@@ -9,6 +9,7 @@ struct NotificationRowView: View {
     let onPeerTap: (String) -> Void
     let onDmTap: (String) -> Void
     var onNoteTap: ((String, String?) -> Void)? = nil
+    var onHashtagTap: ((String) -> Void)? = nil
 
     @State private var profiles: [String: ProfileData] = [:]
     @State private var sendingReply = false
@@ -232,6 +233,17 @@ struct NotificationRowView: View {
     /// default (56, tuned for a much narrower PostCardView-edge context).
     private static let quotedNoteHorizontalInset: CGFloat = captionLeadingIndent + 12 + 24
 
+    /// Routes taps on a card's body or any embedded quoted note. Preserves
+    /// `cardEvent.pubkey` as the author hint only when the tapped id is the
+    /// card itself — embedded quoted notes pass `nil` so the thread view
+    /// resolves the quoted note's own author rather than the parent's.
+    private func noteTapHandler(for cardEvent: NostrEvent) -> (String) -> Void {
+        { tappedId in
+            let authorHint = (tappedId == cardEvent.id) ? cardEvent.pubkey : nil
+            onNoteTap?(tappedId, authorHint)
+        }
+    }
+
     @ViewBuilder
     private var replyExpansion: some View {
         if !item.referencedEventId.isEmpty {
@@ -245,7 +257,8 @@ struct NotificationRowView: View {
                     profiles: profiles,
                     onProfileTap: onPeerTap,
                     onNoteTap: { id in onNoteTap?(id, nil) },
-                    nestedHorizontalInset: Self.quotedNoteHorizontalInset
+                    nestedHorizontalInset: Self.quotedNoteHorizontalInset,
+                    onHashtagTap: onHashtagTap
                 )
             }
             .padding(.leading, Self.captionLeadingIndent)
@@ -256,7 +269,9 @@ struct NotificationRowView: View {
                 event: actorEvent,
                 profile: profiles[actorEvent.pubkey],
                 profiles: profiles,
-                onNoteTap: { _ in onNoteTap?(actorEvent.id, actorEvent.pubkey) }
+                onProfileTap: onPeerTap,
+                onNoteTap: noteTapHandler(for: actorEvent),
+                onHashtagTap: onHashtagTap
             )
             .contentShape(Rectangle())
             .onTapGesture {
@@ -281,7 +296,10 @@ struct NotificationRowView: View {
             PostCardView(
                 event: actor,
                 profile: profiles[actor.pubkey],
-                profiles: profiles
+                profiles: profiles,
+                onProfileTap: onPeerTap,
+                onNoteTap: noteTapHandler(for: actor),
+                onHashtagTap: onHashtagTap
             )
             .contentShape(Rectangle())
             .onTapGesture {
@@ -299,7 +317,8 @@ struct NotificationRowView: View {
                     profiles: profiles,
                     onProfileTap: onPeerTap,
                     onNoteTap: { id in onNoteTap?(id, nil) },
-                    nestedHorizontalInset: Self.quotedNoteHorizontalInset
+                    nestedHorizontalInset: Self.quotedNoteHorizontalInset,
+                    onHashtagTap: onHashtagTap
                 )
             }
             .padding(.leading, Self.captionLeadingIndent)
@@ -322,7 +341,10 @@ struct NotificationRowView: View {
             PostCardView(
                 event: actor,
                 profile: profiles[actor.pubkey],
-                profiles: profiles
+                profiles: profiles,
+                onProfileTap: onPeerTap,
+                onNoteTap: noteTapHandler(for: actor),
+                onHashtagTap: onHashtagTap
             )
             .contentShape(Rectangle())
             .onTapGesture {
@@ -390,7 +412,8 @@ struct NotificationRowView: View {
                 profiles: profiles,
                 onProfileTap: onPeerTap,
                 onNoteTap: { id in onNoteTap?(id, nil) },
-                nestedHorizontalInset: Self.quotedNoteHorizontalInset
+                nestedHorizontalInset: Self.quotedNoteHorizontalInset,
+                onHashtagTap: onHashtagTap
             )
         case .none:
             EmptyView()
@@ -410,7 +433,9 @@ struct NotificationRowView: View {
                 event: poll,
                 profile: profiles[poll.pubkey] ?? ProfileRepository.shared.get(poll.pubkey),
                 profiles: profiles,
-                onNoteTap: { _ in onNoteTap?(poll.id, poll.pubkey) }
+                onProfileTap: onPeerTap,
+                onNoteTap: noteTapHandler(for: poll),
+                onHashtagTap: onHashtagTap
             )
             .contentShape(Rectangle())
             .onTapGesture { onNoteTap?(poll.id, poll.pubkey) }
@@ -480,7 +505,10 @@ struct NotificationRowView: View {
                     PostCardView(
                         event: e,
                         profile: profiles[e.pubkey] ?? ProfileRepository.shared.get(e.pubkey),
-                        profiles: profiles
+                        profiles: profiles,
+                        onProfileTap: onPeerTap,
+                        onNoteTap: noteTapHandler(for: e),
+                        onHashtagTap: onHashtagTap
                     )
                     .contentShape(Rectangle())
                     .onTapGesture {
