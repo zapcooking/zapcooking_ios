@@ -141,12 +141,15 @@ struct ZapSheet: View {
 
     /// Above this, lightning providers reliably reject the invoice and the
     /// zap never lands. Treat as a hard cap so the user doesn't waste a
-    /// publish on something that will fail downstream.
-    private static let maxZapSats: Int64 = 1_000_000
+    /// publish on something that will fail downstream. Reused by
+    /// `InvoiceZapInstead.exceedsMaxZap`.
+    nonisolated static let maxZapSats: Int64 = 1_000_000
     /// Threshold for the "confirm large zap" prompt. Below this, Send fires
     /// immediately; above, the user gets one tap of "Are you sure?" so a
-    /// typo'd extra zero doesn't wire 100k sats by accident.
-    private static let largeZapThresholdSats: Int64 = 10_000
+    /// typo'd extra zero doesn't wire 100k sats by accident. An invoice
+    /// card's "Zap instead" pill arms at the same amount
+    /// (`InvoiceZapInstead.needsConfirm`).
+    nonisolated static let largeZapThresholdSats: Int64 = 10_000
 
     private var canZap: Bool {
         recipientLud16 != nil

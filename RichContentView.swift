@@ -24,6 +24,10 @@ struct RichContentView: View {
     /// the author's display name + avatar for the floating mini-player so it
     /// reads as "Alice's audio note" rather than a bare filename.
     var authorPubkey: String? = nil
+    /// Id of the note whose content this is. With `authorPubkey` it is the
+    /// target of a Lightning invoice card's "Zap instead"; nil where there is
+    /// no note to zap — a profile bio, a draft, the composer preview.
+    var eventId: String? = nil
     var onProfileTap: ((String) -> Void)? = nil
     var onNoteTap: ((String) -> Void)? = nil
     var onHashtagTap: ((String) -> Void)? = nil
@@ -492,7 +496,15 @@ struct RichContentView: View {
                 addressablePlaceholder(dTag: dTag, author: author, kind: kind)
             }
         case .lightningInvoice(let invoice, let amount, let summary):
-            LightningInvoiceView(invoice: invoice, amountSats: amount, summary: summary, isPreview: isPreview)
+            LightningInvoiceView(
+                invoice: invoice,
+                amountSats: amount,
+                summary: summary,
+                isPreview: isPreview,
+                authorPubkey: authorPubkey,
+                eventId: eventId,
+                authorLud16: authorPubkey.flatMap { profiles[$0]?.lud16 }
+            )
         case .lightningAddress(let address):
             LightningAddressButton(address: address)
         case .lnurlPayable(let encoded):
