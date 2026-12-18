@@ -11,7 +11,7 @@ import Observation
 /// over" clears it. The server caps history to 12 turns; mirrored
 /// client-side (`Cheffy.maxHistoryTurns`).
 ///
-/// **Gate** (build spec §4.3, message only): on open the account's
+/// **Gate** (build spec §4.3, no price or purchase): on open the account's
 /// membership is read through the NIP-98 owner check. A verified
 /// `owner: true` + inactive answer is the one definitive "not a member"
 /// signal and renders the gate screen; a failed read leaves the composer
@@ -198,7 +198,7 @@ final class CheffyViewModel {
         switch error {
         case .membersOnly:
             // `code: NOT_MEMBER` — not emitted by /api/zappy today, mapped for
-            // the day it is. Message only (§4.3).
+            // the day it is. The view adds the US-only link (§4.3).
             return Message(id: id, role: .cheffy, content: Cheffy.membersOnlyMessage, kind: .gated)
         case .apiRejected(let code, _) where code == nil:
             // The bare 403 (and a defensive 200-with-ok:false). Not a flat

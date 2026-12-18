@@ -20,6 +20,12 @@ struct wispApp: App {
         // when the wall clock is off (relays reject future timestamps). Re-syncs on
         // foreground entry, throttled inside NostrClock.
         NostrClock.bootstrap()
+        // Cook+ region gate (US storefront only, fails closed). Skipped in
+        // the unit-test host so hosted tests stay not-US and never reach
+        // StoreKit; tests inject the storefront instead.
+        if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil {
+            CookPlusRegion.shared.start()
+        }
         Task {
             await ExchangeRateService.shared.refresh()
             await ExchangeRateCache.shared.updateFromService()

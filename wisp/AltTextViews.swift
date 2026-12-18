@@ -121,7 +121,12 @@ struct AltTextEditorView: View {
         case idle
         case generating
         case notice(String)
+        /// 403 `NOT_MEMBER`: the members notice, plus the US-only link.
+        case membersOnly
     }
+
+    /// The non-member notice. Copy is the build spec's §4.3 message.
+    static let membersOnlyNotice = "Cook+ members feature."
 
     /// Hard cap matching the web composer — alt text is a description, not an
     /// essay; every client truncating at their own limit would be worse.
@@ -162,6 +167,12 @@ struct AltTextEditorView: View {
                         Text(message)
                             .font(.caption)
                             .foregroundStyle(.secondary)
+                    }
+                    if phase == .membersOnly {
+                        Text(Self.membersOnlyNotice)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        CookPlusMembershipLink()
                     }
                 }
                 .padding(16)
@@ -224,8 +235,9 @@ struct AltTextEditorView: View {
     /// (parity with the Android editor). The generated text still lands in
     /// the field as an editable draft — never applied to the attachment
     /// directly (the member reviews it first). Membership is enforced
-    /// server-side; a denial renders message-only, no upsell link (build
-    /// spec §4.3).
+    /// server-side; a denial renders the members notice, plus the "Get
+    /// Cook+" link on the US storefront only (build spec §4.3). The action
+    /// itself is US-only (`AltTextAiGate`).
     @ViewBuilder
     private var aiRow: some View {
         HStack(spacing: 8) {
@@ -233,7 +245,7 @@ struct AltTextEditorView: View {
                 .font(.caption2)
                 .foregroundStyle(remaining < 100 ? .orange : .secondary)
             Spacer(minLength: 8)
-            if FeatureFlags.altTextAiEnabled, keypair != nil {
+            if AltTextAiGate.visible(), keypair != nil {
                 Button {
                     generateWithAI()
                 } label: {
@@ -282,7 +294,7 @@ struct AltTextEditorView: View {
                 text = String(description.prefix(Self.maxCharacters))
             }
         case .notMember:
-            phase = .notice("Cook+ members feature.")
+            phase = .membersOnly
         case .rateLimited:
             phase = .notice("Cheffy's swamped right now — try again a little later.")
         case .imageUnreadable:

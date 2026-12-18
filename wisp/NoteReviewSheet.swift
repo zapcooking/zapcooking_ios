@@ -4,8 +4,9 @@ import SwiftUI
 /// `CheffyNoteReview.svelte` (copy verbatim at frontend `eb99f009`) and
 /// Android's `NoteReviewSheet`. Renders the draft flow only: choose a mode,
 /// wait, edit the draft, post it as the member's own reply. A verified
-/// non-member sees the Cheffy chat gate copy and nothing else — no price,
-/// no purchase, no link-out (build spec §4.3).
+/// non-member sees the Cheffy chat gate copy — no price, no purchase — plus
+/// the "Get Cook+" web-membership link on the US storefront only (build
+/// spec §4.3).
 ///
 /// Dumb by design: state comes in from `NoteReviewViewModel`, intents go
 /// out. The view model is owned here so a fresh sheet is a fresh session.
@@ -193,7 +194,8 @@ struct NoteReviewSheet: View {
         .padding(.vertical, 16)
     }
 
-    /// Message only (§4.3): the Cheffy chat gate copy, and a way out.
+    /// The Cheffy chat gate copy, the US-only membership link (§4.3), and a
+    /// way out.
     private var membersOnlyContent: some View {
         VStack(spacing: 12) {
             CheffyIcon(size: 64, expression: .neutral)
@@ -201,6 +203,7 @@ struct NoteReviewSheet: View {
                 .font(AppFont.titleMedium)
                 .foregroundStyle(Color.wispOnSurface)
                 .multilineTextAlignment(.center)
+            CookPlusMembershipLink()
             Button("Close") { dismiss() }
                 .buttonStyle(.plain)
         }

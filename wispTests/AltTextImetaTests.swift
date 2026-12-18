@@ -312,17 +312,15 @@ struct AltTextImetaTests {
         #expect(AltTextService.prepare(imageData: huge) == .failure(.tooLarge))
     }
 
-    /// Ships off. App Review's Guideline 2.1(b) inquiry of 2026-10-26 asked
-    /// which paid features the app unlocks without In-App Purchase; Cook+ is
-    /// sold off-app, so the answer has to be "none" and the build has to
-    /// match. This is a REVERSIBLE compliance posture, not a product
-    /// decision: the plan is to turn "Generate with AI" back on for the US
-    /// storefront once a region-gated external purchase link ships
-    /// (permitted on the US storefront post-Epic). Turning it back on
-    /// without that region gate re-opens the 2.1(b) problem — this pin is
-    /// here so it can't happen by accident.
-    @Test func altTextAi_shipsOff_guideline2_1b() {
-        #expect(!FeatureFlags.altTextAiEnabled)
+    /// US storefront only (Guideline 2.1(b) / 3.1.3(b)), same rule as
+    /// Cheffy: "Generate with AI" shows on flag ∧ US. An unknown storefront
+    /// (a fresh `CookPlusRegion`) is not US, and membership is not an input.
+    @Test func altTextAi_usStorefrontOnly_guideline2_1b() {
+        #expect(FeatureFlags.altTextAiEnabled)
+        #expect(AltTextAiGate.visible(isUSStorefront: true))
+        #expect(!AltTextAiGate.visible(isUSStorefront: false))
+        #expect(!AltTextAiGate.visible(isUSStorefront: CookPlusRegion().isUSStorefront))
+        #expect(!AltTextAiGate.visible(flagEnabled: false, isUSStorefront: true))
     }
 
     // MARK: - Fixtures

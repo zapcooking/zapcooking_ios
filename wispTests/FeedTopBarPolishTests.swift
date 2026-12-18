@@ -78,8 +78,8 @@ struct FeedTopBarPolishTests {
 
     @Test func cheffyEntry_presentWhenGateOpen_absentWhenClosed_onEveryKind() {
         for kind in everyKind {
-            let open = FeedTopBarLayout.controls(kind: kind, cheffyVisible: CheffyGate.entryVisible(flagEnabled: true))
-            let closed = FeedTopBarLayout.controls(kind: kind, cheffyVisible: CheffyGate.entryVisible(flagEnabled: false))
+            let open = FeedTopBarLayout.controls(kind: kind, cheffyVisible: CheffyGate.entryVisible(flagEnabled: true, isUSStorefront: true))
+            let closed = FeedTopBarLayout.controls(kind: kind, cheffyVisible: CheffyGate.entryVisible(flagEnabled: false, isUSStorefront: true))
             #expect(open.contains(.cheffy), "\(kind)")
             #expect(!closed.contains(.cheffy), "\(kind)")
         }

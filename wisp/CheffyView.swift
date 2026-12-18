@@ -5,9 +5,10 @@ import SwiftUI
 /// pending bubble shows a status line (one picked per request) while the
 /// long-timeout request runs, then resolves to a markdown reply.
 ///
-/// Gates render as a **message only** — no purchase UI, no price, no
-/// link-out (build spec §4.3): watch-only accounts get the members line plus
-/// "sign in with a key"; a verified non-member gets the members line; an
+/// Gates render a **message** — no purchase UI, no price (build spec §4.3):
+/// watch-only accounts get the members line plus "sign in with a key"; a
+/// verified non-member gets the members line and, on the US storefront
+/// only, the "Get Cook+" web-membership link (`CookPlusMembershipLink`); an
 /// in-chat bare 403 is an "unavailable" bubble with Try again. A structured
 /// recipe reply gets **Save to my recipes**, which hands the markdown to the
 /// existing `RecipeComposeView` (`.prefillMarkdown`, the Sous Chef seam) —
@@ -88,9 +89,9 @@ struct CheffyView: View {
     private var gatedOrChat: some View {
         switch viewModel.gate {
         case .watchOnly:
-            gatedState(secondLine: Cheffy.signInMessage)
+            gatedState(secondLine: Cheffy.signInMessage, offersMembership: false)
         case .notMember:
-            gatedState(secondLine: nil)
+            gatedState(secondLine: nil, offersMembership: true)
         case .open:
             VStack(spacing: 0) {
                 if viewModel.thread.isEmpty {
@@ -104,9 +105,12 @@ struct CheffyView: View {
         }
     }
 
-    // MARK: - Gated (message only, §4.3)
+    // MARK: - Gated (message, plus the US-only membership link, §4.3)
 
-    private func gatedState(secondLine: String?) -> some View {
+    /// `offersMembership`: a verified non-member gets the "Get Cook+" link
+    /// (US storefront and `membershipLinkoutEnabled` only). A watch-only
+    /// account needs a signing key first, so it gets no link.
+    private func gatedState(secondLine: String?, offersMembership: Bool) -> some View {
         VStack(spacing: 12) {
             CheffyIcon(size: 72, expression: .neutral)
             Text(Cheffy.membersOnlyMessage)
@@ -118,6 +122,9 @@ struct CheffyView: View {
                     .font(AppFont.bodyMedium)
                     .foregroundStyle(Color.wispOnSurfaceVariant)
                     .multilineTextAlignment(.center)
+            }
+            if offersMembership {
+                CookPlusMembershipLink()
             }
         }
         .padding(32)
@@ -215,6 +222,11 @@ struct CheffyView: View {
                         isUser ? Color.wispPrimary : Color.wispSurfaceVariant,
                         in: RoundedRectangle(cornerRadius: 16)
                     )
+                    // A `NOT_MEMBER` bubble: the same US-only link as the
+                    // screen-level gate.
+                    if message.kind == .gated {
+                        CookPlusMembershipLink()
+                    }
                     // A structured Cheffy recipe → Save to my recipes: routes
                     // through the compose editor (add a photo + category
                     // there). Chat is gated to signing accounts, so no

@@ -121,12 +121,13 @@ nonisolated enum Cheffy {
     static let maxPromptChars = 2000
     static let maxHistoryTurns = 12
 
-    // MARK: - Gate copy (message only — build spec §4.3)
+    // MARK: - Gate copy (no price, no purchase — build spec §4.3)
 
-    /// The members-gate message. Android `Cheffy.MEMBERS_ONLY_MESSAGE`
-    /// verbatim. Message only: no purchase UI, no price, no link-out
-    /// (`FeatureFlags.membershipLinkoutEnabled` is hard `false`).
-    static let membersOnlyMessage = "Cheffy is a Pro Kitchen members feature."
+    /// The members-gate message. Cook+ is the only paid tier and includes
+    /// Cheffy (Pro Kitchen is gone from the membership page). No price, no
+    /// purchase UI; on the US storefront the gate adds the one
+    /// `CookPlusMembershipLink` under it, and nothing else.
+    static let membersOnlyMessage = "Cheffy is a Cook+ members feature."
 
     /// Second line under the gate for a watch-only (npub-only) account —
     /// Android `GatedState` verbatim.
@@ -139,7 +140,7 @@ nonisolated enum Cheffy {
     /// Client copy only — the server's `error` string is never rendered
     /// here, so a §4.3-sensitive surface can't drift with the web's copy.
     static let unavailableMessage =
-        "Cheffy isn't available right now. It may be briefly offline, or this account may not have a Pro Kitchen membership. Try again in a moment."
+        "Cheffy isn't available right now. It may be briefly offline, or this account may not have a Cook+ membership. Try again in a moment."
 
     /// 401 / NIP-98 rejected — a broken or stale signature, not a
     /// membership question.
@@ -169,11 +170,17 @@ nonisolated enum Cheffy {
     }
 }
 
-/// Kill switch → entry point (mirrors `SousChefGate.entryVisible`). The flag
-/// is compile-time (`FeatureFlags.cheffyEnabled`); this seam is what the
-/// entry-point call sites branch on so the off state is assertable.
+/// Kill switch ∧ US storefront → entry point (mirrors
+/// `SousChefGate.entryVisible`). The flag is compile-time
+/// (`FeatureFlags.cheffyEnabled`) and the region is `CookPlusRegion`, which
+/// fails closed; this seam is what the entry-point call sites branch on so
+/// every closed state is assertable.
 enum CheffyGate {
-    static func entryVisible(flagEnabled: Bool = FeatureFlags.cheffyEnabled) -> Bool {
-        flagEnabled
+    @MainActor
+    static func entryVisible(
+        flagEnabled: Bool = FeatureFlags.cheffyEnabled,
+        isUSStorefront: Bool? = nil
+    ) -> Bool {
+        flagEnabled && (isUSStorefront ?? CookPlusRegion.shared.isUSStorefront)
     }
 }

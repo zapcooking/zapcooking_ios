@@ -62,14 +62,18 @@ enum NoteReviewTrigger {
         ImageUrls.extractImageUrls(noteContent).filter { $0.lowercased().hasPrefix("https://") }
     }
 
-    /// The single eligibility source: flag ∧ an https image detected.
-    /// `flagEnabled` is parameterized so the flag-off behavior stays testable
-    /// while the kill switch remains a compile-time constant.
+    /// The single eligibility source: flag ∧ US storefront ∧ an https image
+    /// detected. `flagEnabled` and `isUSStorefront` are parameterized so
+    /// every closed state stays testable while the kill switch remains a
+    /// compile-time constant and the region read (`CookPlusRegion`) never
+    /// runs StoreKit in a test.
+    @MainActor
     static func isEligible(
         noteContent: String,
-        flagEnabled: Bool = FeatureFlags.noteReviewEnabled
+        flagEnabled: Bool = FeatureFlags.noteReviewEnabled,
+        isUSStorefront: Bool? = nil
     ) -> Bool {
-        flagEnabled && !eligibleImageUrls(noteContent: noteContent).isEmpty
+        flagEnabled && (isUSStorefront ?? CookPlusRegion.shared.isUSStorefront) && !eligibleImageUrls(noteContent: noteContent).isEmpty
     }
 
     /// The width half of the inline gate — the action row's measured width.
@@ -79,13 +83,15 @@ enum NoteReviewTrigger {
 
     /// The full inline-slot decision, composed for tests: eligible, not a
     /// quoted (reduced-width) render, and the row measured wide enough.
+    @MainActor
     static func showInline(
         noteContent: String,
         rowWidth: CGFloat,
         isQuoted: Bool,
-        flagEnabled: Bool = FeatureFlags.noteReviewEnabled
+        flagEnabled: Bool = FeatureFlags.noteReviewEnabled,
+        isUSStorefront: Bool? = nil
     ) -> Bool {
-        isEligible(noteContent: noteContent, flagEnabled: flagEnabled)
+        isEligible(noteContent: noteContent, flagEnabled: flagEnabled, isUSStorefront: isUSStorefront)
             && !isQuoted
             && meetsInlineWidth(rowWidth)
     }

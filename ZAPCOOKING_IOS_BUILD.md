@@ -900,21 +900,58 @@ resubmit, not a refactor. Budget one rejection round.
 ### 4.3 Guideline 3.1.1 / 3.1.3(b) — selling Cook+ and AI credits
 
 Seth's stated target architecture is already the safest one available:
-**the app sells nothing.** Users buy Cook+ on the web; the app reads the
-pubkey-keyed entitlement server-side and unlocks Cheffy / Sous Chef / Nourish.
-That is the Guideline 3.1.3(b) multiplatform-services shape.
+**the app sells nothing in the app.** Users buy Cook+ on the web; the app
+reads the pubkey-keyed entitlement server-side and unlocks the member
+features. That is the Guideline 3.1.3(b) multiplatform-services shape.
+Cook+ is the only paid tier (Pro Kitchen is gone from the membership page);
+app copy says "Cook+", never "Pro Kitchen".
 
-Rules that follow from it, and are **not negotiable in v1**:
-- **No purchase UI, no checkout, no price displayed in-app.**
-- **No link-out to `zap.cooking/membership`.** US-storefront link-outs became
-  permissible without an entitlement in May 2025, but <cite index="7-1">outside the US, linking out to your own web checkout for digital goods generally still requires the StoreKit External Purchase Link Entitlement</cite>, and <cite index="5-1">shipping external-link UI without a region check fails review for non-US regions and can get the entitlement revoked</cite>. The situation is also unsettled — the Supreme Court took the Epic contempt question in June 2026. A global app with no link at all has zero exposure. **Ship no link.**
-- Gated features show a **message only** — "Cook+ members feature" — with no
-  CTA. This is exactly the Android `MembersOnly` message-only pattern; reuse
-  the copy.
+**Ruling (Seth, 2026-12-18, replacing the v1 "ship no link" rule): Cook+
+features and a web-membership link on the US storefront only.** US
+storefront apps may link to an outside purchase without an entitlement
+(since May 2025). Outside the US, linking out to a web checkout for digital
+goods generally still needs the StoreKit External Purchase Link
+Entitlement, and unlocking web-bought features without IAP is the 3.1.3(b)
+problem App Review raised under 2.1(b) on 2026-10-26 (PR #177). So:
+
+- **Region gate, fail closed.** `CookPlusRegion` reads
+  `Storefront.current?.countryCode` once at launch and follows
+  `Storefront.updates` for the session; only `"USA"` is the US. No answer
+  yet, nil, an error or any other code is not US. Nothing is persisted, so
+  every launch starts not-US; a late answer turns the features on when it
+  arrives, and a change to a non-US storefront turns them off mid-session.
+  The unit-test host never starts it; tests inject the storefront.
+- **Cook+ features = flag ∧ US storefront.** Cheffy
+  (`CheffyGate.entryVisible`), Note Review (`NoteReviewTrigger.isEligible`)
+  and alt-text AI (`AltTextAiGate.visible`) each require their
+  `FeatureFlags` value AND `CookPlusRegion.shared.isUSStorefront`. Outside
+  the US the app behaves exactly as it did after PR #177: no entry points,
+  no Cook+ copy, no price, no mention of buying — **for members too**.
+  The one exception is Settings → Account → Delete Account, which names
+  Cook+ as a separate web record for an existing customer.
+- **The link.** On the US storefront, a non-member message carries one
+  "Get Cook+" button (`CookPlusMembershipLink`) that opens
+  `https://zap.cooking/membership` in Safari (external browser, never an
+  in-app web view). It appears only under: the Cheffy gate screen for a
+  verified non-member, the Cheffy in-chat `NOT_MEMBER` bubble, the Note
+  Review `NOT_MEMBER` gate, and the alt-text editor's "Cook+ members
+  feature." notice. Watch-only accounts, the bare-403 "unavailable"
+  message and sign-in prompts get no link. No banners, no pop-ups.
+- **No purchase UI, no checkout, no price displayed in-app**, US included.
+- **Kill switch: `FeatureFlags.membershipLinkoutEnabled`.** The US rules
+  for external links are still being decided in court (the Supreme Court
+  took the Epic contempt question in June 2026). If they tighten, flip the
+  flag to `false` and resubmit: every non-member message goes back to
+  message-only, with no other change.
+- **`feedRelayLoginEnabled` (member NIP-42 login to `feed.zap.cooking`)
+  stays `false`.** It is a separate unlock and the next concern; it needs
+  the same `isUSStorefront` check before it is turned on.
 - **`requestCreditInvoice` / `checkCreditStatus` (Lightning pay-per-use for
-  Note Review) must NOT ship on iOS in v1.** Paying Lightning in-app to unlock
+  Note Review) must NOT ship on iOS.** Paying Lightning in-app to unlock
   an in-app AI feature is the single clearest 3.1.1 violation in the whole
   Android codebase. It is P3 for a reason. If it ever ships, it ships as IAP.
+  `noteReviewCreditPurchaseEnabled` stays `false`
+  (`ZapGateTests.creditPurchaseStaysOff`).
 
 ### 4.4 Other iOS-specific requirements
 
@@ -1648,10 +1685,12 @@ including a legacy `nostrcooking` one and one with a parenthesized d-tag.
   kind-1 card bolt (tap + long-press quick zap), NIP-69 zap-poll vote rows,
   article / recipe bar, live-stream host zap (`a`-tagged) and chat-message
   zap — and `ProfileView` is the one surviving zap entry when the flag is
-  off. `membershipLinkoutEnabled` / `noteReviewCreditPurchaseEnabled`: no
-  surface consults them because none exists (no `Cook+` copy, no price, no
-  `zap.cooking/membership` URL, no credit endpoints in `ZapCookingApi`);
-  `ZapGateTests.sellNothingFlagsStayOff` pins them `false`.
+  off. `noteReviewCreditPurchaseEnabled`: no surface consults it because
+  none exists (no price, no credit endpoints in `ZapCookingApi`);
+  `ZapGateTests.creditPurchaseStaysOff` pins it `false`.
+  `membershipLinkoutEnabled` (updated 2026-12-18) ships `true` and is the
+  kill switch for the US-only "Get Cook+" link (`CookPlusMembershipLink`,
+  §4.3), which shows only when the flag is on AND the storefront is US.
 
 ---
 
@@ -1663,8 +1702,9 @@ hand-off) — **Landed (C-E):** `CheffyView` / `CheffyViewModel` / `CheffyServic
 `Cheffy` copy pools + recipe gates (web `$lib/cheffy` verbatim), `CheffyIcon`
 (web SVG paths via `SvgPath`), Recipes-tab sparkle → Intelligence menu (Sous
 Chef → Cheffy), kill switch `FeatureFlags.cheffyEnabled` / `CheffyGate`.
-Gate is message-only (§4.3): watch-only and verified-non-member (owner check)
-render `Cheffy.membersOnlyMessage`; an in-chat bare 403 renders as
+Gate has no price (§4.3): watch-only and verified-non-member (owner check)
+render `Cheffy.membersOnlyMessage` (the non-member gate adds the US-only
+"Get Cook+" link since 2026-12-18; the entry itself is US-only); an in-chat bare 403 renders as
 "unavailable", never a denial. Save → `RecipeComposeSession.prefillMarkdown`
 (the Sous Chef seam; no second publish path). `/api/zappy/scan` excluded.
 Live gates need a pantry-granted member key (`wispTests/.zc_member_nsec`,
