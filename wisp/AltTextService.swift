@@ -31,7 +31,8 @@ struct AltTextService {
         /// A draft description. Always lands in the editor's text field for
         /// the member to review and edit — never published sight-unseen.
         case success(String)
-        /// 403 `NOT_MEMBER` — message-only, no upsell (build spec §4.3).
+        /// 403 `NOT_MEMBER` — the members notice; the editor adds the
+        /// US-only "Get Cook+" link (build spec §4.3).
         case notMember
         case rateLimited(retryAfter: TimeInterval?)
         /// 422 `IMAGE_UNREADABLE`, or bytes we couldn't fetch/decode locally.

@@ -3,10 +3,15 @@ import Foundation
 /// Compile-time feature kill switches for App Store compliance (build spec
 /// §4.2 / §4.3, Gate 0-F).
 ///
-/// iOS-specific posture: the app sells nothing and links out nowhere. Gated
-/// features show a message only — "Cook+ members feature" — with no purchase
-/// UI, no checkout, no price, and no link-out (build spec §4.3). These flags
-/// mirror Android's `MEMBERSHIP_LINKOUT_ENABLED` / `FeatureFlags` pattern:
+/// iOS-specific posture: the app sells nothing in the app, and links to web
+/// membership on the US storefront only (build spec §4.3). The Cook+
+/// features (Cheffy, Note Review, alt-text AI) are each gated on their flag
+/// AND `CookPlusRegion.shared.isUSStorefront`, which fails closed: an
+/// unknown, nil or not-yet-answered storefront counts as not-US. Outside
+/// the US there is no Cook+ entry point, copy, price or link, for members
+/// too. On the US storefront a non-member's "Cook+ members feature" message
+/// carries one "Get Cook+" button to `zap.cooking/membership` in Safari; no
+/// price, no in-app checkout. These flags mirror Android's `MEMBERSHIP_LINKOUT_ENABLED` / `FeatureFlags` pattern:
 /// each is a compile-time constant, so a review-driven change is a flag flip
 /// and a resubmit, not a refactor. Flip a value here only — never branch the
 /// behavior at call sites with a local literal.
@@ -26,13 +31,16 @@ enum FeatureFlags {
     /// and resubmit.
     static let zapsOnPosts: Bool = true
 
-    /// Link-out to `zap.cooking/membership`. **Hard `false` on iOS.** Outside
-    /// the US, external-link UI for digital goods generally requires the
-    /// StoreKit External Purchase Link Entitlement, and shipping the link
-    /// without a region check fails review for non-US regions (build spec
-    /// §4.3). A global app with no link at all has zero exposure. Members-only
-    /// surfaces render a message, never a "tap to subscribe" link.
-    static let membershipLinkoutEnabled: Bool = false
+    /// The "Get Cook+" link to `zap.cooking/membership` under a non-member
+    /// message (`CookPlusMembershipLink`), US storefront only. Outside the US,
+    /// external-link UI for digital goods generally requires the StoreKit
+    /// External Purchase Link Entitlement, so the link is also gated on
+    /// `CookPlusRegion` and never shows there. The US rules for external
+    /// links are still being decided in court (Epic v. Apple, before the
+    /// Supreme Court since June 2026), so this flag is the kill switch: flip
+    /// it to `false` and resubmit, and every non-member message goes back to
+    /// message-only while the Cook+ features stay as they are.
+    nonisolated static let membershipLinkoutEnabled: Bool = true
 
     /// Fresh, the curated feed from `wss://feed.zap.cooking` (build spec §2
     /// "Fresh feed relay"), as an entry in the feed picker. Operational, not
@@ -66,34 +74,32 @@ enum FeatureFlags {
     static let nourishEnabled: Bool = true
 
     /// Cheffy chat (Concern C-E) — member-gated `POST /api/zappy` behind
-    /// NIP-98. **`false` on iOS (Guideline 2.1(b))**: App Review's inquiry
-    /// of 2026-10-26 asked which paid features the app unlocks without IAP;
-    /// Cook+ is sold off-app, so the answer has to be "none". This is a
-    /// REVERSIBLE compliance posture, not a product decision — the plan is
-    /// to re-enable all three Cook+ flags for the US storefront once a
-    /// region-gated external purchase link ships (permitted there
-    /// post-Epic). Re-enabling without that region gate re-opens 2.1(b).
-    /// The shipped value is pinned per flag in the tests. When `false`, both
-    /// entries disappear — the Recipes-tab Intelligence atom and the feed
-    /// top bar's Cheffy button (`CheffyGate.entryVisible`) — and no Cheffy
-    /// surface is reachable.
-    static let cheffyEnabled: Bool = false
+    /// NIP-98. **US storefront only (Guideline 2.1(b) / 3.1.3(b))**: App
+    /// Review's inquiry of 2026-10-26 asked which paid features the app
+    /// unlocks without IAP; Cook+ is sold off-app, so outside the US the
+    /// answer has to be "none". `CheffyGate.entryVisible` is this flag AND
+    /// `CookPlusRegion.shared.isUSStorefront` — never consult the flag alone.
+    /// Turning the region half off re-opens 2.1(b). When the gate is closed
+    /// (flag off, or not the US storefront), both entries disappear — the
+    /// Recipes-tab Intelligence atom and the feed top bar's Cheffy button —
+    /// and no Cheffy surface is reachable.
+    nonisolated static let cheffyEnabled: Bool = true
 
     /// Cheffy Note Review (Concern: note review) — member-gated
     /// `POST /api/zappy/note-review` behind NIP-98, drafting a reply to a
-    /// photo in a kind-1 note. **`false` on iOS (Guideline 2.1(b))**, same
-    /// reason as `cheffyEnabled`. When `false`, the card's menu entry and
-    /// inline slot disappear (`NoteReviewTrigger.isEligible`) and no Note
-    /// Review surface is reachable.
-    static let noteReviewEnabled: Bool = false
+    /// photo in a kind-1 note. **US storefront only**, same reason and the
+    /// same region gate as `cheffyEnabled`. When `NoteReviewTrigger.isEligible`
+    /// is closed (flag off, or not the US storefront), the card's menu entry
+    /// and inline slot disappear and no Note Review surface is reachable.
+    nonisolated static let noteReviewEnabled: Bool = true
 
     /// Alt-text AI generation — member-gated `POST /api/zappy/ask-photo`
     /// with `purpose: "alt"` behind NIP-98, filling the composer's alt-text
-    /// editor with a draft description. **`false` on iOS (Guideline
-    /// 2.1(b))**, same reason as `cheffyEnabled`. When `false`, the
-    /// "Generate with AI" action (and its Cook+ label) disappears from the
-    /// editor and manual entry remains.
-    static let altTextAiEnabled: Bool = false
+    /// editor with a draft description. **US storefront only**, same reason
+    /// and the same region gate as `cheffyEnabled` (`AltTextAiGate.visible`).
+    /// When the gate is closed, the "Generate with AI" action (and its Cook+
+    /// label) disappears from the editor and manual entry remains.
+    nonisolated static let altTextAiEnabled: Bool = true
 
     /// Member login (NIP-42) to the curated feed relay,
     /// `wss://feed.zap.cooking`. **`false` on iOS (Guideline 2.1(b))**, same

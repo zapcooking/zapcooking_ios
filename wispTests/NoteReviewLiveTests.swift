@@ -157,7 +157,7 @@ struct NoteReviewLiveTests {
             keypair: author, kind: 1, tags: parentTags,
             content: "iOS Note Review live gate \(stamp). Ephemeral key, safe to ignore. \(Self.foodPhoto)"
         )
-        #expect(NoteReviewTrigger.isEligible(noteContent: parent.content, flagEnabled: true))
+        #expect(NoteReviewTrigger.isEligible(noteContent: parent.content, flagEnabled: true, isUSStorefront: true))
         let parentAccepted = await RelayPool.publish(event: parent, to: relays, timeout: 12)
         print("NoteReview live: parent id=\(parent.id) accepted=\(parentAccepted)")
         #expect(!parentAccepted.isEmpty, "no default relay accepted the parent")

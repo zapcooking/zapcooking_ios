@@ -37,12 +37,13 @@ import Testing
         #expect(ZapGate.profileZapVisible())
     }
 
-    /// The other two compliance switches are hard `false` on iOS and have no
-    /// UI behind them (§4.3): no purchase, no price, no link-out. If either
-    /// ever flips, the surface it would enable has to be built and gated
-    /// first, so a flip without code is caught here.
-    @Test func sellNothingFlagsStayOff() {
-        #expect(!FeatureFlags.membershipLinkoutEnabled)
+    /// Lightning credit purchase for Note Review is hard `false` on iOS and
+    /// has no UI behind it (§4.3): no purchase, no price. If it ever flips,
+    /// the surface it would enable has to be built and gated first, so a
+    /// flip without code is caught here. (`membershipLinkoutEnabled` is no
+    /// longer pinned off: it is the US-only link's kill switch, see
+    /// `CookPlusRegionTests`.)
+    @Test func creditPurchaseStaysOff() {
         #expect(!FeatureFlags.noteReviewCreditPurchaseEnabled)
     }
 }
