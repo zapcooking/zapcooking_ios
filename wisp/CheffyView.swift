@@ -55,6 +55,26 @@ struct CheffyView: View {
                 .navigationBarTitleDisplayMode(.inline)
         }
         .task { await viewModel.checkGate(keypair: keypair) }
+        // AI data-sharing consent (Guideline 5.1.2(i)): shown on the first
+        // send once the gate is open; nothing is sent until Allow. A swipe
+        // away is Not now.
+        .sheet(isPresented: Binding(
+            get: { viewModel.consentRequest != nil },
+            set: { if !$0 { viewModel.declineConsent() } }
+        )) {
+            AiConsentView(
+                onAllow: {
+                    if case .send(_, .chat)? = viewModel.allowConsent(keypair: keypair) {
+                        draft = ""
+                    }
+                },
+                onDecline: { viewModel.declineConsent() }
+            )
+            .padding(24)
+            .presentationDetents([.medium, .large])
+            .presentationDragIndicator(.visible)
+            .background(Color.wispBackground)
+        }
         .fullScreenCover(item: $composeSession) { session in
             // Save hand-off — the same stacked presentation Sous Chef's Edit
             // gets: dismissing compose returns to the chat; publishing
@@ -333,9 +353,11 @@ struct CheffyView: View {
     }
 
     private func sendDraft() {
-        let text = draft
-        draft = ""
-        viewModel.send(text, mode: .chat, keypair: keypair)
+        // The composer keeps its text when the AI-consent sheet holds the
+        // turn back; Allow sends it and clears the composer then.
+        if viewModel.send(draft, mode: .chat, keypair: keypair) {
+            draft = ""
+        }
     }
 
     private func surprise() {

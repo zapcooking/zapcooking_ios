@@ -8,6 +8,10 @@ import SwiftUI
 /// the "Get Cook+" web-membership link on the US storefront only (build
 /// spec §4.3).
 ///
+/// AI consent (Guideline 5.1.2(i)): before the first draft request the
+/// sheet shows `AiConsentView` as a step of its own; a verified non-member
+/// goes straight to the members-only message instead.
+///
 /// Dumb by design: state comes in from `NoteReviewViewModel`, intents go
 /// out. The view model is owned here so a fresh sheet is a fresh session.
 struct NoteReviewSheet: View {
@@ -26,7 +30,11 @@ struct NoteReviewSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             header
-            content
+            if let step = viewModel.consentStep {
+                consentContent(step)
+            } else {
+                content
+            }
         }
         .padding(.horizontal, 20)
         .padding(.top, 20)
@@ -120,6 +128,30 @@ struct NoteReviewSheet: View {
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+    }
+
+    // MARK: - AI consent
+
+    @ViewBuilder
+    private func consentContent(_ step: NoteReviewViewModel.ConsentStep) -> some View {
+        switch step {
+        case .checking:
+            VStack(spacing: 12) {
+                CheffyIcon(size: 64, expression: .thinking)
+                ProgressView().controlSize(.small)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 24)
+            .accessibilityIdentifier("note-review-consent-checking")
+        case .asking:
+            ScrollView {
+                AiConsentView(
+                    onAllow: { viewModel.allowConsent(keypair: keypair) },
+                    onDecline: { viewModel.declineConsent() }
+                )
+                .padding(.top, 8)
             }
         }
     }

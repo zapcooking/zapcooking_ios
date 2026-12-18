@@ -82,7 +82,7 @@ struct NoteReviewViewModelTests {
     // MARK: applyResult
 
     @Test func applyResult_success_landsDraftWithTheOutput() {
-        let vm = NoteReviewViewModel()
+        let vm = NoteReviewViewModel(consent: .alreadyAllowed)
         vm.open(parent: Self.parent(), imageUrls: ["https://example.com/dish.jpg"])
         vm.applyResult(.success(output: "A lovely crust."))
         #expect(vm.phase == .draft)
@@ -91,14 +91,14 @@ struct NoteReviewViewModelTests {
     }
 
     @Test func applyResult_notMember_landsTheMessageOnlyGate() {
-        let vm = NoteReviewViewModel()
+        let vm = NoteReviewViewModel(consent: .alreadyAllowed)
         vm.applyResult(.notMember)
         #expect(vm.phase == .membersOnly)
         #expect(vm.message == "")
     }
 
     @Test func applyResult_membershipUnavailable_landsErrorNeverTheGate() {
-        let vm = NoteReviewViewModel()
+        let vm = NoteReviewViewModel(consent: .alreadyAllowed)
         vm.applyResult(.membershipUnavailable)
         #expect(vm.phase == .error)
         #expect(vm.message == NoteReview.membershipUnavailableLine)
@@ -106,14 +106,14 @@ struct NoteReviewViewModelTests {
     }
 
     @Test func applyResult_rateLimited_landsError() {
-        let vm = NoteReviewViewModel()
+        let vm = NoteReviewViewModel(consent: .alreadyAllowed)
         vm.applyResult(.rateLimited(retryAfter: 60))
         #expect(vm.phase == .error)
         #expect(vm.message == NoteReview.rateLimitedLine)
     }
 
     @Test func applyResult_deadEnd_landsDeadEndWithPoolLine_andConsecutiveDeadEndsRotate() {
-        let vm = NoteReviewViewModel()
+        let vm = NoteReviewViewModel(consent: .alreadyAllowed)
         var seen: [String] = []
         for _ in 0..<12 {
             vm.applyResult(.deadEnd)
@@ -125,14 +125,14 @@ struct NoteReviewViewModelTests {
     }
 
     @Test func applyResult_signFailed_landsErrorWithTheSignFailedLine() {
-        let vm = NoteReviewViewModel()
+        let vm = NoteReviewViewModel(consent: .alreadyAllowed)
         vm.applyResult(.signFailed)
         #expect(vm.phase == .error)
         #expect(vm.message == NoteReview.signFailedLine)
     }
 
     @Test func applyResult_error_rotatesTheHeadline() {
-        let vm = NoteReviewViewModel()
+        let vm = NoteReviewViewModel(consent: .alreadyAllowed)
         vm.applyResult(.error(message: "one"))
         let first = vm.errorLine
         vm.applyResult(.error(message: "two"))
@@ -145,7 +145,7 @@ struct NoteReviewViewModelTests {
     @Test func choose_walksSigningThenLoadingThenDraft_andSendsTheSelectedImage() async throws {
         let keypair = try Self.keypair()
         let script = ScriptedRequests([.success(output: "draft")])
-        let vm = NoteReviewViewModel(draftRequest: script.handler())
+        let vm = NoteReviewViewModel(draftRequest: script.handler(), consent: .alreadyAllowed)
         vm.open(parent: Self.parent(content: "  ctx  "), imageUrls: ["https://a/1.jpg", "https://a/2.jpg"])
         vm.selectImage(1)
         vm.choose(.recipe, keypair: keypair)
@@ -164,7 +164,7 @@ struct NoteReviewViewModelTests {
 
     @Test func choose_comment_usesTheThinkingPool() throws {
         let keypair = try Self.keypair()
-        let vm = NoteReviewViewModel(draftRequest: ScriptedRequests([]).handler())
+        let vm = NoteReviewViewModel(draftRequest: ScriptedRequests([]).handler(), consent: .alreadyAllowed)
         vm.open(parent: Self.parent(), imageUrls: ["https://a/1.jpg"])
         vm.choose(.comment, keypair: keypair)
         #expect(Cheffy.thinkingLines.contains(vm.loadingLine))
@@ -174,7 +174,7 @@ struct NoteReviewViewModelTests {
     @Test func regenerate_reusesTheSameModeAndImage_andSkipsTheSigningPhase() async throws {
         let keypair = try Self.keypair()
         let script = ScriptedRequests([.success(output: "one"), .success(output: "two")])
-        let vm = NoteReviewViewModel(draftRequest: script.handler())
+        let vm = NoteReviewViewModel(draftRequest: script.handler(), consent: .alreadyAllowed)
         vm.open(parent: Self.parent(), imageUrls: ["https://a/1.jpg"])
         vm.choose(.comment, keypair: keypair)
         await awaitPhase(vm, [.draft])
@@ -190,7 +190,7 @@ struct NoteReviewViewModelTests {
     @Test func regenerate_beforeAnyMode_isANoOp() throws {
         let keypair = try Self.keypair()
         let script = ScriptedRequests([.success(output: "x")])
-        let vm = NoteReviewViewModel(draftRequest: script.handler())
+        let vm = NoteReviewViewModel(draftRequest: script.handler(), consent: .alreadyAllowed)
         vm.open(parent: Self.parent(), imageUrls: ["https://a/1.jpg"])
         vm.regenerate(keypair: keypair)
         #expect(vm.phase == .choose)
@@ -199,7 +199,7 @@ struct NoteReviewViewModelTests {
 
     @Test func emptyPrivkey_isADefensiveSignFailedError_withoutTouchingTheRequest() {
         let script = ScriptedRequests([.success(output: "x")])
-        let vm = NoteReviewViewModel(draftRequest: script.handler())
+        let vm = NoteReviewViewModel(draftRequest: script.handler(), consent: .alreadyAllowed)
         vm.open(parent: Self.parent(), imageUrls: ["https://a/1.jpg"])
         vm.choose(.comment, keypair: Keypair(privkey: "", pubkey: String(repeating: "ab", count: 32)))
         #expect(vm.phase == .error)
@@ -208,7 +208,7 @@ struct NoteReviewViewModelTests {
     }
 
     @Test func updateDraft_edits_andStartOverReturnsToChooseKeepingTheTargetAndSelection() {
-        let vm = NoteReviewViewModel()
+        let vm = NoteReviewViewModel(consent: .alreadyAllowed)
         let parent = Self.parent()
         vm.open(parent: parent, imageUrls: ["https://a/1.jpg", "https://a/2.jpg"])
         vm.selectImage(1)
@@ -226,7 +226,7 @@ struct NoteReviewViewModelTests {
     @Test func onSheetClosed_dropsAnInFlightResult() async throws {
         let keypair = try Self.keypair()
         let script = ScriptedRequests([.success(output: "late")])
-        let vm = NoteReviewViewModel(draftRequest: script.handler())
+        let vm = NoteReviewViewModel(draftRequest: script.handler(), consent: .alreadyAllowed)
         vm.open(parent: Self.parent(), imageUrls: ["https://a/1.jpg"])
         vm.choose(.comment, keypair: keypair)
         vm.onSheetClosed()
@@ -247,7 +247,7 @@ struct NoteReviewViewModelTests {
         let publisher = ScriptedPublisher()
         let reply = try await Self.signed(keypair, content: "my edited reply")
         publisher.outcomes = [.published(reply)]
-        let vm = NoteReviewViewModel()
+        let vm = NoteReviewViewModel(consent: .alreadyAllowed)
         landDraft(vm, text: "  my edited reply \n")
         vm.post(publisher: publisher, keypair: keypair)
         #expect(vm.phase == .posting)
@@ -262,7 +262,7 @@ struct NoteReviewViewModelTests {
         let keypair = try Self.keypair()
         for result in [NoteReviewResult.notMember, .deadEnd, .membershipUnavailable, .error(message: "x")] {
             let publisher = ScriptedPublisher()
-            let vm = NoteReviewViewModel()
+            let vm = NoteReviewViewModel(consent: .alreadyAllowed)
             vm.open(parent: Self.parent(), imageUrls: ["https://a/1.jpg"])
             vm.applyResult(result)
             vm.updateDraft("words")
@@ -272,7 +272,7 @@ struct NoteReviewViewModelTests {
             #expect(publisher.publishedContents.isEmpty)
         }
         // Choose, posting, posted and post-timeout too.
-        let vm = NoteReviewViewModel()
+        let vm = NoteReviewViewModel(consent: .alreadyAllowed)
         vm.open(parent: Self.parent(), imageUrls: ["https://a/1.jpg"])
         vm.updateDraft("words")
         let publisher = ScriptedPublisher()
@@ -286,7 +286,7 @@ struct NoteReviewViewModelTests {
         let publisher = ScriptedPublisher()
         let reply = try await Self.signed(keypair, content: "x")
         publisher.outcomes = [.published(reply), .published(reply)]
-        let vm = NoteReviewViewModel()
+        let vm = NoteReviewViewModel(consent: .alreadyAllowed)
         landDraft(vm)
         vm.post(publisher: publisher, keypair: keypair)
         vm.post(publisher: publisher, keypair: keypair)
@@ -299,7 +299,7 @@ struct NoteReviewViewModelTests {
         let publisher = ScriptedPublisher()
         let signed = try await Self.signed(keypair, content: "my edited reply")
         publisher.outcomes = [.timeout(signed: signed), .published(signed)]
-        let vm = NoteReviewViewModel()
+        let vm = NoteReviewViewModel(consent: .alreadyAllowed)
         landDraft(vm)
         vm.post(publisher: publisher, keypair: keypair)
         await awaitPhase(vm, [.postTimeout])
@@ -317,7 +317,7 @@ struct NoteReviewViewModelTests {
 
     @Test func retryPost_isANoOpOutsidePostTimeout() {
         let publisher = ScriptedPublisher()
-        let vm = NoteReviewViewModel()
+        let vm = NoteReviewViewModel(consent: .alreadyAllowed)
         landDraft(vm)
         vm.retryPost(publisher: publisher)
         #expect(vm.phase == .draft)
@@ -328,7 +328,7 @@ struct NoteReviewViewModelTests {
         let keypair = try Self.keypair()
         let publisher = ScriptedPublisher()
         publisher.outcomes = [.failed]
-        let vm = NoteReviewViewModel()
+        let vm = NoteReviewViewModel(consent: .alreadyAllowed)
         landDraft(vm)
         vm.post(publisher: publisher, keypair: keypair)
         await awaitPhase(vm, [.draft])
@@ -341,7 +341,7 @@ struct NoteReviewViewModelTests {
         let keypair = try Self.keypair()
         let publisher = ScriptedPublisher()
         publisher.outcomes = [.signRejected]
-        let vm = NoteReviewViewModel()
+        let vm = NoteReviewViewModel(consent: .alreadyAllowed)
         landDraft(vm)
         vm.post(publisher: publisher, keypair: keypair)
         await awaitPhase(vm, [.draft])
@@ -353,7 +353,7 @@ struct NoteReviewViewModelTests {
     @Test func post_withBlankDraftOrEmptyPrivkey_isANoOp() throws {
         let keypair = try Self.keypair()
         let publisher = ScriptedPublisher()
-        let vm = NoteReviewViewModel()
+        let vm = NoteReviewViewModel(consent: .alreadyAllowed)
         landDraft(vm, text: "   ")
         vm.post(publisher: publisher, keypair: keypair)
         #expect(vm.phase == .draft)
@@ -370,19 +370,19 @@ struct NoteReviewViewModelTests {
         let keypair = try Self.keypair()
         let prefs = MemoryPrefs()
         prefs.stored[.comment] = true
-        let vm = NoteReviewViewModel(draftRequest: ScriptedRequests([]).handler())
+        let vm = NoteReviewViewModel(draftRequest: ScriptedRequests([]).handler(), consent: .alreadyAllowed)
         vm.open(parent: Self.parent(), imageUrls: ["https://a/1.jpg"])
         vm.choose(.comment, keypair: keypair, prefs: prefs)
         #expect(vm.disclosureOn)
         vm.onSheetClosed()
 
-        let vm2 = NoteReviewViewModel(draftRequest: ScriptedRequests([]).handler())
+        let vm2 = NoteReviewViewModel(draftRequest: ScriptedRequests([]).handler(), consent: .alreadyAllowed)
         vm2.open(parent: Self.parent(), imageUrls: ["https://a/1.jpg"])
         vm2.choose(.recipe, keypair: keypair, prefs: MemoryPrefs())
         #expect(vm2.disclosureOn, "recipe defaults on")
         vm2.onSheetClosed()
 
-        let vm3 = NoteReviewViewModel(draftRequest: ScriptedRequests([]).handler())
+        let vm3 = NoteReviewViewModel(draftRequest: ScriptedRequests([]).handler(), consent: .alreadyAllowed)
         vm3.open(parent: Self.parent(), imageUrls: ["https://a/1.jpg"])
         vm3.choose(.comment, keypair: keypair, prefs: nil)
         #expect(!vm3.disclosureOn, "comment defaults off")
@@ -393,7 +393,7 @@ struct NoteReviewViewModelTests {
         let keypair = try Self.keypair()
         let prefs = MemoryPrefs()
         let script = ScriptedRequests([.success(output: "one"), .success(output: "two")])
-        let vm = NoteReviewViewModel(draftRequest: script.handler())
+        let vm = NoteReviewViewModel(draftRequest: script.handler(), consent: .alreadyAllowed)
         vm.open(parent: Self.parent(), imageUrls: ["https://a/1.jpg"])
         vm.choose(.comment, keypair: keypair, prefs: prefs)
         await awaitPhase(vm, [.draft])
@@ -408,7 +408,7 @@ struct NoteReviewViewModelTests {
     }
 
     @Test func toggle_beforeAnyMode_isANoOp() {
-        let vm = NoteReviewViewModel()
+        let vm = NoteReviewViewModel(consent: .alreadyAllowed)
         vm.toggleDisclosure(prefs: MemoryPrefs())
         #expect(!vm.disclosureOn)
     }
@@ -418,7 +418,7 @@ struct NoteReviewViewModelTests {
         let publisher = ScriptedPublisher()
         let reply = try await Self.signed(keypair, content: "x")
         publisher.outcomes = [.published(reply)]
-        let vm = NoteReviewViewModel(draftRequest: ScriptedRequests([.success(output: "Lovely crust!")]).handler())
+        let vm = NoteReviewViewModel(draftRequest: ScriptedRequests([.success(output: "Lovely crust!")]).handler(), consent: .alreadyAllowed)
         vm.open(parent: Self.parent(), imageUrls: ["https://a/1.jpg"])
         vm.choose(.recipe, keypair: keypair, prefs: MemoryPrefs())
         await awaitPhase(vm, [.draft])
@@ -435,7 +435,7 @@ struct NoteReviewViewModelTests {
         let publisher = ScriptedPublisher()
         let reply = try await Self.signed(keypair, content: "x")
         publisher.outcomes = [.published(reply)]
-        let vm = NoteReviewViewModel(draftRequest: ScriptedRequests([.success(output: "Lovely crust!")]).handler())
+        let vm = NoteReviewViewModel(draftRequest: ScriptedRequests([.success(output: "Lovely crust!")]).handler(), consent: .alreadyAllowed)
         vm.open(parent: Self.parent(), imageUrls: ["https://a/1.jpg"])
         vm.choose(.comment, keypair: keypair, prefs: MemoryPrefs())
         await awaitPhase(vm, [.draft])
@@ -450,7 +450,7 @@ struct NoteReviewViewModelTests {
     @Test func picker_defaultsToTheFirstImage_selectionArmsTheNextRequest_andIgnoresOutOfRange() async throws {
         let keypair = try Self.keypair()
         let script = ScriptedRequests([.success(output: "one"), .success(output: "two")])
-        let vm = NoteReviewViewModel(draftRequest: script.handler())
+        let vm = NoteReviewViewModel(draftRequest: script.handler(), consent: .alreadyAllowed)
         vm.open(parent: Self.parent(), imageUrls: ["https://a/1.jpg", "https://a/2.jpg"])
         #expect(vm.imageUrl == "https://a/1.jpg")
         vm.choose(.comment, keypair: keypair)
@@ -469,7 +469,7 @@ struct NoteReviewViewModelTests {
     }
 
     @Test func imageUrl_isEmptyWithNoImages() {
-        let vm = NoteReviewViewModel()
+        let vm = NoteReviewViewModel(consent: .alreadyAllowed)
         vm.open(parent: Self.parent(content: "no photo"), imageUrls: [])
         #expect(vm.imageUrl == "")
     }
