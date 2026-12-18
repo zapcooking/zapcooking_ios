@@ -132,7 +132,7 @@ struct NoteReviewLiveTests {
         }
         print("NoteReview live: non-member result=\(result)")
         #expect(result == .notMember, "the endpoint's 403 carries code NOT_MEMBER")
-        let vm = NoteReviewViewModel()
+        let vm = NoteReviewViewModel(consent: .alreadyAllowed)
         vm.applyResult(result)
         #expect(vm.phase == .membersOnly)
     }
@@ -197,7 +197,7 @@ struct NoteReviewLiveTests {
 
         // Phase 2 — the member key drafts a comment against that note
         // (NIP-98 only; the member publishes nothing).
-        let vm = NoteReviewViewModel()
+        let vm = NoteReviewViewModel(consent: .alreadyAllowed)
         vm.open(parent: parent, imageUrls: ImageUrls.extractImageUrls(parent.content))
         #expect(vm.imageUrl == Self.foodPhoto)
         let start = Date()

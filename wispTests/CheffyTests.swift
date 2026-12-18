@@ -265,7 +265,8 @@ struct CheffyTests {
                 #expect(request.messages.isEmpty)
                 return "Use a little less — yogurt is tangier."
             },
-            readMembership: { _ in MembershipStatus(found: true, isActive: true, owner: true) }
+            readMembership: { _ in MembershipStatus(found: true, isActive: true, owner: true) },
+            consent: .alreadyAllowed
         )
         let keypair = Keypair(privkey: String(repeating: "1", count: 64), pubkey: String(repeating: "4", count: 64))
         await vm.checkGate(keypair: keypair)
@@ -294,7 +295,8 @@ struct CheffyTests {
                 #expect(request.messages == [CheffyMessage(role: "user", content: "a")])
                 return "answer to b"
             },
-            readMembership: { _ in MembershipStatus(found: true, isActive: true, owner: true) }
+            readMembership: { _ in MembershipStatus(found: true, isActive: true, owner: true) },
+            consent: .alreadyAllowed
         )
         let keypair = Keypair(privkey: String(repeating: "1", count: 64), pubkey: String(repeating: "4", count: 64))
         await vm.checkGate(keypair: keypair)
@@ -320,7 +322,8 @@ struct CheffyTests {
                 #expect(request.mode == .hungry && request.prompt.isEmpty)
                 return Self.fullRecipe
             },
-            readMembership: { _ in MembershipStatus(found: true, isActive: true, owner: true) }
+            readMembership: { _ in MembershipStatus(found: true, isActive: true, owner: true) },
+            consent: .alreadyAllowed
         )
         let keypair = Keypair(privkey: String(repeating: "1", count: 64), pubkey: String(repeating: "5", count: 64))
         await vm.checkGate(keypair: keypair)

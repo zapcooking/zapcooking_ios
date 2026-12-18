@@ -52,6 +52,14 @@ final class CheffyViewModel {
     private(set) var gateResolved = false
     private var gateChecked = false
 
+    /// A turn held back for the AI-consent sheet (Guideline 5.1.2(i)).
+    /// Non-nil = the sheet is up and nothing has been sent.
+    nonisolated enum PendingTurn: Equatable, Sendable {
+        case send(String, CheffyMode)
+        case retry
+    }
+    private(set) var consentRequest: PendingTurn?
+
     private var lastStatusLine = ""
     private var lastTurn: (prompt: String, mode: CheffyMode)?
     private var nextId = 0
@@ -60,13 +68,16 @@ final class CheffyViewModel {
     /// and the NIP-98 owner check on the general client.
     private let sendTurn: (CheffyRequest, Nip98Signing) async throws -> String
     private let readMembership: (Nip98Signing) async throws -> MembershipStatus
+    private let consent: AiConsentStore
 
     init(
         sendTurn: ((CheffyRequest, Nip98Signing) async throws -> String)? = nil,
-        readMembership: ((Nip98Signing) async throws -> MembershipStatus)? = nil
+        readMembership: ((Nip98Signing) async throws -> MembershipStatus)? = nil,
+        consent: AiConsentStore = AiConsentStore()
     ) {
         self.sendTurn = sendTurn ?? { try await CheffyService().send($0, signer: $1) }
         self.readMembership = readMembership ?? { try await ZapCookingApi.checkMembershipStatus(signer: $0) }
+        self.consent = consent
     }
 
     // MARK: - Gate
@@ -122,10 +133,20 @@ final class CheffyViewModel {
     /// Send a turn. For `.hungry`, `content` is ignored and the server
     /// supplies the prompt. The gate is enforced by the view (no composer),
     /// and again here so a stale tap can't slip through.
-    func send(_ content: String, mode: CheffyMode, keypair: Keypair) {
-        if loading || gate != .open { return }
+    ///
+    /// Without stored AI consent nothing is sent: the turn is held in
+    /// `consentRequest` (the view shows the consent sheet) and the thread is
+    /// untouched. Returns true only when the turn was dispatched, so the view
+    /// keeps the composer text otherwise.
+    @discardableResult
+    func send(_ content: String, mode: CheffyMode, keypair: Keypair) -> Bool {
+        if loading || gate != .open { return false }
         let text = String(content.trimmingCharacters(in: .whitespacesAndNewlines).prefix(Cheffy.maxPromptChars))
-        if mode != .hungry && text.isEmpty { return }
+        if mode != .hungry && text.isEmpty { return false }
+        if !consent.isGranted(pubkey: keypair.pubkey) {
+            consentRequest = .send(text, mode)
+            return false
+        }
 
         // Capture history BEFORE adding this user turn (mirrors the web order).
         let history = buildHistory()
@@ -135,6 +156,7 @@ final class CheffyViewModel {
         lastTurn = (promptForApi, mode)
         let expectRecipe = mode == .hungry || Cheffy.looksLikeRecipeRequest(text)
         dispatch(prompt: promptForApi, mode: mode, history: history, expectRecipe: expectRecipe, keypair: keypair)
+        return true
     }
 
     /// Re-send the last turn after an error. Only the trailing error bubble
@@ -143,12 +165,41 @@ final class CheffyViewModel {
     /// errors stay in the scrollback as context.
     func retry(keypair: Keypair) {
         guard !loading, gate == .open, let last = lastTurn else { return }
+        if !consent.isGranted(pubkey: keypair.pubkey) {
+            consentRequest = .retry
+            return
+        }
         if thread.last?.kind == .error {
             thread.removeLast()
         }
         let history = buildHistory(excludeTrailingUser: true)
         let expectRecipe = last.mode == .hungry || Cheffy.looksLikeRecipeRequest(last.prompt)
         dispatch(prompt: last.prompt, mode: last.mode, history: history, expectRecipe: expectRecipe, keypair: keypair)
+    }
+
+    // MARK: - AI consent
+
+    /// Allow on the consent sheet: store consent for this account, then send
+    /// the held turn. Returns the turn it sent (the view clears the composer
+    /// for a chat send).
+    @discardableResult
+    func allowConsent(keypair: Keypair) -> PendingTurn? {
+        guard let pending = consentRequest else { return nil }
+        consentRequest = nil
+        consent.grant(pubkey: keypair.pubkey)
+        switch pending {
+        case .send(let text, let mode):
+            return send(text, mode: mode, keypair: keypair) ? pending : nil
+        case .retry:
+            retry(keypair: keypair)
+            return pending
+        }
+    }
+
+    /// Not now (or the sheet was swiped away): drop the held turn. Nothing
+    /// was sent; the next send asks again.
+    func declineConsent() {
+        consentRequest = nil
     }
 
     private func dispatch(

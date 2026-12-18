@@ -121,8 +121,12 @@ struct AltTextEditorView: View {
         case idle
         case generating
         case notice(String)
-        /// 403 `NOT_MEMBER`: the members notice, plus the US-only link.
+        /// 403 `NOT_MEMBER`, or a verified non-member before anything was
+        /// sent: the members notice, plus the US-only link.
         case membersOnly
+        /// AI data-sharing consent (Guideline 5.1.2(i)) is showing; nothing
+        /// has been sent.
+        case askingConsent
     }
 
     /// The non-member notice. Copy is the build spec's §4.3 message.
@@ -173,6 +177,15 @@ struct AltTextEditorView: View {
                             .font(.caption)
                             .foregroundStyle(.secondary)
                         CookPlusMembershipLink()
+                    }
+                    if phase == .askingConsent {
+                        // A step inside this sheet, not a sheet on a sheet.
+                        AiConsentView(
+                            onAllow: allowConsent,
+                            onDecline: { phase = .idle }
+                        )
+                        .padding(14)
+                        .background(Color.wispSurfaceVariant.opacity(0.4), in: RoundedRectangle(cornerRadius: 12))
                     }
                 }
                 .padding(16)
@@ -265,22 +278,41 @@ struct AltTextEditorView: View {
                     }
                 }
                 .buttonStyle(.bordered)
-                .disabled(phase == .generating)
+                .disabled(phase == .generating || phase == .askingConsent)
                 .accessibilityLabel("Generate description with AI, Cook+ feature")
             }
         }
     }
 
+    /// Until this account allows AI data sharing, the owner check runs first:
+    /// a verified non-member gets the members notice with nothing sent;
+    /// anyone else gets the consent step (`AiConsent`).
     private func generateWithAI() {
         phase = .generating
+        let previewURL = target.previewURL
+        let localBytes = target.localBytes
+        let keypair = keypair
         Task {
-            let result = await AltTextGenerator.generate(
-                previewURL: target.previewURL,
-                localBytes: target.localBytes,
-                keypair: keypair
-            )
-            apply(result)
+            let outcome = await AltTextGenerator.generateWithConsent(keypair: keypair) {
+                await AltTextGenerator.generate(
+                    previewURL: previewURL,
+                    localBytes: localBytes,
+                    keypair: keypair
+                )
+            }
+            switch outcome {
+            case .needsConsent:
+                phase = .askingConsent
+            case .result(let result):
+                apply(result)
+            }
         }
+    }
+
+    private func allowConsent() {
+        guard let keypair else { return }
+        AiConsentStore().grant(pubkey: keypair.pubkey)
+        generateWithAI()
     }
 
     /// Map a service result onto editor state. Success never overwrites text
@@ -316,6 +348,36 @@ typealias AltTextServiceResult = AltTextService.Result
 /// Fetch-or-use-local bytes, then call the service. Static + injectable so
 /// the editor stays a dumb view.
 enum AltTextGenerator {
+    enum ConsentOutcome: Equatable {
+        /// No stored consent and not a verified non-member: show the
+        /// consent step. Nothing was sent.
+        case needsConsent
+        case result(AltTextServiceResult)
+    }
+
+    /// The AI-consent gate in front of `generate` (Guideline 5.1.2(i)).
+    /// Stored consent generates; otherwise the NIP-98 owner check (never an
+    /// AI call) maps a verified non-member to `.notMember` with nothing
+    /// sent, and anything else to `.needsConsent`. `generate` runs only on
+    /// the send path.
+    static func generateWithConsent(
+        keypair: Keypair?,
+        consent: AiConsentStore = AiConsentStore(),
+        readMembership: ((Nip98Signing) async throws -> MembershipStatus)? = nil,
+        generate: () async -> AltTextServiceResult
+    ) async -> ConsentOutcome {
+        guard let keypair else { return .result(.notSignedIn) }
+        // A key that can't sign never sends; `generate` reports it.
+        if !Signer.canSign(keypair) { return .result(await generate()) }
+        let read = readMembership ?? { try await ZapCookingApi.checkMembershipStatus(signer: $0) }
+        let signer = LocalNip98Signer(keypair: keypair)
+        switch await consent.preflight(pubkey: keypair.pubkey, readMembership: { try await read(signer) }) {
+        case .send: return .result(await generate())
+        case .ask: return .needsConsent
+        case .notMember: return .result(.notMember)
+        }
+    }
+
     static func generate(
         previewURL: String?,
         localBytes: Data?,
