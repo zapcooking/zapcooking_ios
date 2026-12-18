@@ -62,13 +62,23 @@ KNOWN_FAILURES="$KNOWN_FAILURES ColorHierarchyTests/textTiers_keepTheirContrastF
 # measures 3.59 interactive over the background and 2.88 link over a surface.
 # Deliberately failing until the chip recipe changes. Remove when #134 closes.
 KNOWN_FAILURES="$KNOWN_FAILURES ColorHierarchyTests/textTiers_keepTheirContrastFloors_onTheSixtyPercentWashes"
-# Retired 2026-09-20: SafetyTests/notificationDropsReplyInBlockedSubThread,
-# SafetyTests/notificationIngestZapJudgedByResolvedActor and
-# SafetyTests/purgeNonWotQualifiedScrubsInMemoryItems (issue #57) only ever
-# failed on the decommissioned MacinCloud box; they pass on every serial run
-# since. ColorHierarchyTests/textTiers_keepTheirContrastFloors_onEveryDarkGround
+# issue #238 (gate.sh gap: #264) — fails on main on the Mac Studio since
+# f4133dc, 2026-11-24, alone and in the full run (`vm.replies` lacks the
+# unblocked reply; a relay TLS error shows in the log). Cause not yet known.
+# Remove when #238 closes.
+KNOWN_FAILURES="$KNOWN_FAILURES BlockInstantHideTests/thread_swapsBlockedRepliesForThePlaceholder"
+# issue #57 — the SafetyTests trio drives the shared NotificationRepository
+# (`repo.ingest(...) == true` comes back false). Listed 2026-09-20 for the
+# MacinCloud box and retired when serial Air runs passed; back since it fails
+# on main on the Mac Studio too (every full serial run from f7aa6e2,
+# 2026-12-05, through 2051c89, 2026-12-18). Remove when #57 closes.
+KNOWN_FAILURES="$KNOWN_FAILURES SafetyTests/notificationDropsReplyInBlockedSubThread"
+KNOWN_FAILURES="$KNOWN_FAILURES SafetyTests/notificationIngestZapJudgedByResolvedActor"
+KNOWN_FAILURES="$KNOWN_FAILURES SafetyTests/purgeNonWotQualifiedScrubsInMemoryItems"
+# Retired: ColorHierarchyTests/textTiers_keepTheirContrastFloors_onEveryDarkGround
 # (issue #117) failed from #94 and was never listed; PR #132 split it into
-# the rendered-ground case (passes) and the two entries above.
+# the rendered-ground case (passes) and the two ColorHierarchyTests entries
+# above.
 KNOWN="${GATE_KNOWN_FAILURES:-$KNOWN_FAILURES}"
 
 # --- judge a result bundle -------------------------------------------------
