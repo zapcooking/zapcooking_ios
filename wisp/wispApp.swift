@@ -20,6 +20,12 @@ struct wispApp: App {
         // when the wall clock is off (relays reject future timestamps). Re-syncs on
         // foreground entry, throttled inside NostrClock.
         NostrClock.bootstrap()
+        // Cook+ region gate (US storefront only, fails closed). Skipped in
+        // the unit-test host so hosted tests stay not-US and never reach
+        // StoreKit; tests inject the storefront instead.
+        if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil {
+            CookPlusRegion.shared.start()
+        }
         Task {
             await ExchangeRateService.shared.refresh()
             await ExchangeRateCache.shared.updateFromService()
@@ -98,6 +104,14 @@ struct wispApp: App {
                       let scenario = ProfileRecipesHarness.Scenario(
                           rawValue: ProcessInfo.processInfo.arguments[flag + 1]) {
                 ProfileRecipesHarness(scenario: scenario)
+                    .environment(settings)
+                    .environment(powPrefs)
+                    .environment(audioPlayer)
+                    .preferredColorScheme(settings.preferredColorScheme)
+            } else if let flag = ProcessInfo.processInfo.arguments.firstIndex(of: "-InvoiceCardHarness"),
+                      ProcessInfo.processInfo.arguments.indices.contains(flag + 1),
+                      let scenario = InvoiceCardHarness.Scenario(rawValue: ProcessInfo.processInfo.arguments[flag + 1]) {
+                InvoiceCardHarness(scenario: scenario)
                     .environment(settings)
                     .environment(powPrefs)
                     .environment(audioPlayer)

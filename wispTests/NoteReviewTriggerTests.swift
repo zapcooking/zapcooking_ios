@@ -21,32 +21,32 @@ struct NoteReviewTriggerTests {
         // Card gutters are 16pt per side.
         let se: CGFloat = 375 - 32
         let iPhone390: CGFloat = 390 - 32
-        #expect(!NoteReviewTrigger.showInline(noteContent: withImage, rowWidth: se, isQuoted: false, flagEnabled: true))
-        #expect(NoteReviewTrigger.showInline(noteContent: withImage, rowWidth: iPhone390, isQuoted: false, flagEnabled: true))
+        #expect(!NoteReviewTrigger.showInline(noteContent: withImage, rowWidth: se, isQuoted: false, flagEnabled: true, isUSStorefront: true))
+        #expect(NoteReviewTrigger.showInline(noteContent: withImage, rowWidth: iPhone390, isQuoted: false, flagEnabled: true, isUSStorefront: true))
     }
 
     @Test func imagelessNote_neverShowsTheSlot_atAnyWidth() {
         for width: CGFloat in [300, 356, 500, 1024] {
-            #expect(!NoteReviewTrigger.showInline(noteContent: noImage, rowWidth: width, isQuoted: false, flagEnabled: true))
+            #expect(!NoteReviewTrigger.showInline(noteContent: noImage, rowWidth: width, isQuoted: false, flagEnabled: true, isUSStorefront: true))
         }
-        #expect(!NoteReviewTrigger.isEligible(noteContent: noImage, flagEnabled: true))
+        #expect(!NoteReviewTrigger.isEligible(noteContent: noImage, flagEnabled: true, isUSStorefront: true))
     }
 
     @Test func flagOff_neverShowsTheSlot_atAnyWidth() {
         for width: CGFloat in [300, 356, 500, 1024] {
-            #expect(!NoteReviewTrigger.showInline(noteContent: withImage, rowWidth: width, isQuoted: false, flagEnabled: false))
+            #expect(!NoteReviewTrigger.showInline(noteContent: withImage, rowWidth: width, isQuoted: false, flagEnabled: false, isUSStorefront: true))
         }
-        #expect(!NoteReviewTrigger.isEligible(noteContent: withImage, flagEnabled: false))
+        #expect(!NoteReviewTrigger.isEligible(noteContent: withImage, flagEnabled: false, isUSStorefront: true))
     }
 
     @Test func eligibility_isImageUrlsParity() {
         // heic renders in the app but is not an image to the server.
-        #expect(!NoteReviewTrigger.isEligible(noteContent: "https://example.com/p.heic", flagEnabled: true))
-        #expect(NoteReviewTrigger.isEligible(noteContent: "https://image.nostr.build/abc", flagEnabled: true))
+        #expect(!NoteReviewTrigger.isEligible(noteContent: "https://example.com/p.heic", flagEnabled: true, isUSStorefront: true))
+        #expect(NoteReviewTrigger.isEligible(noteContent: "https://image.nostr.build/abc", flagEnabled: true, isUSStorefront: true))
     }
 
     @Test func quotedRender_neverShowsTheSlot_evenWide() {
-        #expect(!NoteReviewTrigger.showInline(noteContent: withImage, rowWidth: 1024, isQuoted: true, flagEnabled: true))
+        #expect(!NoteReviewTrigger.showInline(noteContent: withImage, rowWidth: 1024, isQuoted: true, flagEnabled: true, isUSStorefront: true))
     }
 
     @Test func showInline_isExactlyTheConjunctionOfItsThreeGates() {
@@ -54,9 +54,9 @@ struct NoteReviewTriggerTests {
             for width: CGFloat in [355, 356] {
                 for quoted in [false, true] {
                     for flag in [false, true] {
-                        let expected = NoteReviewTrigger.isEligible(noteContent: content, flagEnabled: flag)
+                        let expected = NoteReviewTrigger.isEligible(noteContent: content, flagEnabled: flag, isUSStorefront: true)
                             && !quoted && NoteReviewTrigger.meetsInlineWidth(width)
-                        #expect(NoteReviewTrigger.showInline(noteContent: content, rowWidth: width, isQuoted: quoted, flagEnabled: flag) == expected)
+                        #expect(NoteReviewTrigger.showInline(noteContent: content, rowWidth: width, isQuoted: quoted, flagEnabled: flag, isUSStorefront: true) == expected)
                     }
                 }
             }
@@ -72,21 +72,21 @@ struct NoteReviewTriggerTests {
         // The web URL regex is case-sensitive on the scheme: an upper-case
         // scheme is never extracted at all (parity), so nothing to filter.
         #expect(ImageUrls.extractImageUrls("HTTPS://example.com/c.png").isEmpty)
-        #expect(!NoteReviewTrigger.isEligible(noteContent: "http://example.com/only.jpg", flagEnabled: true))
-        #expect(!NoteReviewTrigger.showInline(noteContent: "http://example.com/only.jpg", rowWidth: 1024, isQuoted: false, flagEnabled: true))
+        #expect(!NoteReviewTrigger.isEligible(noteContent: "http://example.com/only.jpg", flagEnabled: true, isUSStorefront: true))
+        #expect(!NoteReviewTrigger.showInline(noteContent: "http://example.com/only.jpg", rowWidth: 1024, isQuoted: false, flagEnabled: true, isUSStorefront: true))
     }
 
-    /// Ships off. App Review's Guideline 2.1(b) inquiry of 2026-10-26 asked
-    /// which paid features the app unlocks without In-App Purchase; Cook+ is
-    /// sold off-app, so the answer has to be "none" and the build has to
-    /// match. This is a REVERSIBLE compliance posture, not a product
-    /// decision: the plan is to turn Note Review back on for the US storefront
-    /// once a region-gated external purchase link ships (permitted on the
-    /// US storefront post-Epic). Turning it back on without that region
-    /// gate re-opens the 2.1(b) problem — this pin is here so it can't
-    /// happen by accident.
-    @Test func killSwitch_shipsOff_guideline2_1b() {
-        #expect(!FeatureFlags.noteReviewEnabled)
-        #expect(!NoteReviewTrigger.isEligible(noteContent: "dinner https://example.com/dish.jpg"))
+    /// US storefront only (Guideline 2.1(b) / 3.1.3(b)), same rule as
+    /// Cheffy: flag ∧ US ∧ an https image. An unknown storefront (a fresh
+    /// `CookPlusRegion`, before StoreKit answers) is not US, and membership
+    /// is not an input, so a member outside the US gets no slot or row.
+    @Test func eligibility_usStorefrontOnly_guideline2_1b() {
+        let note = "dinner https://example.com/dish.jpg"
+        #expect(FeatureFlags.noteReviewEnabled)
+        #expect(NoteReviewTrigger.isEligible(noteContent: note, isUSStorefront: true))
+        #expect(!NoteReviewTrigger.isEligible(noteContent: note, isUSStorefront: false))
+        #expect(!NoteReviewTrigger.isEligible(noteContent: note, isUSStorefront: CookPlusRegion().isUSStorefront))
+        #expect(!NoteReviewTrigger.isEligible(noteContent: note, flagEnabled: false, isUSStorefront: true))
+        #expect(!NoteReviewTrigger.showInline(noteContent: note, rowWidth: 1024, isQuoted: false, isUSStorefront: false))
     }
 }

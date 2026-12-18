@@ -16,6 +16,12 @@ import Observation
 ///
 /// Membership only: a `notMember` result lands in `.membersOnly`, a
 /// message-only phase. There is no upsell, no invoice, no balance.
+///
+/// AI consent (Guideline 5.1.2(i), `AiConsent`): until this account has
+/// allowed AI data sharing, a draft request first runs the NIP-98 owner
+/// check (it never reaches OpenAI). A verified non-member lands in
+/// `.membersOnly` with nothing sent and never sees the consent step; anyone
+/// else gets `consentStep == .asking` and nothing is sent until Allow.
 @Observable
 @MainActor
 final class NoteReviewViewModel {
@@ -55,14 +61,34 @@ final class NoteReviewViewModel {
         return imageUrls.first ?? ""
     }
 
+    /// The consent step in front of the first draft request. Nil = none.
+    nonisolated enum ConsentStep: Equatable, Sendable {
+        /// Running the owner check before deciding whether to ask.
+        case checking
+        /// The consent prompt is showing; nothing has been sent.
+        case asking
+    }
+    private(set) var consentStep: ConsentStep?
+
     @ObservationIgnored private let draftRequest: (NoteReviewRequest, Nip98Signing) async -> NoteReviewResult
+    @ObservationIgnored private let readMembership: (Nip98Signing) async throws -> MembershipStatus
+    @ObservationIgnored private let consent: AiConsentStore
+    /// The run the consent step is holding back.
+    @ObservationIgnored private var pendingRun: (mode: NoteReview.Mode, showSigning: Bool)?
+    @ObservationIgnored private var preflightTask: Task<Void, Never>?
     @ObservationIgnored private var requestTask: Task<Void, Never>?
     @ObservationIgnored private var postTask: Task<Void, Never>?
     /// Rotation memory so consecutive dead-ends never repeat verbatim.
     @ObservationIgnored private var lastDeadEndLine: String?
 
-    init(draftRequest: ((NoteReviewRequest, Nip98Signing) async -> NoteReviewResult)? = nil) {
+    init(
+        draftRequest: ((NoteReviewRequest, Nip98Signing) async -> NoteReviewResult)? = nil,
+        readMembership: ((Nip98Signing) async throws -> MembershipStatus)? = nil,
+        consent: AiConsentStore = AiConsentStore()
+    ) {
         self.draftRequest = draftRequest ?? { await NoteReviewService().draft($0, signer: $1) }
+        self.readMembership = readMembership ?? { try await ZapCookingApi.checkMembershipStatus(signer: $0) }
+        self.consent = consent
     }
 
     // MARK: - Session
@@ -86,8 +112,12 @@ final class NoteReviewViewModel {
     private func cancelAllWork() {
         requestTask?.cancel()
         postTask?.cancel()
+        preflightTask?.cancel()
         requestTask = nil
         postTask = nil
+        preflightTask = nil
+        consentStep = nil
+        pendingRun = nil
     }
 
     private func reset(parent: NostrEvent?, imageUrls: [String], selectedImageIndex: Int) {
@@ -130,7 +160,7 @@ final class NoteReviewViewModel {
         if NoteReview.shouldSeedDisclosureFromPref(phase) {
             disclosureOn = prefs?.isDisclosureEnabled(mode) ?? NoteReview.defaultDisclosure(mode)
         }
-        run(mode, keypair: keypair, showSigning: true)
+        runWithConsent(mode, keypair: keypair, showSigning: true)
     }
 
     /// Re-run with the SAME mode and image (draft phase "Regenerate" and
@@ -138,7 +168,69 @@ final class NoteReviewViewModel {
     /// before any mode was chosen.
     func regenerate(keypair: Keypair) {
         guard let mode else { return }
-        run(mode, keypair: keypair, showSigning: false)
+        runWithConsent(mode, keypair: keypair, showSigning: false)
+    }
+
+    // MARK: - AI consent
+
+    /// The consent gate in front of every draft request. Stored consent runs
+    /// as before; otherwise the owner check decides between the members-only
+    /// message (verified non-member, nothing sent) and the consent step.
+    private func runWithConsent(_ mode: NoteReview.Mode, keypair: Keypair, showSigning: Bool) {
+        // An account that can't sign can't send; `run` surfaces that.
+        if !Signer.canSign(keypair) || consent.isGranted(pubkey: keypair.pubkey) {
+            run(mode, keypair: keypair, showSigning: showSigning)
+            return
+        }
+        if consentStep != nil { return }
+        consentStep = .checking
+        pendingRun = (mode, showSigning)
+        let signer = LocalNip98Signer(keypair: keypair)
+        preflightTask?.cancel()
+        preflightTask = Task { [weak self, consent, readMembership] in
+            let decision = await consent.preflight(pubkey: keypair.pubkey) {
+                try await readMembership(signer)
+            }
+            guard !Task.isCancelled else { return }
+            self?.applyPreflight(decision, keypair: keypair)
+        }
+    }
+
+    /// Land a preflight decision. Internal so the mapping is unit-testable.
+    func applyPreflight(_ decision: AiConsent.Preflight, keypair: Keypair) {
+        guard let pending = pendingRun else { return }
+        switch decision {
+        case .send:
+            consentStep = nil
+            pendingRun = nil
+            run(pending.mode, keypair: keypair, showSigning: pending.showSigning)
+        case .ask:
+            consentStep = .asking
+        case .notMember:
+            consentStep = nil
+            pendingRun = nil
+            mode = pending.mode
+            phase = .membersOnly
+            message = ""
+        }
+    }
+
+    /// Allow: store consent for this account and send the held request.
+    func allowConsent(keypair: Keypair) {
+        guard consentStep == .asking, let pending = pendingRun else { return }
+        consent.grant(pubkey: keypair.pubkey)
+        consentStep = nil
+        pendingRun = nil
+        run(pending.mode, keypair: keypair, showSigning: pending.showSigning)
+    }
+
+    /// Not now: nothing was sent; back to where the member was (CHOOSE, or
+    /// the draft / error they regenerated from). The next request asks again.
+    func declineConsent() {
+        preflightTask?.cancel()
+        preflightTask = nil
+        consentStep = nil
+        pendingRun = nil
     }
 
     func updateDraft(_ text: String) {

@@ -158,7 +158,7 @@ struct CheffyTests {
         #expect(m.content == Cheffy.unavailableMessage)
         // Client copy only: the server's denial string never reaches the bubble.
         #expect(m.statusLine == nil)
-        #expect(!m.content.contains("Cook+"))
+        #expect(!m.content.contains("available to Cook+ members"))
         #expect(m.content.contains("right now") && m.content.contains("Try again"))
     }
 
@@ -166,12 +166,16 @@ struct CheffyTests {
         let m = CheffyViewModel.bubble(for: .membersOnly, id: 1)
         #expect(m.kind == .gated)
         #expect(m.content == Cheffy.membersOnlyMessage)
-        // §4.3: no purchase surface in any gate copy.
+        // §4.3: no price or purchase in any gate copy — the only way to
+        // membership is the separate US-only `CookPlusMembershipLink`.
+        // Cook+ is the only paid tier; Pro Kitchen is gone.
         for copy in [Cheffy.membersOnlyMessage, Cheffy.unavailableMessage, Cheffy.signInMessage] {
             #expect(!copy.lowercased().contains("http"))
             #expect(!copy.contains("$") && !copy.lowercased().contains("subscribe") && !copy.lowercased().contains("upgrade"))
+            #expect(!copy.contains("Pro Kitchen"))
         }
-        #expect(!FeatureFlags.membershipLinkoutEnabled)
+        #expect(Cheffy.membersOnlyMessage == "Cheffy is a Cook+ members feature.")
+        #expect(Cheffy.unavailableMessage.contains("Cook+ membership"))
     }
 
     @Test func bubble_codedRejectionShowsServerMessage() {
@@ -261,7 +265,8 @@ struct CheffyTests {
                 #expect(request.messages.isEmpty)
                 return "Use a little less — yogurt is tangier."
             },
-            readMembership: { _ in MembershipStatus(found: true, isActive: true, owner: true) }
+            readMembership: { _ in MembershipStatus(found: true, isActive: true, owner: true) },
+            consent: .alreadyAllowed
         )
         let keypair = Keypair(privkey: String(repeating: "1", count: 64), pubkey: String(repeating: "4", count: 64))
         await vm.checkGate(keypair: keypair)
@@ -290,7 +295,8 @@ struct CheffyTests {
                 #expect(request.messages == [CheffyMessage(role: "user", content: "a")])
                 return "answer to b"
             },
-            readMembership: { _ in MembershipStatus(found: true, isActive: true, owner: true) }
+            readMembership: { _ in MembershipStatus(found: true, isActive: true, owner: true) },
+            consent: .alreadyAllowed
         )
         let keypair = Keypair(privkey: String(repeating: "1", count: 64), pubkey: String(repeating: "4", count: 64))
         await vm.checkGate(keypair: keypair)
@@ -316,7 +322,8 @@ struct CheffyTests {
                 #expect(request.mode == .hungry && request.prompt.isEmpty)
                 return Self.fullRecipe
             },
-            readMembership: { _ in MembershipStatus(found: true, isActive: true, owner: true) }
+            readMembership: { _ in MembershipStatus(found: true, isActive: true, owner: true) },
+            consent: .alreadyAllowed
         )
         let keypair = Keypair(privkey: String(repeating: "1", count: 64), pubkey: String(repeating: "5", count: 64))
         await vm.checkGate(keypair: keypair)
@@ -352,22 +359,22 @@ struct CheffyTests {
     // MARK: - Kill switch
 
     @Test func killSwitch_offHidesEntry_onShowsIt() {
-        #expect(CheffyGate.entryVisible(flagEnabled: false) == false)
-        #expect(CheffyGate.entryVisible(flagEnabled: true) == true)
+        #expect(CheffyGate.entryVisible(flagEnabled: false, isUSStorefront: true) == false)
+        #expect(CheffyGate.entryVisible(flagEnabled: true, isUSStorefront: true) == true)
     }
 
-    /// Ships off. App Review's Guideline 2.1(b) inquiry of 2026-10-26 asked
-    /// which paid features the app unlocks without In-App Purchase; Cook+ is
-    /// sold off-app, so the answer has to be "none" and the build has to
-    /// match. This is a REVERSIBLE compliance posture, not a product
-    /// decision: the plan is to turn Cheffy back on for the US storefront
-    /// once a region-gated external purchase link ships (permitted on the
-    /// US storefront post-Epic). Turning it back on without that region
-    /// gate re-opens the 2.1(b) problem — this pin is here so it can't
-    /// happen by accident.
-    @Test func killSwitch_shipsOff_guideline2_1b() {
-        #expect(!FeatureFlags.cheffyEnabled)
-        #expect(!CheffyGate.entryVisible())
+    /// US storefront only (Guideline 2.1(b) / 3.1.3(b)). Cook+ is sold on
+    /// the web, which the US storefront may link to; everywhere else the
+    /// app must unlock nothing it doesn't sell through IAP. So the entry is
+    /// flag ∧ US, and an unknown storefront (a fresh `CookPlusRegion`,
+    /// before StoreKit answers) is not US. Membership is not an input: a
+    /// member outside the US gets no entry either.
+    @Test func entry_usStorefrontOnly_guideline2_1b() {
+        #expect(FeatureFlags.cheffyEnabled)
+        #expect(CheffyGate.entryVisible(isUSStorefront: true))
+        #expect(!CheffyGate.entryVisible(isUSStorefront: false))
+        #expect(!CheffyGate.entryVisible(isUSStorefront: CookPlusRegion().isUSStorefront))
+        #expect(!CheffyGate.entryVisible(flagEnabled: false, isUSStorefront: true))
     }
 
     // MARK: - Icon geometry

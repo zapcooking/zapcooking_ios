@@ -4,8 +4,13 @@ import SwiftUI
 /// `CheffyNoteReview.svelte` (copy verbatim at frontend `eb99f009`) and
 /// Android's `NoteReviewSheet`. Renders the draft flow only: choose a mode,
 /// wait, edit the draft, post it as the member's own reply. A verified
-/// non-member sees the Cheffy chat gate copy and nothing else — no price,
-/// no purchase, no link-out (build spec §4.3).
+/// non-member sees the Cheffy chat gate copy — no price, no purchase — plus
+/// the "Get Cook+" web-membership link on the US storefront only (build
+/// spec §4.3).
+///
+/// AI consent (Guideline 5.1.2(i)): before the first draft request the
+/// sheet shows `AiConsentView` as a step of its own; a verified non-member
+/// goes straight to the members-only message instead.
 ///
 /// Dumb by design: state comes in from `NoteReviewViewModel`, intents go
 /// out. The view model is owned here so a fresh sheet is a fresh session.
@@ -25,7 +30,11 @@ struct NoteReviewSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             header
-            content
+            if let step = viewModel.consentStep {
+                consentContent(step)
+            } else {
+                content
+            }
         }
         .padding(.horizontal, 20)
         .padding(.top, 20)
@@ -123,6 +132,30 @@ struct NoteReviewSheet: View {
         }
     }
 
+    // MARK: - AI consent
+
+    @ViewBuilder
+    private func consentContent(_ step: NoteReviewViewModel.ConsentStep) -> some View {
+        switch step {
+        case .checking:
+            VStack(spacing: 12) {
+                CheffyIcon(size: 64, expression: .thinking)
+                ProgressView().controlSize(.small)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 24)
+            .accessibilityIdentifier("note-review-consent-checking")
+        case .asking:
+            ScrollView {
+                AiConsentView(
+                    onAllow: { viewModel.allowConsent(keypair: keypair) },
+                    onDecline: { viewModel.declineConsent() }
+                )
+                .padding(.top, 8)
+            }
+        }
+    }
+
     // MARK: - Choose
 
     @ViewBuilder
@@ -193,7 +226,8 @@ struct NoteReviewSheet: View {
         .padding(.vertical, 16)
     }
 
-    /// Message only (§4.3): the Cheffy chat gate copy, and a way out.
+    /// The Cheffy chat gate copy, the US-only membership link (§4.3), and a
+    /// way out.
     private var membersOnlyContent: some View {
         VStack(spacing: 12) {
             CheffyIcon(size: 64, expression: .neutral)
@@ -201,6 +235,7 @@ struct NoteReviewSheet: View {
                 .font(AppFont.titleMedium)
                 .foregroundStyle(Color.wispOnSurface)
                 .multilineTextAlignment(.center)
+            CookPlusMembershipLink()
             Button("Close") { dismiss() }
                 .buttonStyle(.plain)
         }
