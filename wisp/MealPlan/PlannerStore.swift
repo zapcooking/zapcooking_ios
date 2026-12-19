@@ -153,6 +153,9 @@ final class PlannerStore {
         }
     }
 
+    /// The cook has read that their last change to this week wasn't saved.
+    func dismissDropped(_ weekId: String) { droppedChange.remove(weekId) }
+
     private func load(_ weekIds: [String], force: Bool) async {
         guard isActive else { return }
         let loaded = saved.filter { if case .notConfirmed = $0.value { return false } else { return true } }
@@ -163,7 +166,8 @@ final class PlannerStore {
 
         fetching.formUnion(targets)
         defer { fetching.subtract(targets) }
-        for week in targets where !isEditable(week) { weeks[week] = .loading }
+        // A plan that can only be read stays on screen meanwhile.
+        for week in targets where !isEditable(week) && weeks[week]?.plan == nil { weeks[week] = .loading }
 
         var reads: [String: PlannerWeekRead] = [:]
         if let relays = await env.relays(pubkey), isActive {
