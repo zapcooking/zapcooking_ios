@@ -71,14 +71,54 @@ nonisolated struct PlannerWeekRead {
     var complete: Bool
     /// One of the cook's own relays sent a record.
     var foundOnOwn: Bool
-    /// Every one of the cook's own relays finished.
-    var allFinished: Bool
+    /// The cook's own relays that didn't finish.
+    var unfinished: Set<String>
+    /// Those that are connected, but sent nothing for `Timing.silence`.
+    var silent: Set<String> = []
 
     /// Can `newest` be trusted as the newest version? It may come from this read,
     /// the device or an extra relay. If none of the cook's own relays has the week,
-    /// only a read that all of them finished is enough.
-    func confirms(_ newest: NostrEvent?) -> Bool {
-        newest == nil || foundOnOwn ? complete : allFinished
+    /// only a read that all of them finished is enough, apart from those in `skipping`.
+    func confirms(_ newest: NostrEvent?, skipping: Set<String> = []) -> Bool {
+        complete && (newest == nil || foundOnOwn || unfinished.isSubset(of: skipping))
+    }
+}
+
+/// Relays that connect but never answer. One may hold a newer version, so a save
+/// stops for it. If it's still silent when the cook taps Try again, saves go on
+/// without it until the app restarts: otherwise a dead relay would stop them for
+/// good. Same rule as web's `silentRelays.ts`.
+@MainActor
+final class PlannerSilentRelays {
+    /// Saves don't stop for these any more.
+    private var skipped: Set<String> = []
+    /// What the last save of each week stopped for.
+    private var stoppedFor: [String: Set<String>] = [:]
+
+    private static var accounts: [String: PlannerSilentRelays] = [:]
+
+    /// One per account, kept until the app restarts. Another account on this device
+    /// makes its own choice.
+    static func of(_ pubkey: String) -> PlannerSilentRelays {
+        if let known = accounts[pubkey] { return known }
+        let new = PlannerSilentRelays()
+        accounts[pubkey] = new
+        return new
+    }
+
+    /// Call after the read before a save. False when the save has to stop.
+    /// `enough`: the relays that did answer confirm the newest version.
+    /// `tapped`: the cook tapped Try again for this save.
+    func goOn(_ week: String, enough: Bool, silent: Set<String>, tapped: Bool) -> Bool {
+        let new = enough ? silent.subtracting(skipped) : []
+        let accepted = new.isEmpty || (tapped && new.isSubset(of: stoppedFor[week] ?? []))
+        guard enough, accepted else {
+            stoppedFor[week] = new
+            return false
+        }
+        skipped.formUnion(new)
+        stoppedFor[week] = nil
+        return true
     }
 }
 
@@ -135,8 +175,8 @@ struct PlannerRelayReader {
     var clock: PlannerClock = .live
 
     /// `everyRelay` is for the check before a save. It waits for every connected
-    /// relay, and isn't complete if one goes quiet: that one may hold something the
-    /// others don't.
+    /// relay, and names those that went silent: one may hold something the others
+    /// don't.
     func read(weeks: [String], author: String, relays: PlannerRelays, everyRelay: Bool) async -> [String: PlannerWeekRead] {
         let inbox = Inbox()
         let subId = "mp-" + String(UUID().uuidString.prefix(8)).lowercased()
@@ -207,7 +247,7 @@ struct PlannerRelayReader {
                 } else if now - state.lastHeard >= Timing.silence {
                     state.failed = true
                     // Asked for a login it didn't get: that's a refusal.
-                    state.quiet = !state.wantsLogin
+                    state.silent = !state.wantsLogin
                 }
                 states[url] = state
             }
@@ -236,15 +276,17 @@ struct PlannerRelayReader {
         }
         await transport.unsubscribe(subId)
 
-        let wentQuiet = everyRelay && relays.own.contains { states[$0]?.quiet == true }
-        let trusted = !Task.isCancelled && !wentQuiet
+        let trusted = !Task.isCancelled
+        let unfinished = Set(relays.own.filter { states[$0]?.done != true })
+        let silent = unfinished.filter { states[$0]?.silent == true }
         return Dictionary(uniqueKeysWithValues: weeks.map { week in
             let own = reads(week)
             return (week, PlannerWeekRead(
                 event: newest[week],
                 complete: trusted && PlannerRelays.isComplete(own),
                 foundOnOwn: own.contains(where: \.found),
-                allFinished: trusted && !own.isEmpty && own.allSatisfy(\.done)
+                unfinished: unfinished,
+                silent: silent
             ))
         })
     }
@@ -254,7 +296,7 @@ struct PlannerRelayReader {
         var connected = false
         var done = false
         var failed = false
-        var quiet = false
+        var silent = false
         var wantsLogin = false
         var found: Set<String> = []
         var pending: Bool { !done && !failed }
