@@ -43,6 +43,7 @@ enum AppDataWipe {
         SafetyPreferences.shared.unbind()
         ZapAnimationStore.shared.cancelAll()
         MissingProfileWatcher.shared.stop()
+        RecipeRepository.shared.forgetCoverage()
 
         // 3. Empty the ObjectBox boxes. Both stores are actors; awaits serialise
         //    against any in-flight persists from the same isolation domain.

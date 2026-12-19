@@ -646,6 +646,8 @@ actor EventStore {
             guard count > maxEvents else { return }
 
             let cutoff = Int(Date().timeIntervalSince1970) - maxAgeDays * 86400
+            // Recipes go too, so the Recipes tab has to fetch the older ones again.
+            UserDefaults.standard.set(cutoff, forKey: RecipeFeedCoverage.prunedKey)
             if let pk = protectedPubkey {
                 let query = try box.query {
                     EventEntity.createdAt < cutoff && EventEntity.pubkey.isNotEqual(to: pk)

@@ -80,6 +80,13 @@ struct RecipeFeedOrder<T> {
         (cards, held) = RecipeFeedSpread.arrange(ranked, author: author)
     }
 
+    /// A fill finished while someone was reading further down. Cards up to `last`
+    /// stay where they are, and everything else is arranged again below them.
+    mutating func arrangeBelow(_ last: Int, _ ranked: [T]) {
+        cards = Array(cards.prefix(last + 1))
+        keepShown(ranked)
+    }
+
     /// Anything else: cards already shown keep their order, and only what is new
     /// is arranged, after them. A card whose recipe changed is updated in place.
     ///

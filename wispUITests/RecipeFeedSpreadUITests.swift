@@ -55,6 +55,26 @@ final class RecipeFeedSpreadUITests: XCTestCase {
         XCTAssertLessThanOrEqual(worstBlock(order(app)), 4, order(app))
     }
 
+    /// Scrolled down while the recipes in between are still loading. They arrive,
+    /// and the card being read doesn't move.
+    func testFillWhileScrolledDown_keepsTheCardInPlace() {
+        let app = launch("gap")
+        XCTAssertTrue(waitForCards(app, atLeast: 100), order(app))
+        for _ in 0..<3 { app.swipeUp() }
+        let recipes = app.buttons.matching(NSPredicate(format: "label CONTAINS ' recipe '"))
+        let middle = app.windows.firstMatch.frame.midY
+        guard let card = recipes.allElementsBoundByIndex.first(where: { $0.frame.contains(CGPoint(x: $0.frame.midX, y: middle)) })
+        else { return XCTFail("no card in the middle of the screen") }
+        let label = card.label, frame = card.frame, before = order(app).count
+        shot("recipe-feed-fill-before")
+
+        app.buttons["harness-answer"].tap()
+        XCTAssertTrue(waitForCards(app, atLeast: before + 1), "the fill never arrived")
+        shot("recipe-feed-fill-after")
+        XCTAssertEqual(app.buttons[label].firstMatch.frame, frame)
+        XCTAssertLessThanOrEqual(worstBlock(order(app)), 4, order(app))
+    }
+
     func testMixedBatch() {
         let app = launch("mixed")
         XCTAssertTrue(waitForCards(app, atLeast: 50))

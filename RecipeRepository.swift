@@ -68,13 +68,45 @@ final class RecipeRepository {
     /// the order it worked out is still current without comparing the lists.
     @ObservationIgnored private(set) var recipesVersion = 0
 
-    /// How many load-more pages have finished (a cancelled one hasn't), and
-    /// whether the last added any recipe, shown or not. A relay that never
-    /// answered doesn't stop a page finishing.
+    /// How a load-more page ended. Some relays may not have answered.
+    enum PageEnd {
+        /// Older events came back. They may all be recipes we had.
+        case moved
+        case nothingOlder
+        /// No relay answered.
+        case failed
+    }
+
+    /// How many load-more pages have finished (a cancelled one hasn't), and how
+    /// the last one ended.
     @ObservationIgnored private(set) var finishedPages = 0
-    @ObservationIgnored private(set) var lastPageAddedRecipes = false
+    @ObservationIgnored private(set) var lastPageEnd = PageEnd.moved
 
     private(set) var isLoading = false
+
+    /// The newest page is in, and the gap between it and older recipes is being
+    /// fetched. What it finds is added in one go at the end.
+    private(set) var isFilling = false
+
+    /// How many fills have added recipes.
+    @ObservationIgnored private(set) var fills = 0
+
+    /// How many extra pages one load or refresh may fetch, and for how long.
+    /// Whatever is left carries on next time.
+    static let fillPageLimit = 8
+    @ObservationIgnored private let fillTime: Duration
+
+    /// What has been fetched. Opening a recipe, or painting stored ones, doesn't change it.
+    @ObservationIgnored private var covered = RecipeFeedCoverage()
+    /// A fill goes down to here: the oldest recipe stored at launch.
+    @ObservationIgnored private var fillFloor: Int?
+    /// Recipes a fill has found and not added yet.
+    @ObservationIgnored private var found: [NostrEvent] = []
+    @ObservationIgnored private var painted = false
+    @ObservationIgnored private(set) var filling: Task<Void, Never>?
+    /// Where ``covered`` is saved. Nil in tests that don't need it.
+    @ObservationIgnored private let coverageDefaults: UserDefaults?
+    @ObservationIgnored private let now: () -> Int
 
     /// True once a load has completed, whatever the event count. A
     /// legitimately empty result must not look like "never loaded" or the feed
@@ -176,18 +208,22 @@ final class RecipeRepository {
     @ObservationIgnored private let seedCache: () async -> [NostrEvent]
 
     /// Persist network results so the next cold launch can paint. Tests
-    /// inject a no-op; production enqueues through `EventPersistQueue`.
-    @ObservationIgnored private let persist: ([NostrEvent]) -> Void
+    /// inject a no-op; production writes to `EventStore`, not through
+    /// `EventPersistQueue`, which doesn't say when it has written.
+    /// Returns once they are stored.
+    @ObservationIgnored private let persist: ([NostrEvent]) async -> Void
 
-    /// The main feed's relay query. Tests inject pages; nil asks the union.
-    @ObservationIgnored private let fetchFeed: ((NostrFilter) async -> [NostrEvent])?
+    /// The main feed's relay query: nil when no relay answered. Tests inject pages.
+    @ObservationIgnored private let fetchFeed: ((NostrFilter) async -> [NostrEvent]?)?
 
     static let shared = RecipeRepository(
         seedCache: { await EventStore.shared.seedRecipes() },
         persist: { events in
             guard !events.isEmpty else { return }
-            Task { await EventPersistQueue.shared.enqueue(events) }
-        }
+            await EventStore.shared.persist(events)
+            MissingProfileWatcher.shared.observe(events)
+        },
+        coverageDefaults: .standard
     )
 
     /// `format` / `isMuted` / `seedCache` / `persist` default in the body
@@ -203,8 +239,11 @@ final class RecipeRepository {
         isMuted: (@MainActor (String) -> Bool)? = nil,
         isReported: (@MainActor (NostrEvent) -> Bool)? = nil,
         seedCache: (() async -> [NostrEvent])? = nil,
-        persist: (([NostrEvent]) -> Void)? = nil,
-        fetchFeed: ((NostrFilter) async -> [NostrEvent])? = nil
+        persist: (([NostrEvent]) async -> Void)? = nil,
+        fetchFeed: ((NostrFilter) async -> [NostrEvent]?)? = nil,
+        coverageDefaults: UserDefaults? = nil,
+        fillTime: Duration = .seconds(20),
+        now: (() -> Int)? = nil
     ) {
         self.relays = relays
         self.format = format ?? RecipeFormats.primary
@@ -213,6 +252,9 @@ final class RecipeRepository {
         self.seedCache = seedCache ?? { [] }
         self.persist = persist ?? { _ in }
         self.fetchFeed = fetchFeed
+        self.coverageDefaults = coverageDefaults
+        self.fillTime = fillTime
+        self.now = now ?? { Int(Date().timeIntervalSince1970) }
     }
 
     // MARK: - Coordinate
@@ -294,12 +336,9 @@ final class RecipeRepository {
     ///
     /// `reset` is false: a silent union (airplane mode, one empty relay) must
     /// not wipe the cache-seeded paint. The grid is cache ∪ live.
-    func load(limit: Int = 50) {
+    func load(limit: Int = 100) {
         guard !hasLoaded, !isLoading else { return }
-        submit {
-            await self.paintFromCache()
-            await self.fetchPage(until: nil, limit: limit, reset: false)
-        }
+        loadNewest(limit)
     }
 
     /// Merge persisted recipes into ``recipes`` without marking the feed
@@ -307,25 +346,93 @@ final class RecipeRepository {
     /// ``load(limit:)`` so the first paint is local.
     func paintFromCache() async {
         let cached = await seedCache()
-        guard !Task.isCancelled, !cached.isEmpty else { return }
-        ingest(cached, reset: false)
+        guard !Task.isCancelled else { return }
+        painted = true
+        // Plain articles are stored under the same kind.
+        let oldest = Self.deduped(cached).last?.createdAt
+        covered = .load(from: coverageDefaults, oldestStored: oldest, now: now())
+        fillFloor = oldest.map { RecipeFeedCoverage.floor(in: coverageDefaults, oldestStored: $0) }
+        if !cached.isEmpty { ingest(cached, reset: false) }
     }
 
     /// Pull-to-refresh: the one deliberate re-query. Merges — does not
     /// clear — so an empty union cannot blank a painted cache.
-    func refresh(limit: Int = 50) {
-        submit { await self.fetchPage(until: nil, limit: limit, reset: false) }
+    func refresh(limit: Int = 100) {
+        loadNewest(limit)
     }
 
-    /// Page backwards in time from ``oldestHeldCreatedAt``. Scroll fires this
+    /// The newest page, then a fill if it doesn't reach what we already have.
+    private func loadNewest(_ limit: Int) {
+        submit {
+            if !self.painted { await self.paintFromCache() }
+            let end = await self.fetchPage(until: nil, limit: limit)
+            if !Task.isCancelled, end == .moved { self.fill(limit) }
+        }
+    }
+
+    /// Fetch what is missing between the newest page and the oldest stored recipe,
+    /// newest first. A gap left by an earlier fill is still in ``covered``, so it is
+    /// filled too.
+    private func fill(_ limit: Int) {
+        guard !covered.isComplete(downTo: fillFloor) else { return finishFill(complete: true) }
+        isFilling = true
+        filling = Task { @MainActor in
+            let clock = ContinuousClock()
+            let stop = clock.now.advanced(by: self.fillTime)
+            var pages = 0
+            var end = PageEnd.moved
+            while !self.covered.isComplete(downTo: self.fillFloor), end == .moved,
+                  pages < Self.fillPageLimit, clock.now < stop {
+                end = await self.fetchPage(until: self.covered.reached, limit: limit, filling: true)
+                guard !Task.isCancelled else { return }
+                pages += 1
+            }
+            self.finishFill(complete: end == .nothingOlder || self.covered.isComplete(downTo: self.fillFloor))
+            self.isFilling = false
+        }
+    }
+
+    private func finishFill(complete: Bool) {
+        if complete {
+            covered.completed(at: now())
+            covered.save(to: coverageDefaults)
+        }
+        guard !found.isEmpty else { return }
+        fills += 1
+        ingest([])
+    }
+
+    /// Page backwards in time from ``pageCursor``. Scroll fires this
     /// repeatedly, so it yields to a job already in flight for the same reason
     /// ``load(limit:)`` does.
-    func loadMore(limit: Int = 50) {
-        guard !isLoading, let oldest = oldestHeldCreatedAt else { return }
-        submit { await self.fetchPage(until: oldest, limit: limit, reset: false) }
+    func loadMore(limit: Int = 100) {
+        guard !isLoading, !isFilling, let cursor = pageCursor else { return }
+        submit {
+            let end = await self.fetchPage(until: cursor, limit: limit)
+            guard !Task.isCancelled else { return }
+            self.lastPageEnd = end
+            self.finishedPages += 1
+        }
     }
 
-    /// The paging cursor: the oldest event **held**, not the oldest *shown*.
+    /// Where the next page starts: the bottom of what has been fetched without a
+    /// gap. Not the oldest recipe held, which may be one opened from a link. That is
+    /// only used when no page has ever come back.
+    var pageCursor: Int? { covered.reached ?? oldestHeldCreatedAt }
+
+    /// Every stored recipe has been deleted (logout).
+    func forgetCoverage() {
+        inFlight?.cancel()
+        filling?.cancel()
+        submitGeneration += 1
+        isLoading = false
+        isFilling = false
+        covered = RecipeFeedCoverage()
+        fillFloor = nil
+        found = []
+    }
+
+    /// The oldest event **held**, not the oldest *shown*.
     ///
     /// Those are different values and the difference is load-bearing. `recipes`
     /// is `visible(merged)`, so `recipes.last` is the oldest event that survived
@@ -365,6 +472,8 @@ final class RecipeRepository {
     /// callers' guards mid-query and let the re-issue happen anyway.
     private func submit(_ work: @escaping @MainActor () async -> Void) {
         inFlight?.cancel()
+        filling?.cancel()
+        isFilling = false
         submitGeneration += 1
         let generation = submitGeneration
         isLoading = true
@@ -381,35 +490,60 @@ final class RecipeRepository {
         format.feedFilter(limit: limit, until: until)
     }
 
-    private func fetchPage(until: Int?, limit: Int, reset: Bool) async {
+    /// Fetch one page, store it, and note how far down it reached. With `filling`,
+    /// its recipes wait in ``found`` instead of going into the feed.
+    private func fetchPage(until: Int?, limit: Int, filling: Bool = false) async -> PageEnd {
         let filter = feedFilter(limit: limit, until: until)
         // `waitForAllRelays: true` is the code-level form of the uneven-union
         // rule. The default breaks shortly after the FIRST relay's EOSE, which
         // on a union whose coverage is uneven by design turns "one fast relay
         // answered" into the entire feed.
-        let events: [NostrEvent]
+        let answer: [NostrEvent]?
         if let fetchFeed {
-            events = await fetchFeed(filter)
+            answer = await fetchFeed(filter)
         } else {
-            events = await RelayPool.query(
+            let (events, responded) = await RelayPool.queryDetailed(
                 relays: relays,
                 filter: filter,
                 timeout: 12,
                 waitForAllRelays: true
             )
+            answer = events.isEmpty && responded == 0 ? nil : events
         }
 
         // A cancelled job must not publish its results over a newer one.
-        guard !Task.isCancelled else { return }
+        guard !Task.isCancelled else { return .failed }
 
-        let heldBefore = Set(byCoordinate.keys)
-        ingest(events, reset: reset)
-        if until != nil {
-            lastPageAddedRecipes = byCoordinate.keys.contains { !heldBefore.contains($0) }
-            finishedPages += 1
-        }
-        persist(events.filter { !HiddenRecipes.isHidden($0) })
+        let events = answer ?? []
+        if filling { found += events } else { ingest(events) }
         hasLoaded = true
+        // Stored before it counts as fetched, or closing the app in between would
+        // lose these recipes for good.
+        await persist(events.filter { !HiddenRecipes.isHidden($0) })
+        guard let answer else { return .failed }
+        guard let reach = Self.reach(of: answer, until: until, limit: limit) else { return .nothingOlder }
+        // A recipe dated in the future would make later ones look fetched already.
+        let today = now()
+        let newest = answer.map(\.createdAt).filter { $0 <= today }.max() ?? reach
+        covered.add(top: until ?? newest, bottom: reach)
+        covered.save(to: coverageDefaults)
+        return .moved
+    }
+
+    /// How far down a page is complete, or nil if nothing older came back.
+    ///
+    /// Each relay sends its own newest `limit`, and they stop at different dates. Below
+    /// the `limit`-th newest of them all, one relay may have recipes it didn't send.
+    /// Counted before dropping articles that aren't recipes, as the relays count them.
+    static func reach(of events: [NostrEvent], until: Int?, limit: Int) -> Int? {
+        let dates = Dictionary(events.map { ($0.id, $0.createdAt) }, uniquingKeysWith: { first, _ in first })
+            .values.sorted(by: >)
+        guard let oldest = dates.last else { return nil }
+        let reach = dates.count >= limit ? dates[limit - 1] : oldest
+        guard let until else { return reach }
+        if oldest >= until, dates.count < limit { return nil }
+        // A whole page in one second can't be paged through, so step over it.
+        return min(reach, until - 1)
     }
 
     /// Fold events into the coordinate cache and republish the feed.
@@ -427,7 +561,8 @@ final class RecipeRepository {
     /// as it is *now* instead of accumulating events no relay still serves.
     func ingest(_ events: [NostrEvent], reset: Bool = false) {
         let held = reset ? [] : Array(byCoordinate.values)
-        let merged = dropDeleted(Self.deduped(held + events))
+        let merged = dropDeleted(Self.deduped(held + found + events))
+        found = []
         // `merged` is one event per coordinate already; the uniquing closure is
         // belt-and-braces and keeps the first, which is the canonical one.
         byCoordinate = Dictionary(
@@ -693,7 +828,7 @@ final class RecipeRepository {
 
         let matched = events.filter { $0.pubkey == author }
         ingestAuthored(matched)
-        persist(matched.filter { !HiddenRecipes.isHidden($0) })
+        await persist(matched.filter { !HiddenRecipes.isHidden($0) })
         hasAuthoredLoaded = true
     }
 
@@ -803,7 +938,7 @@ final class RecipeRepository {
             guard !Task.isCancelled, let session else { return }
             let matched = events.filter { $0.pubkey == author }
             self.ingest(matched, into: session)
-            self.persist(matched.filter { !HiddenRecipes.isHidden($0) })
+            await self.persist(matched.filter { !HiddenRecipes.isHidden($0) })
             session.hasLoaded = true
             if generation == session.submitGeneration { session.isLoading = false }
         }
@@ -880,7 +1015,7 @@ final class RecipeRepository {
 
         let matched = events.filter { RecipeParser.matchesCategory($0, tag) }
         ingestTag(matched, reset: reset)
-        persist(matched.filter { !HiddenRecipes.isHidden($0) })
+        await persist(matched.filter { !HiddenRecipes.isHidden($0) })
         hasTagLoaded = true
         if until != nil {
             let added = tagByCoordinate.keys.contains { !heldBefore.contains($0) }
