@@ -207,6 +207,9 @@ struct ContentView: View {
         .onChange(of: keypair?.pubkey) { _, newPubkey in
             if let pk = newPubkey {
                 AppSettings.shared.loadQuickZapSettings(for: pk)
+                RecipeBookmarkRepository.shared.activate(pubkey: pk)
+            } else {
+                RecipeBookmarkRepository.shared.reset()
             }
         }
     }

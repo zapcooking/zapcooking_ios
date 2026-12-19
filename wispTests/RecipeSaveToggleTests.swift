@@ -48,6 +48,7 @@ struct RecipeSaveToggleTests {
     @Test func fillState_present_readsTheDefaultList() {
         let probe = Probe()
         let repo = RecipeBookmarkRepository(env: probe.env)
+        repo.activate(pubkey: author)
         repo.applyEvent(listEvent(tags: [
             ["d", RecipeBookmarkRepository.defaultListDTag],
             ["title", "Saved"],
@@ -242,9 +243,9 @@ struct RecipeSaveToggleTests {
     }
 
     private func makeKeypair() throws -> Keypair {
-        let priv = Schnorr.randomPrivkey()
-        let pub = try Schnorr.xonlyPubkey(privkey32: priv)
-        return Keypair(privkey: Hex.encode(priv), pubkey: Hex.encode(pub))
+        // The account the fixtures' lists belong to: a list signed by anyone else
+        // is never used (#286). The probe signs, so the private key is unused.
+        Keypair(privkey: Hex.encode(Schnorr.randomPrivkey()), pubkey: author)
     }
 
     private final class Probe: @unchecked Sendable {
@@ -258,7 +259,7 @@ struct RecipeSaveToggleTests {
                 cachedList: { _, _ in self.cached.first },
                 cachedLists: { _ in self.cached },
                 persist: { _ in },
-                sign: { kind, tags, content in
+                sign: { _, kind, tags, content in
                     let event = NostrEvent(
                         id: String(repeating: "11", count: 32),
                         pubkey: String(repeating: "bb", count: 32),
@@ -272,7 +273,7 @@ struct RecipeSaveToggleTests {
                     return event
                 },
                 publish: { event in self.published.append(event) },
-                readRelays: { [] },
+                readRelays: { _ in [] },
                 nowMs: { 0 }
             )
         }
