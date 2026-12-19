@@ -18,17 +18,15 @@ import Foundation
 /// - NIP-98 (kind 27235) for `/api/membership/check-status`,
 ///   `/api/extract-recipe`, the Note Review endpoints, and — since frontend
 ///   `04cf67cd` (2026-08-17) — `/api/zappy` (Cheffy, header optional
-///   server-side, body pubkey ignored) and `/api/zappy/scan` (required).
-/// - pubkey-in-body for `/api/nourish` only (the last body-identity AI
-///   endpoint; a one-call swap when the server migrates it).
+///   server-side, body pubkey ignored), `/api/zappy/scan`, `/api/nourish` and
+///   `/api/nourish/scan` (all required; a pubkey in the body is ignored).
 /// - none for `/api/membership` (public batch) and `/api/extract-recipe/public`.
 ///
 /// ⚠️ The build doc's endpoint table has been wrong about auth shape twice
 /// (Sous Chef URL import, then Cheffy). Verify against the web handler
 /// (`zapcooking/frontend` `src/routes/api/**/+server.ts`), not the table.
 ///
-/// Request models are kept auth-agnostic so a body-identity endpoint can
-/// adopt NIP-98 with a single-call change, not a rewrite.
+/// No AI endpoint takes the caller's pubkey in the body any more.
 nonisolated enum ZapCookingApi {
     static let baseURL = URL(string: "https://zap.cooking")!
 
@@ -140,9 +138,8 @@ nonisolated enum ZapCookingApi {
         return try await send(request, client: client)
     }
 
-    /// Unauthenticated JSON POST sharing the send path. The Phase 2 AI
-    /// endpoints gate on a body pubkey (not NIP-98), so they use this rather
-    /// than `authedPost`.
+    /// Unauthenticated JSON POST sharing the send path, for free endpoints only.
+    /// The member-only AI endpoints all need a signature: use `authedPost`.
     static func post(
         path: String,
         body: String,

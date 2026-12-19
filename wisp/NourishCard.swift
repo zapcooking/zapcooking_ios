@@ -274,7 +274,7 @@ nonisolated enum RecipeNourishUi: Equatable {
     static func from(_ result: NourishFetchResult, enabled: Bool = true) -> RecipeNourishUi {
         guard enabled else { return .hidden }
         switch result {
-        case .miss: return .hidden
+        case .miss, .noAnswer, .unreadable: return .hidden
         case .scored(let score): return .scored(score)
         case .authRequired: return .authError
         }
