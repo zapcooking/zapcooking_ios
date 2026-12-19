@@ -108,6 +108,11 @@ struct wispApp: App {
                     .environment(powPrefs)
                     .environment(audioPlayer)
                     .preferredColorScheme(settings.preferredColorScheme)
+            } else if let flag = ProcessInfo.processInfo.arguments.firstIndex(of: "-RecipePacksHarness"),
+                      ProcessInfo.processInfo.arguments.indices.contains(flag + 1),
+                      let scenario = RecipePacksHarness.Scenario(
+                          rawValue: ProcessInfo.processInfo.arguments[flag + 1]) {
+                RecipePacksHarness(scenario: scenario)
             } else if let flag = ProcessInfo.processInfo.arguments.firstIndex(of: "-InvoiceCardHarness"),
                       ProcessInfo.processInfo.arguments.indices.contains(flag + 1),
                       let scenario = InvoiceCardHarness.Scenario(rawValue: ProcessInfo.processInfo.arguments[flag + 1]) {
