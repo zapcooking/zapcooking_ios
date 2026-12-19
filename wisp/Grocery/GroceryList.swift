@@ -21,8 +21,7 @@ nonisolated struct GroceryItem: Equatable {
     /// Address of the recipe it came from.
     var recipeId: String? { text("recipeId").isEmpty ? nil : text("recipeId") }
     var addedAt: Int { json["addedAt"]?.secondsValue ?? 0 }
-    /// Only web writes `unit` and `sources`. iOS compares them but never adds them up.
-    var unit: String { text("unit") }
+    /// Only web writes these. iOS compares them but never adds them up.
     var sources: [Source] {
         (json["sources"]?.arrayValue ?? []).compactMap(\.objectValue).map {
             Source(recipeId: $0["recipeId"]?.stringValue ?? "", occurrenceId: $0["occurrenceId"]?.stringValue ?? "",

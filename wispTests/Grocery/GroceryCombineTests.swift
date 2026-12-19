@@ -109,12 +109,13 @@ struct GroceryCombineTests {
     private func realChanges(to was: GroceryItem) -> [GroceryItem] {
         [edited(was, name: "Oat milk"), edited(was, quantity: "2"),
          was.setting(["recipeId": .string(recipeB)]), was.setting(["recipeId": nil]),
-         was.setting(["unit": .string("l")]), was.setting(["sources": source("9")]), was.setting(["sources": nil])]
+         was.setting(["sources": source("9")]), was.setting(["sources": nil])]
     }
 
     private func smallChanges(to was: GroceryItem) -> [GroceryItem] {
         [was.setting(["checked": .bool(true)]), was.setting(["category": .string("dairy")]),
-         was.setting(["addedAt": .int(5)]), was.setting(["quantity": .string(" 1 ")])]
+         was.setting(["addedAt": .int(5)]), was.setting(["quantity": .string(" 1 ")]),
+         was.setting(["unit": .string("l")])]
     }
 
     @Test func removedThereAndChangedHereStays() {
@@ -159,7 +160,17 @@ struct GroceryCombineTests {
         #expect(tick(oneTicked, threeTicked, oneTicked) == "3 ticked")
         #expect(tick(oneTicked, one, oneTicked) == "1")
         #expect(tick(oneTicked, oneTicked, one) == "1")
-        #expect(tick(one, oneTicked, one.setting(["unit": .string("l")])) == "1") // C12
+    }
+
+    /// C12: a rename drops web's `unit`, but the cook still sees "3 cups".
+    @Test func renamingAnItemKeepsATickFromTheOtherDevice() {
+        let was = item("Flour", "3 cups").setting(["unit": .string("cup")])
+        let renamed = edited(was, name: "Rye flour"), ticked = was.setting(["checked": .bool(true)])
+        #expect(renamed.json["unit"] == nil)
+        for (mine, newer) in [(renamed, ticked), (ticked, renamed)] {
+            let result = combine(list(was), list(mine), list(newer)).list.items[0]
+            #expect(result.name == "Rye flour" && result.quantity == "3 cups" && result.checked)
+        }
     }
 
     // MARK: - C13, C16, C17
@@ -255,7 +266,7 @@ struct GroceryCombineTests {
 
     // MARK: - C18 on many lists
 
-    /// `combine` above checks each result; this feeds it every mix of small item states.
+    /// As in `combine` above, for every mix of small item states.
     @Test func combiningAgainNeverChangesTheResult() {
         let states: [GroceryItem?] = [nil] + ["1", "2"].flatMap { quantity in
             [false, true].flatMap { checked in
@@ -267,7 +278,14 @@ struct GroceryCombineTests {
         for was in states {
             for mine in states {
                 for newer in states {
-                    _ = combine(list([was].compactMap { $0 }), list([mine].compactMap { $0 }), list([newer].compactMap { $0 }))
+                    let lists = [was, mine, newer].map { list([$0].compactMap { $0 }) }
+                    let result = GroceryCombine.combine(base: lists[0], mine: lists[1], newer: lists[2]).list
+                    #expect(GroceryCombine.combine(base: lists[0], mine: result, newer: lists[2]).list == result)
+                    #expect(!GroceryCombine.combine(base: lists[0], mine: result, newer: result).changed)
+                    // Both changed the amount to the same text: `unit` may go back to the newer
+                    // version's, since nothing compares it. What the cook sees stays the same.
+                    let again = GroceryCombine.combine(base: lists[2], mine: result, newer: lists[2]).list
+                    #expect(again.items.map { $0.setting(["unit": nil]) } == result.items.map { $0.setting(["unit": nil]) })
                 }
             }
         }

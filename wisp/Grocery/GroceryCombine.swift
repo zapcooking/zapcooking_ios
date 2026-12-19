@@ -7,7 +7,7 @@ nonisolated struct SentGroceryList: Equatable {
 }
 
 /// Puts the cook's changes on top of a newer version of a list, saved somewhere else.
-/// Port of Android `repo/GroceryCombine.kt`, plus `unit` and `sources` from web
+/// Port of Android `repo/GroceryCombine.kt`, plus `sources` from web
 /// `grocery/combine.ts`. All three apps must give the same result.
 ///
 /// The cook's changes are the difference between `base`, the version they started from,
@@ -97,12 +97,14 @@ nonisolated enum GroceryCombine {
 
     // MARK: - Items
 
-    /// What to buy. A tick only means anything for the amount it was made on.
+    /// What to buy, as the cook sees it. A tick only means anything for the amount it was
+    /// made on. Web's `unit` isn't compared: the text already has it ("3 cups"), and a
+    /// rename drops the field, which would clear a tick for no reason.
     private static func sameAmount(_ a: GroceryItem, _ b: GroceryItem) -> Bool {
-        sameText(a.quantity, b.quantity) && sameText(a.unit, b.unit)
+        sameText(a.quantity, b.quantity)
     }
 
-    /// Its name, amount, unit or recipes changed. A tick, a category or a date isn't a change.
+    /// Its name, amount or recipes changed. A tick, a category or a date isn't a change.
     private static func isChanged(_ was: GroceryItem, _ item: GroceryItem) -> Bool {
         !sameText(was.name, item.name) || !sameAmount(was, item)
             || !WebText.same(was.recipeId, item.recipeId) || shares(was) != shares(item)
