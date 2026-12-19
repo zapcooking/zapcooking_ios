@@ -1,14 +1,14 @@
 # GATE — fix/ios-relay-login-account (PR #296)
 
-Fixes #294. Branched from main at c8b735f. **Code frozen at 363c75e.** Only this
+Fixes #294. Branched from main at c8b735f. **Code frozen at 4004b27.** Only this
 file changes after it.
 
 ## Gates
 | gate | result |
 |---|---|
-| Full serial `-only-testing:wispTests` at 363c75e | 2656 passed / 4 failed / 24 skipped / 2684 |
+| Full serial `-only-testing:wispTests` at 4004b27 | 2659 passed / 4 failed / 24 skipped / 2687 |
 | `gate.sh --parse` | PASS, all 4 failures in `KNOWN_FAILURES` |
-| Deliberate breaks at 363c75e | 25 of 25 caught |
+| Deliberate breaks, see round three | 30 of 30 caught |
 | `project.pbxproj` | no diff |
 
 Xcode 27.2 (27B52), iPhone 17 simulator, iOS 27.2,
@@ -53,18 +53,39 @@ One at a time, against `RelayLoginTests`, `GroupRelayAuthTests` and `PlannerSavi
 | notifications: not checked for a switch |
 | notifications: not checked for a stop |
 | extended network: loses its account |
+| notifications: late own notes are saved |
+| notifications: late backfill is saved |
+| notifications: a late backfill is asked for |
+| notifications: late ended polls are saved |
+| notifications: another account's saved notes stay |
 
 ## Review round two
 At 9c8bac7, startup work that was still waiting on a lookup could open its request after
-a switch. The last seven breaks put that back, one at a time, and the startup tests in
+a switch. The seven breaks from "mute list: opened after a switch" put that back, one at a time, and the startup tests in
 `RelayLoginTests` catch each one. They weren't run against 9c8bac7 itself: they need the
 `AccountRequests` the fix adds, to hold an answer back.
 
 `MissingProfileWatcher` now drops a lookup that ends after a switch. That check has no test.
 
-An earlier run had one failure, `closedAuthRequired_replaysOnlyAfterAcceptance`. The Mac
+An earlier run, at 363c75e, had one failure, `closedAuthRequired_replaysOnlyAfterAcceptance`. The Mac
 slept for 4 minutes during that test, and its deadline uses the clock. It passed 5 of 5
-right after, and in the full run above.
+right after, and in every full run since.
+
+## Review round three
+At 550693b, an answer for A's own notes that arrived after a switch was saved as B's, and
+B's requests then listed A's notes. The account is now checked after the waits, before
+anything is saved, in `refreshSelfEventIds`, `backfillRecent` and `scanForEndedPolls`. The
+last five breaks take those checks and the cleanup out, one at a time.
+
+The cleanup drops a saved id when the stored note has another author. B's first request
+after the update can still list A's notes once, and ids whose notes aren't on the phone stay.
+
+The first full run, at 0defe0b, had one new failure,
+`notifications_lateAnswers_arentSavedForTheNewAccount`. A deliberate break had left a note
+in the simulator's store, and every run after it loaded that note. The test failed alone on
+unchanged code, then passed once it cleared the store first. Only that cleanup changed
+after 0defe0b, so breaks 1 to 22 count from there. The last eight and the full suite were
+run again at 4004b27.
 
 ## Not checked
 A device, a real signer app, live relays, or a switch in the running app. No screen tests
