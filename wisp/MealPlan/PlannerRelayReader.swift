@@ -143,7 +143,13 @@ struct PlannerRelayReader {
         let filter = NostrFilter(
             kinds: [MealPlanEvents.kind], authors: [author], dTags: weeks.map(MealPlanWeek.dTag(for:))
         )
-        await transport.subscribe(subId, relays.own + relays.extra, filter, inbox.sink)
+        let sink = RelaySink(
+            onEvent: { event, relay in inbox.add(relay, .event(event)) },
+            onEose: { relay in inbox.add(relay, .eose) },
+            onClosed: { relay, _ in inbox.add(relay, .refused) },
+            onAuth: { relay in inbox.add(relay, .login) }
+        )
+        await transport.subscribe(subId, relays.own + relays.extra, filter, sink)
 
         let started = clock.now()
         var states: [String: RelayState] = [:]
@@ -270,15 +276,6 @@ struct PlannerRelayReader {
             lock.lock(); defer { lock.unlock() }
             defer { messages.removeAll() }
             return messages
-        }
-
-        var sink: RelaySink {
-            RelaySink(
-                onEvent: { [self] event, relay in add(relay, .event(event)) },
-                onEose: { [self] relay in add(relay, .eose) },
-                onClosed: { [self] relay, _ in add(relay, .refused) },
-                onAuth: { [self] relay in add(relay, .login) }
-            )
         }
     }
 }

@@ -1,5 +1,36 @@
 import Foundation
 
+/// Encrypting, decrypting and signing as one account, replaceable in tests.
+nonisolated struct MealPlanCrypto {
+    /// The signer app refused, timed out or wasn't reachable. The record itself may
+    /// be fine, so this is never read as a broken one.
+    struct SignerRefused: Error {}
+
+    var encrypt: (Keypair, String) async throws -> String
+    var decrypt: (Keypair, String) async throws -> String
+    var sign: (_ keypair: Keypair, _ tags: [[String]], _ content: String, _ createdAt: Int) async throws -> NostrEvent
+
+    static let signer = MealPlanCrypto(
+        encrypt: { keypair, plaintext in
+            try await Signer.nip44Encrypt(keypair: keypair, peerPubkey: keypair.pubkey, plaintext: plaintext)
+        },
+        decrypt: { keypair, payload in
+            do {
+                return try await Signer.nip44Decrypt(keypair: keypair, peerPubkey: keypair.pubkey, payload: payload)
+            } catch Signer.SignerError.malformedPayload {
+                throw Signer.SignerError.malformedPayload
+            } catch {
+                throw keypair.isRemote ? SignerRefused() : error
+            }
+        },
+        sign: { keypair, tags, content, createdAt in
+            try await Signer.sign(
+                keypair: keypair, kind: MealPlanEvents.kind, tags: tags, content: content, createdAt: createdAt
+            )
+        }
+    )
+}
+
 /// The meal-plan event: kind 30078, d-tag `mealplan-{weekId}`, payload NIP-44
 /// encrypted to the user's own key. Port of Android `mealplan/MealPlanEvents.kt`
 /// and web `plannerService.ts`.
@@ -30,31 +61,44 @@ nonisolated enum MealPlanEvents {
     /// Encrypt and sign `plan`, dated `plan.updatedAt`; call
     /// `PlannerMutations.stampForPublish` first. Signs as `keypair`, whichever
     /// account is active by then.
-    static func make(_ plan: MealPlan, keypair: Keypair) async throws -> NostrEvent {
+    ///
+    /// `check` runs before encrypting, before signing and before returning, since a
+    /// signer app can take seconds. It throws to stop.
+    static func make(_ plan: MealPlan, keypair: Keypair, crypto: MealPlanCrypto = .signer,
+                     check: () throws -> Void = {}) async throws -> NostrEvent {
         guard !plan.isReadOnly else { throw EventError.readOnly }
         guard MealPlanWeek.isValid(plan.week) else { throw EventError.invalidWeek }
-        let content = try await Signer.nip44Encrypt(
-            keypair: keypair, peerPubkey: keypair.pubkey, plaintext: MealPlanSchema.serialize(plan)
-        )
-        return try await Signer.sign(
-            keypair: keypair, kind: kind, tags: tags(for: plan.week), content: content, createdAt: plan.updatedAt
-        )
+        try check()
+        let content = try await crypto.encrypt(keypair, MealPlanSchema.serialize(plan))
+        try check()
+        let event = try await crypto.sign(keypair, tags(for: plan.week), content, plan.updatedAt)
+        try check()
+        return event
     }
 
-    /// Decrypt and read one event. Anything that goes wrong is `.decryptFailed`,
-    /// never an empty week; only cancellation throws.
-    static func decrypt(_ event: NostrEvent, weekId: String, keypair: Keypair) async throws -> MealPlanPayloadResult {
+    /// Decrypt and read one event. A record that can't be read is `.decryptFailed`,
+    /// never an empty week. Throws only for cancellation and `SignerRefused`.
+    static func open(_ event: NostrEvent, weekId: String, keypair: Keypair,
+                     crypto: MealPlanCrypto = .signer) async throws -> MealPlanPayloadResult {
         guard !event.content.isEmpty else { return .decryptFailed("Event missing content") }
         guard event.pubkey == keypair.pubkey else { return .decryptFailed("Event is from another account") }
         do {
-            let plaintext = try await Signer.nip44Decrypt(
-                keypair: keypair, peerPubkey: keypair.pubkey, payload: event.content
-            )
-            return MealPlanSchema.parse(plaintext, weekId: weekId)
+            return MealPlanSchema.parse(try await crypto.decrypt(keypair, event.content), weekId: weekId)
         } catch let error as CancellationError {
+            throw error
+        } catch let error as MealPlanCrypto.SignerRefused {
             throw error
         } catch {
             return .decryptFailed(String(describing: error))
+        }
+    }
+
+    /// Like `open`, with a signer's refusal as `.decryptFailed` too.
+    static func decrypt(_ event: NostrEvent, weekId: String, keypair: Keypair) async throws -> MealPlanPayloadResult {
+        do {
+            return try await open(event, weekId: weekId, keypair: keypair)
+        } catch is MealPlanCrypto.SignerRefused {
+            return .decryptFailed("The signer didn't unlock it")
         }
     }
 

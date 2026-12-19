@@ -205,6 +205,7 @@ struct ContentView: View {
             runFeedDefaultMigration()
         }
         .onChange(of: keypair?.pubkey) { _, newPubkey in
+            PlannerSession.shared.accountChanged(to: newPubkey)
             if let pk = newPubkey {
                 AppSettings.shared.loadQuickZapSettings(for: pk)
             }

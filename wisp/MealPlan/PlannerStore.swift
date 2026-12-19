@@ -1,0 +1,401 @@
+import Foundation
+import Observation
+
+/// Why a week has changes that aren't saved.
+nonisolated enum PlannerUnsaved: Equatable {
+    /// Waiting for the cook to stop editing, or saving now.
+    case saving
+    /// The last try failed. Retried on a tap, the next edit, a refresh, or return
+    /// to the app.
+    case failed
+    /// The signer app refused or didn't answer. Waits for the cook, so it isn't
+    /// asked again and again.
+    case signerRefused
+}
+
+/// What the planner needs from the rest of the app, replaceable in tests.
+struct PlannerEnvironment {
+    /// Nil when the lookup of the cook's relays got no answer.
+    var relays: (_ pubkey: String) async -> PlannerRelays?
+    var reader: PlannerRelayReader
+    /// Returns the relays that accepted the event.
+    var publish: (_ event: NostrEvent, _ relays: [String]) async -> [String]
+    var crypto: MealPlanCrypto
+    var deviceCopies: (_ pubkey: String) -> [String: NostrEvent]
+    var keepDeviceCopy: (NostrEvent) -> Void
+    /// Is this account still saved on the device?
+    var isSignedIn: (_ pubkey: String) -> Bool
+    /// Network-corrected seconds, for dating events.
+    var now: () -> Int
+    var clock: PlannerClock
+
+    static var live: PlannerEnvironment {
+        PlannerEnvironment(
+            relays: { pubkey in
+                switch await RelayListRepository.shared.lookUpWriteRelays(pubkey) {
+                case .found(let urls): return PlannerRelays(writeRelays: urls)
+                case .noList: return PlannerRelays(writeRelays: [])
+                case .failed: return nil
+                }
+            },
+            reader: PlannerRelayReader(),
+            publish: { await RelayPool.publish(event: $0, to: $1, timeout: 8) },
+            crypto: .signer,
+            deviceCopies: { MealPlanDeviceCopy.load($0) },
+            keepDeviceCopy: { MealPlanDeviceCopy.keep($0) },
+            isSignedIn: { NostrKey.accounts().contains($0) },
+            now: { NostrClock.now() },
+            clock: .live
+        )
+    }
+}
+
+/// One account's meal planner. It belongs to that account for good: switching makes
+/// a new one (`PlannerSession`), and everything here reads, signs and saves as
+/// `keypair`, whichever account is active by then.
+///
+/// Ported from Android `PlannerViewModel.kt` and `PlannerRepository.kt`, with these
+/// differences:
+/// - A week that wasn't fully read is `.notConfirmed`, never empty, and can't be
+///   edited.
+/// - Unsaved changes are kept as edits. Every save reads the week again and applies
+///   them to the newest version, so changes made on web or Android survive.
+/// - Saved means a relay accepted it.
+@Observable
+@MainActor
+final class PlannerStore {
+
+    static let saveDelay: TimeInterval = 2
+
+    let keypair: Keypair
+    var pubkey: String { keypair.pubkey }
+
+    private(set) var currentWeekId: String
+    /// Each week as the cook sees it, unsaved changes included.
+    private(set) var weeks: [String: PlannerWeekState] = [:]
+    /// Weeks with changes that aren't saved yet.
+    private(set) var unsaved: [String: PlannerUnsaved] = [:]
+    /// Weeks whose last change was dropped, because a newer version turned up that
+    /// can't be edited here.
+    private(set) var droppedChange: Set<String> = []
+    /// Weeks that are shown, but whose last refresh failed.
+    private(set) var refreshFailed: Set<String> = []
+
+    private struct Pending {
+        let id: Int
+        let edit: PlannerEdit
+    }
+
+    private enum SaveResult {
+        case saved(MealPlan, NostrEvent?)
+        /// The newest version can't be edited here.
+        case dropped
+        case failed(PlannerUnsaved)
+    }
+
+    @ObservationIgnored private let env: PlannerEnvironment
+    /// Each week without unsaved changes, and the record it came from.
+    @ObservationIgnored private var saved: [String: PlannerWeekState] = [:]
+    @ObservationIgnored private var records: [String: NostrEvent] = [:]
+    @ObservationIgnored private var edits: [String: [Pending]] = [:]
+    @ObservationIgnored private var lastEditId = 0
+    @ObservationIgnored private var lastDate: [String: Int] = [:]
+    @ObservationIgnored private var fetching: Set<String> = []
+    @ObservationIgnored private var timers: [String: Task<Void, Never>] = [:]
+    @ObservationIgnored private var saves: [String: Task<Void, Never>] = [:]
+    /// One decryption per record and session, because a signer app may ask the cook
+    /// each time. Nil means the signer refused.
+    @ObservationIgnored private var opened: [String: Task<MealPlanPayloadResult?, Never>] = [:]
+    /// The record the signer refused to open, per week.
+    @ObservationIgnored private var refused: [String: String] = [:]
+    @ObservationIgnored private var ended = false
+
+    init(keypair: Keypair, env: PlannerEnvironment? = nil, weekId: String = MealPlanWeek.currentWeekId()) {
+        self.keypair = keypair
+        self.env = env ?? .live
+        currentWeekId = weekId
+    }
+
+    /// False once the account is signed out or removed. Checked after every wait.
+    private var isActive: Bool { !ended && env.isSignedIn(pubkey) }
+
+    var hasUnsaved: Bool { !edits.isEmpty }
+
+    // MARK: - Loading
+
+    /// Load the visible week and both neighbours. Skips weeks already loaded.
+    func load() async {
+        await load(PlannerLogic.neighborhood(of: currentWeekId), force: false)
+    }
+
+    /// Save pending changes, then read the visible weeks again.
+    func refresh() async {
+        await flush()
+        await load(PlannerLogic.neighborhood(of: currentWeekId), force: true)
+    }
+
+    func goToWeek(_ weekId: String) async {
+        guard MealPlanWeek.isValid(weekId) else { return }
+        currentWeekId = weekId
+        await load()
+    }
+
+    /// The cook tapped Try again.
+    func retry(_ weekId: String) async {
+        allowSigner(weekId)
+        if edits[weekId] != nil {
+            startSave(weekId)
+            await saves[weekId]?.value
+        } else {
+            await load([weekId], force: true)
+        }
+    }
+
+    private func load(_ weekIds: [String], force: Bool) async {
+        guard isActive else { return }
+        let loaded = saved.filter { if case .notConfirmed = $0.value { return false } else { return true } }
+        let targets = PlannerLogic.fetchTargets(
+            weekIds, loaded: Set(loaded.keys), dirty: Set(edits.keys), force: force
+        ).filter { force || !fetching.contains($0) }
+        guard !targets.isEmpty else { return }
+
+        fetching.formUnion(targets)
+        defer { fetching.subtract(targets) }
+        for week in targets where !isEditable(week) { weeks[week] = .loading }
+
+        var reads: [String: PlannerWeekRead] = [:]
+        if let relays = await env.relays(pubkey), isActive {
+            reads = await env.reader.read(weeks: targets, author: pubkey, relays: relays, everyRelay: false)
+        }
+        guard isActive else { return }
+        for read in reads.values { if let event = read.event { env.keepDeviceCopy(event) } }
+
+        // The visible week first: each one may need the cook's approval.
+        for week in targets.filter({ $0 == currentWeekId }) + targets.filter({ $0 != currentWeekId }) {
+            await take(reads[week] ?? .nothing, for: week)
+            guard isActive else { return }
+        }
+    }
+
+    private func isEditable(_ week: String) -> Bool {
+        switch saved[week] {
+        case .empty, .loaded: return true
+        default: return false
+        }
+    }
+
+    private func take(_ read: PlannerWeekRead, for week: String) async {
+        let newest = newestRecord(week, read.event)
+        let confirmed = read.confirms(newest)
+        // Saving checks relays first, so a week already shown can stay as it is.
+        if !confirmed, isEditable(week) {
+            refreshFailed.insert(week)
+            return
+        }
+        var state: PlannerWeekState
+        if let newest {
+            switch await open(newest, for: week) {
+            case .ok(let plan)?: state = confirmed ? .loaded(plan) : .notConfirmed(plan)
+            case .decryptFailed(let error)?: state = .decryptFailed(error)
+            case nil: state = .decryptFailed("The signer didn't unlock it")
+            }
+        } else {
+            state = confirmed ? .empty(MealPlanSchema.empty(weekId: week, now: env.now())) : .notConfirmed(nil)
+        }
+        // An edit or a save may have happened meanwhile. Saving reads the week again.
+        guard isActive, edits[week] == nil, newestRecord(week, newest)?.id == newest?.id else { return }
+        saved[week] = state
+        records[week] = newest
+        refreshFailed.remove(week)
+        show(week)
+    }
+
+    /// The newest of what was just read, what's on the device and what's in memory.
+    private func newestRecord(_ week: String, _ event: NostrEvent?) -> NostrEvent? {
+        [event, env.deviceCopies(pubkey)[week], records[week]].compactMap { $0 }.reduce(nil) { newest, next in
+            PlannerLogic.isNewer(next, than: newest) ? next : newest
+        }
+    }
+
+    private func open(_ event: NostrEvent, for week: String) async -> MealPlanPayloadResult? {
+        let task = opened[event.id] ?? Task { [env, keypair] in
+            do {
+                return try await MealPlanEvents.open(event, weekId: week, keypair: keypair, crypto: env.crypto)
+            } catch {
+                return nil
+            }
+        }
+        opened[event.id] = task
+        let result = await task.value
+        if result == nil { refused[week] = event.id }
+        return result
+    }
+
+    /// The cook did something, so the signer may be asked again.
+    private func allowSigner(_ week: String) {
+        if let id = refused.removeValue(forKey: week) { opened[id] = nil }
+    }
+
+    private func show(_ week: String) {
+        guard let state = saved[week] else { return }
+        if let pending = edits[week], let plan = state.plan {
+            weeks[week] = .loaded(pending.reduce(plan) { $1.edit.apply(to: $0) })
+        } else {
+            weeks[week] = state
+        }
+    }
+
+    // MARK: - Editing
+
+    /// Returns false, and changes nothing, when the week can't be edited or the
+    /// edits make no difference. Several edits at once are one save.
+    @discardableResult
+    func edit(_ week: String, _ changes: PlannerEdit...) -> Bool { edit(week, changes) }
+
+    @discardableResult
+    func edit(_ week: String, _ changes: [PlannerEdit]) -> Bool {
+        guard isActive, let state = weeks[week], state.canMutate, let plan = state.plan,
+              changes.reduce(plan, { $1.apply(to: $0) }) != plan else { return false }
+        for change in changes {
+            lastEditId += 1
+            edits[week, default: []].append(Pending(id: lastEditId, edit: change))
+        }
+        allowSigner(week)
+        droppedChange.remove(week)
+        unsaved[week] = .saving
+        show(week)
+        scheduleSave(week)
+        return true
+    }
+
+    private func scheduleSave(_ week: String) {
+        timers[week]?.cancel()
+        timers[week] = nil
+        // A save that's running picks up new edits when it finishes.
+        guard saves[week] == nil else { return }
+        timers[week] = Task { [weak self, env] in
+            guard (try? await env.clock.sleep(Self.saveDelay)) != nil, !Task.isCancelled else { return }
+            self?.startSave(week)
+        }
+    }
+
+    // MARK: - Saving
+
+    /// Save everything pending now, without the delay, and wait for it. Leaves out
+    /// weeks waiting on the signer.
+    func flush() async {
+        for week in edits.keys where unsaved[week] != .signerRefused { startSave(week) }
+        for task in saves.values { await task.value }
+    }
+
+    /// Back in the app: try again where that may help.
+    func resume() async {
+        await flush()
+        await load()
+    }
+
+    /// The account was signed out or removed. Nothing more is sent or stored.
+    func end() {
+        ended = true
+        timers.values.forEach { $0.cancel() }
+        saves.values.forEach { $0.cancel() }
+        timers.removeAll()
+        edits.removeAll()
+        unsaved.removeAll()
+    }
+
+    private func startSave(_ week: String) {
+        timers[week]?.cancel()
+        timers[week] = nil
+        guard isActive, saves[week] == nil, edits[week] != nil else { return }
+        saves[week] = Task { await self.runSave(week) }
+    }
+
+    /// The only place a week is saved, one save at a time.
+    private func runSave(_ week: String) async {
+        defer { saves[week] = nil }
+        while isActive, let batch = edits[week], let last = batch.last?.id {
+            unsaved[week] = .saving
+            let result = await save(week, batch.map(\.edit))
+            guard isActive else { return }
+            switch result {
+            case .saved(let plan, let record):
+                saved[week] = record == nil ? .empty(plan) : .loaded(plan)
+                records[week] = record
+                // Keep edits made while this one was saving: they're next.
+                let later = (edits[week] ?? []).filter { $0.id > last }
+                edits[week] = later.isEmpty ? nil : later
+                unsaved[week] = later.isEmpty ? nil : .saving
+                refreshFailed.remove(week)
+            case .dropped:
+                edits[week] = nil
+                unsaved[week] = nil
+                droppedChange.insert(week)
+            case .failed(let reason):
+                unsaved[week] = reason
+                show(week)
+                // One more try only if the cook made another edit meanwhile.
+                if edits[week]?.last?.id == last { return }
+                continue
+            }
+            show(week)
+        }
+    }
+
+    private func save(_ week: String, _ batch: [PlannerEdit]) async -> SaveResult {
+        guard let relays = await env.relays(pubkey), isActive else { return .failed(.failed) }
+        let reads = await env.reader.read(weeks: [week], author: pubkey, relays: relays, everyRelay: true)
+        guard isActive, let read = reads[week] else { return .failed(.failed) }
+        if let event = read.event { env.keepDeviceCopy(event) }
+
+        let newest = newestRecord(week, read.event)
+        guard read.confirms(newest), var base = saved[week]?.plan else { return .failed(.failed) }
+
+        if let newest, newest.id != records[week]?.id {
+            let result = await open(newest, for: week)
+            guard isActive else { return .failed(.failed) }
+            guard let result else { return .failed(.signerRefused) }
+            records[week] = newest
+            switch result {
+            case .decryptFailed(let error):
+                saved[week] = .decryptFailed(error)
+                return .dropped
+            case .ok(let plan):
+                saved[week] = .loaded(plan)
+                if plan.isReadOnly { return .dropped }
+                base = plan
+                show(week)
+            }
+        }
+
+        let next = batch.reduce(base) { $1.apply(to: $0) }
+        // Already there, for example from an earlier try whose answer never came.
+        if next == base { return .saved(base, newest) }
+
+        let stamped = PlannerMutations.stampForPublish(
+            next, now: env.now(), replacing: max(newest?.createdAt ?? 0, lastDate[week] ?? 0)
+        )
+        let event: NostrEvent
+        do {
+            event = try await MealPlanEvents.make(stamped, keypair: keypair, crypto: env.crypto) {
+                if !isActive { throw CancellationError() }
+            }
+        } catch {
+            return .failed(.signerRefused)
+        }
+        // Never publish something another account signed.
+        guard event.pubkey == pubkey else { return .failed(.signerRefused) }
+        lastDate[week] = event.createdAt
+
+        let accepted = await env.publish(event, relays.own)
+        guard isActive, !accepted.isEmpty else { return .failed(.failed) }
+        env.keepDeviceCopy(event)
+        opened[event.id] = Task { .ok(stamped) }
+        return .saved(stamped, event)
+    }
+}
+
+private extension PlannerWeekRead {
+    /// No answer at all.
+    static let nothing = PlannerWeekRead(event: nil, complete: false, foundOnOwn: false, allFinished: false)
+}
