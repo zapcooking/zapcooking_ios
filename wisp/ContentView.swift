@@ -208,6 +208,9 @@ struct ContentView: View {
             PlannerSession.shared.accountChanged(to: newPubkey)
             if let pk = newPubkey {
                 AppSettings.shared.loadQuickZapSettings(for: pk)
+                RecipeBookmarkRepository.shared.activate(pubkey: pk)
+            } else {
+                RecipeBookmarkRepository.shared.reset()
             }
         }
     }

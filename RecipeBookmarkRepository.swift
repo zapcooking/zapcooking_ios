@@ -38,6 +38,13 @@ import Observation
 /// guard: metadata edits never create, and an unconfirmed relay check signs
 /// nothing. The default Saved list is never renameable or deletable.
 ///
+/// **One account at a time (#286).** The repository is shared, so the lists in
+/// memory belong to ``owner`` and are cleared when the account changes. A write
+/// belongs to the keypair it was started with: it reads that account's lists,
+/// signs as that account, and only touches memory while that account is still
+/// the owner. So a write that outlives an account switch still finishes, and
+/// never reaches the next account's lists.
+///
 /// Port of Android `repo/RecipeBookmarkRepository.kt`.
 @Observable
 @MainActor
@@ -92,20 +99,33 @@ final class RecipeBookmarkRepository {
         var cachedList: (String, String) -> NostrEvent?
         var cachedLists: (String) -> [NostrEvent]
         var persist: (NostrEvent) -> Void
-        var sign: (Int, [[String]], String) async throws -> NostrEvent
+        /// Signs as the given account, never as whichever one is active by then.
+        var sign: (Keypair, Int, [[String]], String) async throws -> NostrEvent
         var publish: (NostrEvent) async -> Void
-        var readRelays: () async -> [String]
+        var readRelays: (String) async -> [String]
         var nowMs: () -> Int64
         /// Evict one list from the on-device cache (3.2 delete). Defaulted so
         /// pre-3.2 `Environment` constructions stay source-compatible.
         var removeCached: (String, String) -> Void = { _, _ in }
+        /// Every list the author has on the given relays.
+        var fetchLists: ([String], String) async -> [NostrEvent] = { relays, author in
+            await RelayPool.queryDetailed(
+                relays: relays,
+                filter: NostrFilter(kinds: [RecipeBookmarkRepository.listKind], authors: [author], limit: 256),
+                timeout: RecipeBookmarkRepository.confirmTimeout,
+                waitForAllRelays: true
+            ).events
+        }
     }
 
     static let shared = RecipeBookmarkRepository(env: .production)
 
+    /// The account every list below belongs to; nil when signed out.
+    private(set) var owner: String?
     private(set) var lists: [CookbookList] = []
     private(set) var bookmarkedCoordinates: Set<String> = []
-    private(set) var isLoading = false
+    private var loadingAuthors: Set<String> = []
+    var isLoading: Bool { owner.map(loadingAuthors.contains) ?? false }
 
     /// True once ``load(pubkey:)`` has completed, whatever the list count —
     /// so a tab re-entry (`.task` re-run) does not re-issue an identical
@@ -116,10 +136,12 @@ final class RecipeBookmarkRepository {
 
     private let env: Environment
     private var listsByDTag: [String: NostrEvent] = [:]
+    /// Keyed by `address(_:_:)`, like the stamps below.
     private var lastUnconfirmedCheckMs: [String: Int64] = [:]
 
-    /// d-tags deleted this session, mapped to the kind-5's `created_at`, so a
+    /// Lists deleted this session, mapped to the kind-5's `created_at`, so a
     /// laggard relay (or the cache) cannot resurrect a deleted collection.
+    /// Kept across account switches, so switching back can't resurrect one either.
     /// A strictly newer republish of the address revives it — Android
     /// `applyEvent`'s unmark path.
     private var deletedListStamps: [String: Int] = [:]
@@ -128,7 +150,9 @@ final class RecipeBookmarkRepository {
     /// The save button shows pending from this; it must not flip filled state
     /// until ``bookmarkedCoordinates`` / ``lists`` update after a successful
     /// write. Observation publishes the change.
-    private(set) var isWriting = false
+    /// Per account, so one account's unfinished write never blocks another's.
+    var isWriting: Bool { owner.map(writingAuthors.contains) ?? false }
+    private var writingAuthors: Set<String> = []
 
     init(env: Environment) {
         self.env = env
@@ -372,15 +396,37 @@ final class RecipeBookmarkRepository {
         return out
     }
 
-    // MARK: - Read
+    // MARK: - Account
 
-    func paintFromCache(pubkey: String) {
+    /// Make `pubkey` the owner of the lists in memory, clearing another
+    /// account's. Does nothing when it already is.
+    func activate(pubkey: String) {
         let author = pubkey.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !author.isEmpty else {
             reset()
             return
         }
-        for event in env.cachedLists(author) {
+        guard author != owner else { return }
+        clearLists()
+        owner = author
+    }
+
+    private func clearLists() {
+        listsByDTag.removeAll()
+        hasLoaded = false
+        lists = []
+        bookmarkedCoordinates = []
+        lastWriteError = nil
+    }
+
+    nonisolated private static func address(_ author: String, _ dTag: String) -> String { "\(author):\(dTag)" }
+
+    // MARK: - Read
+
+    func paintFromCache(pubkey: String) {
+        activate(pubkey: pubkey)
+        guard let owner else { return }
+        for event in env.cachedLists(owner) where event.pubkey == owner {
             applyEvent(event)
         }
     }
@@ -391,31 +437,32 @@ final class RecipeBookmarkRepository {
             reset()
             return
         }
-        isLoading = true
-        defer { isLoading = false }
+        loadingAuthors.insert(author)
+        defer { loadingAuthors.remove(author) }
         paintFromCache(pubkey: author)
-        let relays = await env.readRelays()
-        let result = await RelayPool.queryDetailed(
-            relays: relays,
-            filter: NostrFilter(kinds: [Self.listKind], authors: [author], limit: 256),
-            timeout: Self.confirmTimeout,
-            waitForAllRelays: true
-        )
-        for event in result.events {
+        let events = await env.fetchLists(env.readRelays(author), author)
+        for event in events where event.pubkey == author {
             applyEvent(event)
         }
-        hasLoaded = true
+        if owner == author { hasLoaded = true }
     }
 
+    /// Take in a list. One that isn't the owner's (a load or a write that
+    /// outlived an account switch) goes to its author's cache, never to memory.
     func applyEvent(_ event: NostrEvent) {
         guard event.kind == Self.listKind, Self.isRecipeList(event) else { return }
         guard let dTag = Self.dTagOf(event) else { return }
-        if let stamp = deletedListStamps[dTag] {
+        let address = Self.address(event.pubkey, dTag)
+        if let stamp = deletedListStamps[address] {
             // The address was deleted this session: copies at or before the
             // kind-5's stamp are the deleted version; a strictly newer
             // republish revives the address (Android's unmark path).
             guard event.createdAt > stamp else { return }
-            deletedListStamps.removeValue(forKey: dTag)
+            deletedListStamps.removeValue(forKey: address)
+        }
+        guard event.pubkey == owner else {
+            env.persist(event)
+            return
         }
         if let current = listsByDTag[dTag], !Self.isNewerReplaceable(event, than: current) { return }
         listsByDTag[dTag] = event
@@ -436,16 +483,12 @@ final class RecipeBookmarkRepository {
         return lists.first(where: { $0.dTag == dTag })?.coordinates.contains(coord) ?? false
     }
 
+    /// Signed out: forget everything. Writes already running finish on their own.
     func reset() {
-        listsByDTag.removeAll()
+        clearLists()
+        owner = nil
         lastUnconfirmedCheckMs.removeAll()
         deletedListStamps.removeAll()
-        isLoading = false
-        hasLoaded = false
-        lists = []
-        bookmarkedCoordinates = []
-        lastWriteError = nil
-        isWriting = false
     }
 
     // MARK: - Write
@@ -486,13 +529,12 @@ final class RecipeBookmarkRepository {
         guard !trimmed.isEmpty, let keypair else { return nil }
         let dTag = Self.slugify(trimmed)
         guard !dTag.isEmpty, dTag != Self.defaultListDTag else { return nil }
-        guard !isWriting else { return nil }
-        isWriting = true
-        defer { isWriting = false }
         let author = keypair.pubkey
+        guard beginWrite(author) else { return nil }
+        defer { writingAuthors.remove(author) }
         let (base, absenceConfirmed) = await resolveCarryForward(author: author, dTag: dTag)
         if base == nil && !absenceConfirmed {
-            lastWriteError = Self.writeUnconfirmedMessage
+            setWriteError(Self.writeUnconfirmedMessage, author: author)
             return nil
         }
         var nextCoords = base.map { Self.parseCoordinates($0) } ?? []
@@ -509,12 +551,12 @@ final class RecipeBookmarkRepository {
             nextCoords: nextCoords
         )
         do {
-            let signed = try await env.sign(Self.listKind, tags, base?.content ?? "")
+            let signed = try await env.sign(keypair, Self.listKind, tags, base?.content ?? "")
             applyEvent(signed)
             await env.publish(signed)
             return dTag
         } catch {
-            lastWriteError = error.localizedDescription
+            setWriteError(error.localizedDescription, author: author)
             return nil
         }
     }
@@ -528,9 +570,8 @@ final class RecipeBookmarkRepository {
     func renameList(dTag: String, newTitle: String, keypair: Keypair?) async -> Bool {
         let trimmed = newTitle.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, dTag != Self.defaultListDTag, let keypair else { return false }
-        guard !isWriting else { return false }
-        isWriting = true
-        defer { isWriting = false }
+        guard beginWrite(keypair.pubkey) else { return false }
+        defer { writingAuthors.remove(keypair.pubkey) }
         guard let base = await resolveExistingList(author: keypair.pubkey, dTag: dTag) else {
             return false
         }
@@ -542,16 +583,15 @@ final class RecipeBookmarkRepository {
             nextCoords: Self.parseCoordinates(base),
             newTitle: trimmed
         )
-        return await signAndPublishList(tags: tags, content: base.content)
+        return await signAndPublishList(tags: tags, content: base.content, keypair: keypair)
     }
 
     /// Set or clear (`nil` / blank) the `summary` tag. Allowed on the
     /// default Saved list — the web only locks the default's title.
     func setListDescription(dTag: String, summary: String?, keypair: Keypair?) async -> Bool {
         guard let keypair else { return false }
-        guard !isWriting else { return false }
-        isWriting = true
-        defer { isWriting = false }
+        guard beginWrite(keypair.pubkey) else { return false }
+        defer { writingAuthors.remove(keypair.pubkey) }
         guard let base = await resolveExistingList(author: keypair.pubkey, dTag: dTag) else {
             return false
         }
@@ -563,7 +603,7 @@ final class RecipeBookmarkRepository {
             nextCoords: Self.parseCoordinates(base),
             newSummary: .some(summary)
         )
-        return await signAndPublishList(tags: tags, content: base.content)
+        return await signAndPublishList(tags: tags, content: base.content, keypair: keypair)
     }
 
     /// Set or clear (`nil` / blank) the `cover` tag — a member recipe's
@@ -573,9 +613,8 @@ final class RecipeBookmarkRepository {
     /// aborts with nothing signed. Allowed on the default Saved list.
     func setListCover(dTag: String, coverCoord: String?, keypair: Keypair?) async -> Bool {
         guard let keypair else { return false }
-        guard !isWriting else { return false }
-        isWriting = true
-        defer { isWriting = false }
+        guard beginWrite(keypair.pubkey) else { return false }
+        defer { writingAuthors.remove(keypair.pubkey) }
         guard let base = await resolveExistingList(author: keypair.pubkey, dTag: dTag) else {
             return false
         }
@@ -590,7 +629,7 @@ final class RecipeBookmarkRepository {
             nextCoords: coords,
             newCover: .some(trimmed?.isEmpty == true ? nil : trimmed)
         )
-        return await signAndPublishList(tags: tags, content: base.content)
+        return await signAndPublishList(tags: tags, content: base.content, keypair: keypair)
     }
 
     /// Delete a named collection — a real NIP-09 **kind-5 tombstone**, not a
@@ -603,10 +642,9 @@ final class RecipeBookmarkRepository {
     /// relays cannot resurrect it; a strictly newer republish revives it.
     func deleteList(dTag: String, keypair: Keypair?) async -> Bool {
         guard dTag != Self.defaultListDTag, let keypair else { return false }
-        guard !isWriting else { return false }
-        isWriting = true
-        defer { isWriting = false }
         let author = keypair.pubkey
+        guard beginWrite(author) else { return false }
+        defer { writingAuthors.remove(author) }
         guard let base = await resolveExistingList(author: author, dTag: dTag) else {
             return false
         }
@@ -616,16 +654,18 @@ final class RecipeBookmarkRepository {
             ["k", String(Self.listKind)],
         ]
         do {
-            let signed = try await env.sign(Nip09.kindDeletion, tags, "")
-            deletedListStamps[dTag] = signed.createdAt
-            listsByDTag.removeValue(forKey: dTag)
+            let signed = try await env.sign(keypair, Nip09.kindDeletion, tags, "")
+            deletedListStamps[Self.address(author, dTag)] = signed.createdAt
             env.removeCached(author, dTag)
-            publishListsState()
+            if owner == author {
+                listsByDTag.removeValue(forKey: dTag)
+                publishListsState()
+            }
             await env.publish(signed)
-            lastWriteError = nil
+            setWriteError(nil, author: author)
             return true
         } catch {
-            lastWriteError = error.localizedDescription
+            setWriteError(error.localizedDescription, author: author)
             return false
         }
     }
@@ -638,19 +678,19 @@ final class RecipeBookmarkRepository {
     private func resolveExistingList(author: String, dTag: String) async -> NostrEvent? {
         let (base, absenceConfirmed) = await resolveCarryForward(author: author, dTag: dTag)
         if let base { return base }
-        if !absenceConfirmed { lastWriteError = Self.writeUnconfirmedMessage }
+        if !absenceConfirmed { setWriteError(Self.writeUnconfirmedMessage, author: author) }
         return nil
     }
 
-    private func signAndPublishList(tags: [[String]], content: String) async -> Bool {
+    private func signAndPublishList(tags: [[String]], content: String, keypair: Keypair) async -> Bool {
         do {
-            let signed = try await env.sign(Self.listKind, tags, content)
+            let signed = try await env.sign(keypair, Self.listKind, tags, content)
             applyEvent(signed)
             await env.publish(signed)
-            lastWriteError = nil
+            setWriteError(nil, author: keypair.pubkey)
             return true
         } catch {
-            lastWriteError = error.localizedDescription
+            setWriteError(error.localizedDescription, author: keypair.pubkey)
             return false
         }
     }
@@ -677,21 +717,23 @@ final class RecipeBookmarkRepository {
         seedTitleIfNew: String?,
         keypair: Keypair?
     ) async -> Bool {
-        guard keypair != nil else { return isCoordInList(dTag, coord) }
-        guard !isWriting else { return isCoordInList(dTag, coord) }
-        isWriting = true
-        defer { isWriting = false }
-        let author = keypair!.pubkey
+        guard let keypair else { return isCoordInList(dTag, coord) }
+        let author = keypair.pubkey
+        func isSaved() -> Bool {
+            knownList(author: author, dTag: dTag).map { Self.parseCoordinates($0).contains(coord) } ?? false
+        }
+        guard beginWrite(author) else { return isSaved() }
+        defer { writingAuthors.remove(author) }
         let (base, absenceConfirmed) = await resolveCarryForward(author: author, dTag: dTag)
         // The hidden gate needs the carry-forward truth, not the in-memory
-        // fill: on a cold session `isCoordInList` is false even when the
+        // fill: on a cold session memory has no list even when the
         // relay list already holds the coordinate, and feeding that to the
         // gate turned a toggle-off into a refused "add". Unsave of an
         // already-stored hidden coordinate must stay allowed — the gate's
         // own contract — so it runs after the resolve, like every other
         // membership decision in this type.
         let currentlySaved = base.map { Self.parseCoordinates($0).contains(coord) }
-            ?? isCoordInList(dTag, coord)
+            ?? isSaved()
         if Self.shouldRefuseHiddenAdd(
             coordinate: coord,
             currentlySaved: currentlySaved,
@@ -710,34 +752,53 @@ final class RecipeBookmarkRepository {
         case .noOp(let membership):
             return membership
         case .rejectedUnconfirmed:
-            lastWriteError = Self.writeUnconfirmedMessage
-            return isCoordInList(dTag, coord)
+            setWriteError(Self.writeUnconfirmedMessage, author: author)
+            return isSaved()
         case .publish(let tags, let content, let membership):
             do {
-                let signed = try await env.sign(Self.listKind, tags, content)
+                let signed = try await env.sign(keypair, Self.listKind, tags, content)
                 applyEvent(signed)
                 await env.publish(signed)
-                lastWriteError = nil
+                setWriteError(nil, author: author)
                 return membership
             } catch {
-                lastWriteError = error.localizedDescription
-                return isCoordInList(dTag, coord)
+                setWriteError(error.localizedDescription, author: author)
+                return isSaved()
             }
         }
     }
 
     // MARK: - Internals
 
+    /// One write at a time per account. The first write after launch can come
+    /// before any read, so it also claims an unowned repository.
+    private func beginWrite(_ author: String) -> Bool {
+        if owner == nil { activate(pubkey: author) }
+        return writingAuthors.insert(author).inserted
+    }
+
+    /// Only the owner's own errors are shown.
+    private func setWriteError(_ message: String?, author: String) {
+        if owner == author { lastWriteError = message }
+    }
+
+    /// This author's list from memory or the on-device cache. Never a list
+    /// signed by anyone else.
+    private func knownList(author: String, dTag: String) -> NostrEvent? {
+        let list = (owner == author ? listsByDTag[dTag] : nil) ?? env.cachedList(author, dTag)
+        return list?.pubkey == author ? list : nil
+    }
+
     /// Memory, then on-device cache, then the bounded relay check. A nil
     /// base with `absenceConfirmed == false` is the overwrite hazard —
     /// callers must not sign.
     private func resolveCarryForward(author: String, dTag: String) async -> (NostrEvent?, Bool) {
-        if let local = listsByDTag[dTag] ?? env.cachedList(author, dTag) {
+        if let local = knownList(author: author, dTag: dTag) {
             return (local, false)
         }
         switch await confirmList(author: author, dTag: dTag) {
         case .found(let event):
-            return (event, false)
+            return event.pubkey == author ? (event, false) : (nil, false)
         case .confirmedAbsent:
             return (nil, true)
         case .unconfirmed:
@@ -746,18 +807,19 @@ final class RecipeBookmarkRepository {
     }
 
     private func confirmList(author: String, dTag: String) async -> RelayListCheck {
-        if let last = lastUnconfirmedCheckMs[dTag],
+        let address = Self.address(author, dTag)
+        if let last = lastUnconfirmedCheckMs[address],
            env.nowMs() - last < Int64(Self.confirmRetryCooldown * 1000) {
             return .unconfirmed
         }
         let check = await env.confirmList(author, dTag)
-        if case .found(let event) = check {
+        if case .found(let event) = check, event.pubkey == author {
             applyEvent(event)
         }
         if case .unconfirmed = check {
-            lastUnconfirmedCheckMs[dTag] = env.nowMs()
+            lastUnconfirmedCheckMs[address] = env.nowMs()
         } else {
-            lastUnconfirmedCheckMs.removeValue(forKey: dTag)
+            lastUnconfirmedCheckMs.removeValue(forKey: address)
         }
         return check
     }
@@ -834,18 +896,15 @@ extension RecipeBookmarkRepository.Environment {
             persist: { event in
                 RecipeBookmarkCache.upsert(event)
             },
-            sign: { kind, tags, content in
-                guard let keypair = NostrKey.load() else {
-                    throw Signer.SignerError.localKeyMissing
-                }
-                return try await Signer.sign(keypair: keypair, kind: kind, tags: tags, content: content)
+            sign: { keypair, kind, tags, content in
+                try await Signer.sign(keypair: keypair, kind: kind, tags: tags, content: content)
             },
             publish: { event in
                 let writes = await RelayListRepository.shared.getWriteRelays(event.pubkey)
                 _ = await RelayPool.publish(event: event, to: writes, timeout: 8)
             },
-            readRelays: {
-                await RecipeBookmarkRepository.productionReadRelays(for: NostrKey.load()?.pubkey ?? "")
+            readRelays: { author in
+                await RecipeBookmarkRepository.productionReadRelays(for: author)
             },
             nowMs: {
                 Int64(Date().timeIntervalSince1970 * 1000)

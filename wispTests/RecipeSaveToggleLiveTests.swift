@@ -186,7 +186,7 @@ struct RecipeSaveToggleLiveTests {
                 cachedList: { _, _ in nil },
                 cachedLists: { _ in [] },
                 persist: { _ in },
-                sign: { kind, tags, content in
+                sign: { _, kind, tags, content in
                     let event = try await Signer.sign(
                         keypair: self.keypair,
                         kind: kind,
@@ -200,7 +200,7 @@ struct RecipeSaveToggleLiveTests {
                     self.published.append(event)
                     _ = await RelayPool.publish(event: event, to: self.relays, timeout: 12)
                 },
-                readRelays: { self.relays },
+                readRelays: { _ in self.relays },
                 nowMs: { Int64(Date().timeIntervalSince1970 * 1000) }
             )
         }
