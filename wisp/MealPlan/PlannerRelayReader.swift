@@ -24,15 +24,18 @@ nonisolated struct PlannerRelays: Equatable {
 
     /// `writeRelays` is the cook's own list, empty when there is none.
     init(writeRelays: [String]) {
+        let defaults = Self.clean(RelayDefaults.defaults)
+        let list = Self.clean(writeRelays)
+        own = list.isEmpty ? defaults : list
+        extra = defaults.filter { !own.contains($0) }
+    }
+
+    /// Usable addresses, each once, without pantry.
+    static func clean(_ urls: [String]) -> [String] {
         var seen = Set<String>()
-        func clean(_ urls: [String]) -> [String] {
-            PlannerLogic.writeTargets(urls, excluding: Set(RelayDefaults.members))
-                .compactMap(RelayUrlValidator.normalize)
-                .filter { seen.insert($0).inserted }
-        }
-        let list = clean(writeRelays)
-        own = list.isEmpty ? clean(RelayDefaults.defaults) : list
-        extra = clean(RelayDefaults.defaults)
+        return PlannerLogic.writeTargets(urls, excluding: Set(RelayDefaults.members))
+            .compactMap(RelayUrlValidator.normalize)
+            .filter { seen.insert($0).inserted }
     }
 
     /// These refuse kind 30078, so having none proves nothing. nostr.wine takes it
@@ -134,7 +137,8 @@ struct PlannerClock {
     )
 }
 
-/// The socket side of a read, replaceable in tests.
+/// The socket side of a read, replaceable in tests. The planner only needs one
+/// filter per request.
 struct PlannerRelayTransport {
     var subscribe: (_ subId: String, _ relays: [String], _ filter: NostrFilter, _ sink: RelaySink) async -> Void
     /// Which of the subscription's relays have an open connection right now.
@@ -142,34 +146,14 @@ struct PlannerRelayTransport {
     var unsubscribe: (_ subId: String) async -> Void
 
     static let live = PlannerRelayTransport(
-        subscribe: { subId, relays, filter, sink in
-            let req = "[\"REQ\",\"\(subId)\",\(filter.toJSON())]"
-            await RelayConnectionPool.shared.register(
-                subId: subId, relays: relays.compactMap(RelayPool.wsURL).map { (url: $0, req: req) }, sink: sink
-            )
-        },
-        connected: { await RelayConnectionPool.shared.openRelays(subId: $0) },
-        unsubscribe: { await RelayConnectionPool.shared.deregister(subId: $0) }
+        subscribe: { await RelayReadTransport.live.subscribe($0, $1, [$2], $3) },
+        connected: RelayReadTransport.live.connected,
+        unsubscribe: RelayReadTransport.live.unsubscribe
     )
 }
 
-/// Reads the cook's meal-plan records for some weeks, following each relay by
-/// itself. `RelayPool.query` can't be used: it doesn't say which relay sent what,
-/// and ignores refusals.
+/// Reads the cook's meal-plan records for some weeks with `RelayReader`.
 struct PlannerRelayReader {
-
-    /// From web `ownRecords.ts`.
-    enum Timing {
-        /// A relay that isn't connected by now has failed.
-        static let connect: TimeInterval = 4
-        /// A connected relay that sends nothing for this long has failed.
-        static let silence: TimeInterval = 10
-        /// Once the read is complete, how long the rest get: connected, or not.
-        static let slowGrace: TimeInterval = 3
-        static let downGrace: TimeInterval = 1
-        static let extraGrace: TimeInterval = 1
-        static let poll: TimeInterval = 0.05
-    }
 
     var transport: PlannerRelayTransport = .live
     var clock: PlannerClock = .live
@@ -178,146 +162,30 @@ struct PlannerRelayReader {
     /// relay, and names those that went silent: one may hold something the others
     /// don't.
     func read(weeks: [String], author: String, relays: PlannerRelays, everyRelay: Bool) async -> [String: PlannerWeekRead] {
-        let inbox = Inbox()
-        let subId = "mp-" + String(UUID().uuidString.prefix(8)).lowercased()
+        let transport = transport
+        let reader = RelayReader(
+            transport: RelayReadTransport(
+                subscribe: { subId, relays, filters, sink in
+                    for filter in filters { await transport.subscribe(subId, relays, filter, sink) }
+                },
+                connected: transport.connected,
+                unsubscribe: transport.unsubscribe
+            ),
+            clock: clock
+        )
         let filter = NostrFilter(
             kinds: [MealPlanEvents.kind], authors: [author], dTags: weeks.map(MealPlanWeek.dTag(for:))
         )
-        let sink = RelaySink(
-            onEvent: { event, relay in inbox.add(relay, .event(event)) },
-            onEose: { relay in inbox.add(relay, .eose) },
-            onClosed: { relay, _ in inbox.add(relay, .refused) },
-            onAuth: { relay in inbox.add(relay, .login) }
+        let reads = await reader.read(
+            weeks, prefix: "mp", filters: [filter], relays: relays, everyRelay: everyRelay,
+            item: { $0.pubkey == author ? MealPlanEvents.weekId(of: $0) : nil }
         )
-        await transport.subscribe(subId, relays.own + relays.extra, filter, sink)
-
-        let started = clock.now()
-        var states: [String: RelayState] = [:]
-        for url in relays.own + relays.extra { states[url] = RelayState(lastHeard: started) }
-        var newest: [String: NostrEvent] = [:]
-        var checked: [String: Bool] = [:]
-
-        func reads(_ week: String) -> [PlannerRelayRead] {
-            relays.own.map { url in
-                PlannerRelayRead(url: url, done: states[url]?.done == true, found: states[url]?.found.contains(week) == true)
-            }
-        }
-
-        var graceEnds: TimeInterval?
-        var ownEnded: TimeInterval?
-
-        while !Task.isCancelled {
-            let open = await transport.connected(subId)
-            let now = clock.now()
-
-            for message in inbox.drain() {
-                guard var state = states[message.relay] else { continue }
-                state.lastHeard = now
-                state.connected = true
-                switch message.kind {
-                case .event(let event):
-                    state.wantsLogin = false
-                    if let week = MealPlanEvents.weekId(of: event), weeks.contains(week), event.pubkey == author {
-                        // The relay pool doesn't check signatures.
-                        let valid = checked[event.id + event.sig] ?? event.hasValidSignature()
-                        checked[event.id + event.sig] = valid
-                        if valid {
-                            state.found.insert(week)
-                            if PlannerLogic.isNewer(event, than: newest[week]) { newest[week] = event }
-                        }
-                    }
-                case .eose:
-                    state.done = true
-                    state.wantsLogin = false
-                case .refused:
-                    state.failed = true
-                case .login:
-                    state.wantsLogin = true
-                }
-                states[message.relay] = state
-            }
-
-            for (url, var state) in states where state.pending {
-                if open.contains(url), !state.connected {
-                    state.connected = true
-                    state.lastHeard = now
-                }
-                if !state.connected {
-                    state.failed = now - started >= Timing.connect
-                } else if now - state.lastHeard >= Timing.silence {
-                    state.failed = true
-                    // Asked for a login it didn't get: that's a refusal.
-                    state.silent = !state.wantsLogin
-                }
-                states[url] = state
-            }
-
-            if ownEnded == nil {
-                let pending = relays.own.filter { states[$0]?.pending == true }
-                let waiting = pending.contains { states[$0]?.connected == true }
-                if pending.isEmpty {
-                    ownEnded = now
-                } else if let ends = graceEnds {
-                    if now >= ends {
-                        graceEnds = nil
-                        // One may have started sending records, or connected, since.
-                        if weeks.allSatisfy({ PlannerRelays.isComplete(reads($0)) }), !(everyRelay && waiting) {
-                            ownEnded = now
-                        }
-                    }
-                } else if weeks.allSatisfy({ PlannerRelays.isComplete(reads($0)) }), !(everyRelay && waiting) {
-                    graceEnds = now + (waiting ? Timing.slowGrace : Timing.downGrace)
-                }
-            }
-            if let ownEnded, now - ownEnded >= Timing.extraGrace
-                || !relays.extra.contains(where: { states[$0]?.pending == true }) { break }
-
-            try? await clock.sleep(Timing.poll)
-        }
-        await transport.unsubscribe(subId)
-
-        let trusted = !Task.isCancelled
-        let unfinished = Set(relays.own.filter { states[$0]?.done != true })
-        let silent = unfinished.filter { states[$0]?.silent == true }
-        return Dictionary(uniqueKeysWithValues: weeks.map { week in
-            let own = reads(week)
-            return (week, PlannerWeekRead(
-                event: newest[week],
-                complete: trusted && PlannerRelays.isComplete(own),
-                foundOnOwn: own.contains(where: \.found),
-                unfinished: unfinished,
-                silent: silent
-            ))
-        })
-    }
-
-    private struct RelayState {
-        var lastHeard: TimeInterval
-        var connected = false
-        var done = false
-        var failed = false
-        var silent = false
-        var wantsLogin = false
-        var found: Set<String> = []
-        var pending: Bool { !done && !failed }
-    }
-
-    /// Collects what relays send, from their own threads.
-    private nonisolated final class Inbox: @unchecked Sendable {
-        enum Kind { case event(NostrEvent), eose, refused, login }
-
-        private let lock = NSLock()
-        private var messages: [(relay: String, kind: Kind)] = []
-
-        func add(_ relay: String, _ kind: Kind) {
-            lock.lock(); defer { lock.unlock() }
-            messages.append((relay, kind))
-        }
-
-        func drain() -> [(relay: String, kind: Kind)] {
-            lock.lock(); defer { lock.unlock() }
-            defer { messages.removeAll() }
-            return messages
+        return reads.mapValues { read in
+            PlannerWeekRead(
+                event: read.events.reduce(nil) { PlannerLogic.isNewer($1, than: $0) ? $1 : $0 },
+                complete: read.complete, foundOnOwn: read.foundOnOwn,
+                unfinished: read.unfinished, silent: read.silent
+            )
         }
     }
 }

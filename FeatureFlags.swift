@@ -73,6 +73,11 @@ enum FeatureFlags {
     /// (`POST /api/nourish`) is deferred (build-doc item 15).
     static let nourishEnabled: Bool = true
 
+    /// Recipe packs: a "Recipes | Packs" switch on the Recipes tab, with Discover,
+    /// Mine and Saved. Read-only and free. While `false` there's no switch, no pack
+    /// request, and the Recipes tab is as it was.
+    static let recipePacksEnabled: Bool = false
+
     /// Cheffy chat (Concern C-E) — member-gated `POST /api/zappy` behind
     /// NIP-98. **US storefront only (Guideline 2.1(b) / 3.1.3(b))**: App
     /// Review's inquiry of 2026-10-26 asked which paid features the app

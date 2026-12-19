@@ -31,6 +31,14 @@ struct RecipeFeedView: View {
     @Environment(\.horizontalSizeClass) private var sizeClass
     @State private var showMoreTags = false
 
+    /// Recipes | Packs, behind `FeatureFlags.recipePacksEnabled`.
+    private enum Section: String, CaseIterable { case recipes = "Recipes", packs = "Packs" }
+
+    private let packsEnabled: Bool
+    private let packsEnv: RecipePacksEnvironment
+    @State private var section = Section.recipes
+    @State private var packs: RecipePacksSession
+
     init(
         keypair: Keypair,
         path: Binding<NavigationPath>,
@@ -40,7 +48,9 @@ struct RecipeFeedView: View {
         onCheffy: (() -> Void)? = nil,
         onGadgets: (() -> Void)? = nil,
         gadgetsActive: Bool = false,
-        viewModel: RecipeFeedViewModel? = nil
+        viewModel: RecipeFeedViewModel? = nil,
+        packsEnabled: Bool = FeatureFlags.recipePacksEnabled,
+        packsEnv: RecipePacksEnvironment? = nil
     ) {
         self.keypair = keypair
         self._path = path
@@ -51,6 +61,10 @@ struct RecipeFeedView: View {
         self.onGadgets = onGadgets
         self.gadgetsActive = gadgetsActive
         self.viewModel = viewModel ?? RecipeFeedViewModel()
+        self.packsEnabled = packsEnabled
+        let packsEnv = packsEnv ?? .live
+        self.packsEnv = packsEnv
+        _packs = State(initialValue: RecipePacksSession(env: packsEnv))
     }
 
     /// Android's Intelligence glyph — the atom, tinted like its siblings in
@@ -67,7 +81,7 @@ struct RecipeFeedView: View {
     }
 
     var body: some View {
-        content
+        sections
             .background(Color.wispBackground)
             .wispTopHeader { header }
             .toolbar(.hidden, for: .navigationBar)
@@ -75,6 +89,54 @@ struct RecipeFeedView: View {
             .sheet(isPresented: $showMoreTags) {
                 allCategoriesSheet
             }
+    }
+
+    /// The recipe grid stays in place behind Packs, so it keeps its scroll position.
+    @ViewBuilder
+    private var sections: some View {
+        if packsEnabled {
+            ZStack {
+                content
+                    .opacity(section == .recipes ? 1 : 0)
+                    .allowsHitTesting(section == .recipes)
+                    .accessibilityHidden(section != .recipes)
+                if section == .packs, let model = packs.model, model.pubkey == keypair.pubkey {
+                    RecipePacksView(model: model, env: packsEnv)
+                }
+            }
+            .onChange(of: keypair.pubkey, initial: true) { _, pubkey in packs.accountChanged(to: pubkey) }
+            .navigationDestination(for: RecipePackRoute.self) { route in
+                RecipePackView(route: route, reader: keypair.pubkey, env: packsEnv)
+            }
+        } else {
+            content
+        }
+    }
+
+    private var sectionSwitch: some View {
+        HStack(spacing: 8) {
+            ForEach(Section.allCases, id: \.self) { item in
+                Button {
+                    section = item
+                } label: {
+                    Text(item.rawValue)
+                        .font(PackFont.body.weight(.medium))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.6)
+                        .foregroundStyle(section == item ? Color.wispBackground : Color.wispOnSurface)
+                        .padding(.horizontal, 14)
+                        .frame(maxWidth: .infinity, minHeight: 36)
+                        .background(
+                            section == item ? Color.wispPrimary : Color.wispSurfaceVariant.opacity(0.6), in: Capsule()
+                        )
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(section == item ? [.isSelected] : [])
+                .accessibilityIdentifier("recipes-section-\(item.rawValue.lowercased())")
+            }
+        }
     }
 
     private var header: some View {
@@ -144,7 +206,8 @@ struct RecipeFeedView: View {
                     }
                 }
             }
-            categoryChips
+            if packsEnabled { sectionSwitch }
+            if section == .recipes { categoryChips }
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 8)
