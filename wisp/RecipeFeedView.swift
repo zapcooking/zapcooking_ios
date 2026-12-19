@@ -313,14 +313,10 @@ struct RecipeFeedView: View {
     private var recipeGrid: some View {
         ScrollView {
             LazyVGrid(columns: columns, spacing: 12) {
-                ForEach(Array(viewModel.events.enumerated()), id: \.element.id) { index, event in
+                ForEach(viewModel.events, id: \.id) { event in
                     RecipeCardView(event: event)
-                        .onAppear {
-                            viewModel.loadMoreIfNeeded(
-                                currentIndex: index,
-                                total: viewModel.events.count
-                            )
-                        }
+                        .onAppear { viewModel.tileAppeared(event) }
+                        .onDisappear { viewModel.tileDisappeared(event) }
                 }
                 if viewModel.isLoading {
                     RecipePosterSkeleton()

@@ -60,7 +60,19 @@ import Observation
 final class RecipeRepository {
 
     /// Deduped recipe events, newest first. The feed renders this directly.
-    private(set) var recipes: [NostrEvent] = []
+    private(set) var recipes: [NostrEvent] = [] {
+        didSet { recipesVersion += 1 }
+    }
+
+    /// Bumped whenever ``recipes`` is set, so the Recipes tab can tell whether
+    /// the order it worked out is still current without comparing the lists.
+    @ObservationIgnored private(set) var recipesVersion = 0
+
+    /// How many load-more pages have finished (a cancelled one hasn't), and
+    /// whether the last added any recipe, shown or not. A relay that never
+    /// answered doesn't stop a page finishing.
+    @ObservationIgnored private(set) var finishedPages = 0
+    @ObservationIgnored private(set) var lastPageAddedRecipes = false
 
     private(set) var isLoading = false
 
@@ -167,6 +179,9 @@ final class RecipeRepository {
     /// inject a no-op; production enqueues through `EventPersistQueue`.
     @ObservationIgnored private let persist: ([NostrEvent]) -> Void
 
+    /// The main feed's relay query. Tests inject pages; nil asks the union.
+    @ObservationIgnored private let fetchFeed: ((NostrFilter) async -> [NostrEvent])?
+
     static let shared = RecipeRepository(
         seedCache: { await EventStore.shared.seedRecipes() },
         persist: { events in
@@ -188,7 +203,8 @@ final class RecipeRepository {
         isMuted: (@MainActor (String) -> Bool)? = nil,
         isReported: (@MainActor (NostrEvent) -> Bool)? = nil,
         seedCache: (() async -> [NostrEvent])? = nil,
-        persist: (([NostrEvent]) -> Void)? = nil
+        persist: (([NostrEvent]) -> Void)? = nil,
+        fetchFeed: ((NostrFilter) async -> [NostrEvent])? = nil
     ) {
         self.relays = relays
         self.format = format ?? RecipeFormats.primary
@@ -196,6 +212,7 @@ final class RecipeRepository {
         self.isReported = isReported ?? { ReportedContent.shared.isHidden($0) }
         self.seedCache = seedCache ?? { [] }
         self.persist = persist ?? { _ in }
+        self.fetchFeed = fetchFeed
     }
 
     // MARK: - Coordinate
@@ -370,17 +387,27 @@ final class RecipeRepository {
         // rule. The default breaks shortly after the FIRST relay's EOSE, which
         // on a union whose coverage is uneven by design turns "one fast relay
         // answered" into the entire feed.
-        let events = await RelayPool.query(
-            relays: relays,
-            filter: filter,
-            timeout: 12,
-            waitForAllRelays: true
-        )
+        let events: [NostrEvent]
+        if let fetchFeed {
+            events = await fetchFeed(filter)
+        } else {
+            events = await RelayPool.query(
+                relays: relays,
+                filter: filter,
+                timeout: 12,
+                waitForAllRelays: true
+            )
+        }
 
         // A cancelled job must not publish its results over a newer one.
         guard !Task.isCancelled else { return }
 
+        let heldBefore = Set(byCoordinate.keys)
         ingest(events, reset: reset)
+        if until != nil {
+            lastPageAddedRecipes = byCoordinate.keys.contains { !heldBefore.contains($0) }
+            finishedPages += 1
+        }
         persist(events.filter { !HiddenRecipes.isHidden($0) })
         hasLoaded = true
     }
