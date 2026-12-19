@@ -524,6 +524,9 @@ struct RelayLoginTests {
                 content: "hello both", createdAt: Int(Date().timeIntervalSince1970)
             )
             startup.answers = [ofA, mention]
+            // The phone's store outlives a run, so a failed one would fail every run after it.
+            let authors = [a.pubkey, b.pubkey, mention.pubkey]
+            for author in authors { await EventStore.shared.removeByAuthor(author) }
             // Kind 1 holds back A's own notes, 7 the notifications asked for after them.
             startup.held = [a.pubkey]
             startup.heldKind = kind
@@ -548,6 +551,7 @@ struct RelayLoginTests {
             #expect(saved.isEmpty)
             forA.stop()
             forB.stop()
+            for author in authors { await EventStore.shared.removeByAuthor(author) }
         }
     }
 
@@ -561,6 +565,7 @@ struct RelayLoginTests {
             func forget() { keys.forEach { UserDefaults.standard.removeObject(forKey: $0) } }
             forget()
             defer { forget() }
+            await EventStore.shared.removeByAuthor(a.pubkey)
             let store = NotificationRepository()
             let notifications = NotificationsViewModel(keypair: a, repo: store, requests: startup.requests)
             await notifications.start()
