@@ -214,6 +214,9 @@ final class PlannerScreenUITests: XCTestCase {
         field.tap()
         field.typeText("Popcorn")
         swipeDown()
+        // On iPad the keyboard makes the sheet taller, and the first swipe only
+        // brings it back to half height.
+        if !app.buttons["Discard changes"].waitForExistence(timeout: 3) { swipeDown() }
         XCTAssertTrue(app.buttons["Discard changes"].waitForExistence(timeout: 5), app.debugDescription)
         shoot("discard")
         app.buttons["Discard changes"].tap()

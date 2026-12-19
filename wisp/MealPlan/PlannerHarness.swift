@@ -12,7 +12,7 @@ struct PlannerHarness: View {
         /// Like `week`, with nothing saved, and the relays that know not answering.
         case savedFailed
         case savedEmpty
-        /// `PlannerSection`, going to another account some seconds after opening.
+        /// `PlannerSection`, going to another account while the recipe picker is open.
         case switching
     }
 
@@ -78,7 +78,9 @@ struct PlannerHarness: View {
             await relay.seed(store.keypair)
             ready = true
             guard scenario == .switching else { return }
-            try? await Task.sleep(for: .seconds(15))
+            // Once the picker has loaded the saved recipes.
+            while !bookmarks.hasLoaded { try? await Task.sleep(for: .milliseconds(200)) }
+            try? await Task.sleep(for: .seconds(8))
             let key = Schnorr.randomPrivkey()
             guard let pubkey = try? Schnorr.xonlyPubkey(privkey32: key) else { return }
             account = Keypair(privkey: Hex.encode(key), pubkey: Hex.encode(pubkey))
