@@ -357,7 +357,9 @@ struct RelayLoginTests {
         var heldKind: Int?
         /// What's waiting, and who each query was for and belonged to.
         private(set) var waiting = 0
-        private(set) var queries: [(about: String?, account: String?)] = []
+        private(set) var queries: [(about: String?, account: String?, kinds: [Int])] = []
+        /// Switch to B right after this many more checks pass, so during the wait that follows.
+        var checksLeft: Int?
         /// What relays have for A.
         var answers: [NostrEvent] = []
 
@@ -377,12 +379,19 @@ struct RelayLoginTests {
         /// Everything goes to the test's relay, whichever one was asked for.
         var requests: AccountRequests {
             AccountRequests(
-                isActive: { [accounts] in accounts.logins.isActive($0) },
+                isActive: { [self] in
+                    let active = accounts.logins.isActive($0)
+                    if let left = checksLeft {
+                        checksLeft = left > 1 ? left - 1 : nil
+                        if left == 1 { accounts.open(accounts.b) }
+                    }
+                    return active
+                },
                 readRelays: { [self] in await wait($0); return [url] },
                 writeRelays: { [self] in await wait($0); return [url] },
                 query: { [self] _, filter, _ in
                     let about = filter.authors?.first ?? filter.pTags?.first
-                    queries.append((about, RelayRequest.account))
+                    queries.append((about, RelayRequest.account, filter.kinds ?? []))
                     await wait(about, filter)
                     guard about == accounts.a.pubkey else { return [] }
                     return answers.filter { event in
@@ -539,6 +548,37 @@ struct RelayLoginTests {
             #expect(saved.isEmpty)
             forA.stop()
             forB.stop()
+        }
+    }
+
+    /// These waits read the phone's own store, so no relay answer can be held back. A refresh
+    /// checks after A's notes (1), the newest saved one (2), the backfill (3) and the polls (4).
+    @Test(arguments: [nil, 1, 3]) func notifications_aSwitchDuringARefresh_stopsIt(_ checks: Int?) async throws {
+        try await withRelay(asks: false) { _, url in
+            let startup = Startup(url: url), a = startup.accounts.a
+            let keys = ["read_relays", "read_relays_ts", "write_relays", "self_eventids", "self_event_ts", "poll_ended_ids"]
+                .map { "notif_\($0)_\(a.pubkey)" }
+            func forget() { keys.forEach { UserDefaults.standard.removeObject(forKey: $0) } }
+            forget()
+            defer { forget() }
+            let store = NotificationRepository()
+            let notifications = NotificationsViewModel(keypair: a, repo: store, requests: startup.requests)
+            await notifications.start()
+            #expect(await eventually { startup.queries.contains { $0.kinds.contains(7) } })
+            await settle()
+            let before = startup.queries.count
+            let poll = try await Signer.sign(
+                keypair: a, kind: Nip88.kindPoll, tags: [["endsAt", "200"]], content: "Soup?", createdAt: 100
+            )
+            await EventStore.shared.persist([poll])
+
+            startup.checksLeft = checks
+            await notifications.refresh()
+            #expect(startup.checksLeft == nil)
+            #expect(startup.queries.dropFirst(before).contains { $0.kinds.contains(7) } == (checks != 1))
+            #expect(store.flatItems.contains { $0.kind == .pollEnded } == (checks == nil))
+            notifications.stop()
+            await EventStore.shared.removeByAuthor(a.pubkey)
         }
     }
 
