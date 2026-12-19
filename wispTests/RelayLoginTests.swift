@@ -322,5 +322,9 @@ struct RelayLoginTests {
         #expect(await signer("wss://nos.lol", "c")?.pubkey == accounts.a.pubkey)
         accounts.open(accounts.b)
         #expect(await signer("wss://nos.lol", "c") == nil)
+        // The switch comes while the signer is being asked.
+        var checks = 0
+        let slow = LazarusRelayClient.authSigner(for: accounts.a, isActive: { _ in checks += 1; return checks == 1 })
+        #expect(await slow("wss://nos.lol", "c") == nil && checks == 2)
     }
 }
