@@ -135,6 +135,18 @@ struct PlannerSocketTests {
         #expect(await count(once: true) == 1)
     }
 
+    /// Half of the relays that keep lists must finish, so one of three isn't enough
+    /// even when it finishes twice.
+    @Test("Saved recipe lists: each relay counts once", arguments: [([2, 0, 0], false), ([1, 1, 0], true)])
+    func savedListsCountEachRelayOnce(finishes: [Int], confirmed: Bool) async throws {
+        let relays = try finishes.map { try LocalRelay(events: [], upgrades: true, finishes: $0) }
+        defer { relays.forEach { $0.stop() } }
+        var urls: [String] = []
+        for relay in relays { urls.append(await relay.start()) }
+        let fetch = await RecipeBookmarkRepository.Environment.production.fetchLists(urls, try PlannerWorld().account().pubkey)
+        #expect(fetch.confirmed == confirmed)
+    }
+
     @Test func aRelayThatNeverFinishesConnectingIsNotConnected() async throws {
         let relay = try LocalRelay(events: [], upgrades: false)
         defer { relay.stop() }

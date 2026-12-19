@@ -116,11 +116,11 @@ final class RecipeBookmarkRepository {
             let filter = NostrFilter(kinds: [RecipeBookmarkRepository.listKind], authors: [author], limit: 256)
             async let fromIndexers = RelayPool.queryDetailed(
                 relays: indexOnly, filter: filter,
-                timeout: RecipeBookmarkRepository.confirmTimeout, waitForAllRelays: true
+                timeout: RecipeBookmarkRepository.confirmTimeout, waitForAllRelays: true, eachRelayOnce: true
             )
             async let fromStoring = RelayPool.queryDetailed(
                 relays: storing, filter: filter,
-                timeout: RecipeBookmarkRepository.confirmTimeout, waitForAllRelays: true
+                timeout: RecipeBookmarkRepository.confirmTimeout, waitForAllRelays: true, eachRelayOnce: true
             )
             let (a, b) = await (fromIndexers, fromStoring)
             return ListFetch(
