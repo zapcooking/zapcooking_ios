@@ -285,6 +285,21 @@ struct RelayLoginTests {
         }
     }
 
+    /// Each account still has a request open when the next switch comes.
+    @Test func connectionsDontPileUpOverSeveralSwitches() async throws {
+        try await withRelay(asks: false) { _, url in
+            let accounts = Accounts(), pool = RelayConnectionPool(logins: accounts.logins)
+            for (i, account) in [accounts.a, accounts.b, accounts.a, accounts.b, Accounts.person(23)].enumerated() {
+                accounts.open(account)
+                await pool.accountChanged(to: account.pubkey)
+                try await request("r\(i)", on: url, for: account.pubkey, pool)
+                if i > 0 { await pool.deregister(subId: "r\(i - 1)") }
+                #expect(await pool.connectionCount == 1, "after switch \(i)")
+            }
+            await pool.deregister(subId: "r4")
+        }
+    }
+
     /// Some requests always use the same id, like the one for the mute list.
     @Test func theSameRequestForAnotherAccount_endsTheOldOne() async throws {
         try await withRelay(asks: false) { relay, url in
