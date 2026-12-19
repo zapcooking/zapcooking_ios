@@ -88,6 +88,7 @@ struct RelayLoginTests {
 
     // MARK: Two accounts
 
+    @MainActor
     private final class Accounts {
         let a = Accounts.person(21), b = Accounts.person(22)
         var active: String?
