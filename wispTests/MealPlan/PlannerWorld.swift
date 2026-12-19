@@ -134,6 +134,9 @@ final class PlannerWorld {
 
     private(set) var requests: [(relays: [String], filter: NostrFilter)] = []
     private(set) var published: [NostrEvent] = []
+    /// Counted as soon as the app asks. Cancelling doesn't reliably stop a real
+    /// publish that has started, so `published` alone would hide one sent too late.
+    private(set) var publishAttempts = 0
     private(set) var decrypted: [String] = []
     private(set) var signerRequests = 0
 
@@ -198,6 +201,7 @@ final class PlannerWorld {
             relays: { [self] _ in writeRelays.map { PlannerRelays(writeRelays: $0) } },
             reader: PlannerRelayReader(transport: transport, clock: time.clock),
             publish: { [self] event, urls in
+                publishAttempts += 1
                 await before(.publish)
                 if Task.isCancelled { return [] }
                 published.append(event)

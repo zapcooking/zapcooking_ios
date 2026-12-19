@@ -475,6 +475,8 @@ struct PlannerSavingTests {
         if moment == .beforeSaving || moment == .checking { signOut() }
         await world.time.run(60)
         #expect(out)
+        // One that had started can't be called back. Nothing starts after sign-out.
+        #expect(world.publishAttempts == (moment == .publishing ? 1 : 0))
         #expect(world.published.isEmpty)
         #expect(world.device[a.pubkey] == nil)
         #expect(session.parked.isEmpty)
