@@ -921,6 +921,12 @@ actor RelayConnectionPool {
     func register(subId: String, relays: [(url: URL, req: String)], account: String?, sink: RelaySink,
                   bypassConnectionCap: Bool = false) async -> Int {
         startReaperIfNeeded()
+        // The same id again, for another account. The old one would stay open on its
+        // own connection.
+        if let old = subToRelays[subId]?.filter({ $0.account != account }), !old.isEmpty {
+            subToRelays[subId] = nil
+            await release(subId, on: old)
+        }
         #if DEBUG
         let connsBefore = conns.count
         #endif
@@ -962,6 +968,10 @@ actor RelayConnectionPool {
             cancelledSubs.insert(subId)
             return
         }
+        await release(subId, on: relays)
+    }
+
+    private func release(_ subId: String, on relays: [Key]) async {
         for key in relays {
             if let conn = conns[key] { await conn.removeSub(id: subId) }
             let n = (relayRefCount[key] ?? 1) - 1

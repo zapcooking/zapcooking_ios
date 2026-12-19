@@ -285,6 +285,21 @@ struct RelayLoginTests {
         }
     }
 
+    /// Some requests always use the same id, like the one for the mute list.
+    @Test func theSameRequestForAnotherAccount_endsTheOldOne() async throws {
+        try await withRelay(asks: false) { relay, url in
+            let accounts = Accounts(), pool = RelayConnectionPool(logins: accounts.logins)
+            try await request("mute", on: url, for: accounts.a.pubkey, pool)
+            #expect(await eventually { !relay.values("REQ").isEmpty })
+            accounts.open(accounts.b)
+            await pool.accountChanged(to: accounts.b.pubkey)
+            try await request("mute", on: url, for: accounts.b.pubkey, pool)
+            #expect(await pool.connectionCount == 1)
+            #expect(await eventually { relay.values("REQ").count == 2 })
+            await pool.deregister(subId: "mute")
+        }
+    }
+
     // MARK: Who started it
 
     @Test func work_keepsItsAccountAfterASwitch() async {
