@@ -6,6 +6,9 @@ import SwiftUI
 /// is ever shown to another.
 struct PlannerSection: View {
     let keypair: Keypair
+    var session: PlannerSession = .shared
+    var recipes: RecipeRepository = .shared
+    var bookmarks: RecipeBookmarkRepository = .shared
     var onBrowseRecipes: () -> Void
     var onCreateRecipe: () -> Void
 
@@ -14,13 +17,16 @@ struct PlannerSection: View {
     var body: some View {
         Group {
             if let store, store.pubkey == keypair.pubkey {
-                PlannerView(store: store, onBrowseRecipes: onBrowseRecipes, onCreateRecipe: onCreateRecipe)
-                    .id(ObjectIdentifier(store))
+                PlannerView(
+                    store: store, recipes: recipes, bookmarks: bookmarks,
+                    onBrowseRecipes: onBrowseRecipes, onCreateRecipe: onCreateRecipe
+                )
+                .id(ObjectIdentifier(store))
             } else {
                 Color.clear
             }
         }
-        .task(id: keypair.pubkey) { store = PlannerSession.shared.store(for: keypair) }
+        .task(id: keypair.pubkey) { store = session.store(for: keypair) }
     }
 }
 
@@ -318,10 +324,17 @@ struct PlannerView: View {
         .padding(.vertical, 16)
     }
 
+    /// Stacked when the text is large, so a day's name isn't split over two lines.
+    private var dayHeaderLayout: AnyLayout {
+        typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0))
+            : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 6))
+    }
+
     private func dayCard(_ key: MealPlanDayKey, _ plan: MealPlan, canEdit: Bool) -> some View {
         let isToday = key == todayKey
         return VStack(alignment: .leading, spacing: 4) {
-            HStack(alignment: .firstTextBaseline, spacing: 6) {
+            dayHeaderLayout {
                 Text(PlannerText.day(key))
                     .font(PlannerFont.title)
                     .foregroundStyle(Color.wispOnSurface)
@@ -330,7 +343,7 @@ struct PlannerView: View {
                         .font(PlannerFont.small.weight(.medium))
                         .foregroundStyle(Color.wispPrimary)
                 }
-                Spacer(minLength: 4)
+                if !typeSize.isAccessibilitySize { Spacer(minLength: 4) }
                 Text(PlannerText.date(of: key, in: weekId))
                     .font(PlannerFont.small)
                     .foregroundStyle(Color.wispOnSurfaceVariant)
@@ -388,8 +401,7 @@ struct PlannerView: View {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(label)
         .accessibilityValue(isSet ? text : "empty")
-        .accessibilityAddTraits(canEdit ? .isButton : [])
-        .accessibilityAction { if canEdit { target = PlannerEditTarget(weekId: weekId, part: part) } }
+        .modifier(SpokenButton(isOn: canEdit) { target = PlannerEditTarget(weekId: weekId, part: part) })
     }
 }
 
@@ -428,8 +440,7 @@ private struct PlannerMealRow: View {
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(PlannerText.spoken(day, meal, title))
-        .accessibilityAddTraits(canEdit ? .isButton : [])
-        .accessibilityAction { if canEdit { onTap() } }
+        .modifier(SpokenButton(isOn: canEdit, action: onTap))
         .accessibilityIdentifier("planner-\(day.rawValue)-\(meal.rawValue)")
         .task(id: address) {
             guard let address, shown == nil else { return }
@@ -474,6 +485,22 @@ private struct PlannerMealRow: View {
             Text("Add").font(PlannerFont.body).foregroundStyle(Color.wispOnSurfaceVariant)
         } else {
             Text("—").font(PlannerFont.body).foregroundStyle(Color.wispOnSurfaceVariant)
+        }
+    }
+}
+
+/// A button to VoiceOver only while it does something. An action that does nothing
+/// would still be announced as one.
+private struct SpokenButton: ViewModifier {
+    let isOn: Bool
+    let action: () -> Void
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if isOn {
+            content.accessibilityAddTraits(.isButton).accessibilityAction(.default, action)
+        } else {
+            content
         }
     }
 }

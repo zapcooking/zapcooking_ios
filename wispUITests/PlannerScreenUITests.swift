@@ -245,6 +245,25 @@ final class PlannerScreenUITests: XCTestCase {
 
     // MARK: - Picker
 
+    /// U16
+    func testPickerClosesOnAccountSwitch() {
+        let app = launch("switching")
+        XCTAssertTrue(app.staticTexts["first account"].exists)
+        open(app, "planner-mon-snack")
+        let add = app.buttons["planner-editor-recipe"]
+        XCTAssertTrue(add.waitForExistence(timeout: 10))
+        add.tap()
+        XCTAssertTrue(app.buttons["Shakshuka"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["second account"].waitForExistence(timeout: 20))
+        XCTAssertTrue(app.buttons["Shakshuka"].waitForNonExistence(timeout: 5), "still shows the first account's recipes")
+        XCTAssertFalse(app.textFields["planner-picker-search"].exists)
+        open(app, "planner-mon-snack")
+        XCTAssertTrue(add.waitForExistence(timeout: 10))
+        add.tap()
+        XCTAssertTrue(app.textFields["planner-picker-search"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["Shakshuka"].waitForExistence(timeout: 3), "the second account sees the first one's recipes")
+    }
+
     /// U14: nothing saved and couldn't load are different.
     func testPickerWithoutRecipes() {
         for (scenario, text, button) in [

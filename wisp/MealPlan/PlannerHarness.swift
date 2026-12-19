@@ -12,6 +12,8 @@ struct PlannerHarness: View {
         /// Like `week`, with nothing saved, and the relays that know not answering.
         case savedFailed
         case savedEmpty
+        /// `PlannerSection`, going to another account some seconds after opening.
+        case switching
     }
 
     static let weekId = "2026-W51"
@@ -24,6 +26,8 @@ struct PlannerHarness: View {
     @State private var bookmarks: RecipeBookmarkRepository
     @State private var relay: HarnessRelay
     @State private var ready = false
+    @State private var session: PlannerSession
+    @State private var account: Keypair
     @State private var went = ""
     @Environment(\.colorScheme) private var systemColorScheme
     @Environment(\.colorSchemeContrast) private var contrast
@@ -36,6 +40,11 @@ struct PlannerHarness: View {
         let relay = HarnessRelay(scenario: scenario)
         _relay = State(initialValue: relay)
         _store = State(initialValue: PlannerStore(keypair: keypair, env: relay.environment, weekId: Self.weekId))
+        _account = State(initialValue: keypair)
+        _session = State(initialValue: PlannerSession(hooks: .init(
+            makeStore: { PlannerStore(keypair: $0, env: relay.environment) },
+            isSignedIn: { _ in true }, isWatchOnly: { _ in false }, keepRunning: { {} }
+        )))
         let recipes = RecipeRepository(relays: [])
         recipes.ingest(HarnessRecipes.events)
         _recipes = State(initialValue: recipes)
@@ -48,7 +57,13 @@ struct PlannerHarness: View {
         ResolvedThemeProxy.update(resolved)
         return VStack(spacing: 0) {
             if !went.isEmpty { Text(went).accessibilityIdentifier("harness-went") }
-            if ready {
+            if ready, scenario == .switching {
+                Text(account == store.keypair ? "first account" : "second account")
+                PlannerSection(
+                    keypair: account, session: session, recipes: recipes, bookmarks: bookmarks,
+                    onBrowseRecipes: {}, onCreateRecipe: {}
+                )
+            } else if ready {
                 PlannerView(
                     store: store, recipes: recipes, bookmarks: bookmarks, currentDay: { Self.today },
                     onBrowseRecipes: { went = "browse" }, onCreateRecipe: { went = "create" }
@@ -62,6 +77,12 @@ struct PlannerHarness: View {
         .task {
             await relay.seed(store.keypair)
             ready = true
+            guard scenario == .switching else { return }
+            try? await Task.sleep(for: .seconds(15))
+            let key = Schnorr.randomPrivkey()
+            guard let pubkey = try? Schnorr.xonlyPubkey(privkey32: key) else { return }
+            account = Keypair(privkey: Hex.encode(key), pubkey: Hex.encode(pubkey))
+            bookmarks.activate(pubkey: account.pubkey)
         }
     }
 }
