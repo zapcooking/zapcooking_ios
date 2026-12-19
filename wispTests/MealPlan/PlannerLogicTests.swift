@@ -75,6 +75,12 @@ struct PlannerLogicTests {
         #expect(!failed.canMutate)
         #expect(failed.plan == nil)
 
+        let found = plan(updatedAt: 1)
+        #expect(PlannerLogic.weekState(w29, .notConfirmed(nil)) == .notConfirmed(nil))
+        #expect(!PlannerLogic.weekState(w29, .notConfirmed(nil)).canMutate)
+        #expect(!PlannerLogic.weekState(w29, .notConfirmed(found)).canMutate)
+        #expect(PlannerLogic.weekState(w29, .notConfirmed(found)).plan == found)
+
         #expect(!PlannerWeekState.loading.canMutate)
         #expect(PlannerLogic.weekState(w29, .found(plan(updatedAt: 1), event(w29))).canMutate)
         let newer = plan(updatedAt: 1, extra: ["schemaVersion": .int(2)])
@@ -128,6 +134,24 @@ struct PlannerLogicTests {
 
     @Test func recipeSlotOmitsAMissingTitle() {
         #expect(PlannerMutations.recipeSlot(a: "30023:a:b") == ["type": .string("recipe"), "a": .string("30023:a:b")])
+    }
+
+    @Test func anEditAppliedTwiceGivesTheSamePlan() {
+        let base = PlannerMutations.setSlot(plan(updatedAt: 1), .mon, .lunch, to: PlannerMutations.textSlot("Soup"))
+        let edits: [PlannerEdit] = [
+            .setSlot(.mon, .dinner, PlannerMutations.textSlot("Tacos")), .clearSlot(.mon, .lunch),
+            .clearSlot(.fri, .snack), .dayNotes(.tue, "x"), .dayNotes(.mon, ""), .weekNotes("y"), .weekNotes(""),
+        ]
+        for edit in edits {
+            let once = edit.apply(to: base)
+            #expect(edit.apply(to: once) == once, "\(edit)")
+        }
+        let all = edits.reduce(base) { $1.apply(to: $0) }
+        #expect(all.slot(.mon, .dinner) == PlannerMutations.textSlot("Tacos"))
+        #expect(all.slot(.mon, .lunch) == nil)
+        #expect(all.dayNotes(.tue) == "x")
+        #expect(all.notes == nil)
+        #expect(edits.reduce(all) { $1.apply(to: $0) } == all)
     }
 
     // MARK: - Save stamp

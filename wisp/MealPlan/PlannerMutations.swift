@@ -1,5 +1,23 @@
 import Foundation
 
+/// One change the cook made, kept as a value so it can be applied again to a newer
+/// version of the week. Applying one twice gives the same plan.
+nonisolated enum PlannerEdit: Equatable {
+    case setSlot(MealPlanDayKey, MealSlotKey, MealPlanJSON.Object)
+    case clearSlot(MealPlanDayKey, MealSlotKey)
+    case dayNotes(MealPlanDayKey, String)
+    case weekNotes(String)
+
+    func apply(to plan: MealPlan) -> MealPlan {
+        switch self {
+        case .setSlot(let day, let slot, let entry): return PlannerMutations.setSlot(plan, day, slot, to: entry)
+        case .clearSlot(let day, let slot): return PlannerMutations.clearSlot(plan, day, slot)
+        case .dayNotes(let day, let notes): return PlannerMutations.setDayNotes(plan, day, to: notes)
+        case .weekNotes(let notes): return PlannerMutations.setWeekNotes(plan, to: notes)
+        }
+    }
+}
+
 /// Pure edits to a `MealPlan`. Each returns a new plan and leaves every field it
 /// doesn't own untouched (contract rule 8). Port of Android
 /// `mealplan/PlannerMutations.kt`; `applyGeneratedPlan` comes with Plan with

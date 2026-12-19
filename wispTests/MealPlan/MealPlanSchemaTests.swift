@@ -157,14 +157,14 @@ struct MealPlanSchemaTests {
         #expect(MealPlanSchema.parse(plaintext, weekId: week) == .decryptFailed(MealPlanSchema.malformedMessage))
     }
 
-    @Test(arguments: ["2", "1.5", "99999999999", "1e30", #""2""#])
+    @Test(arguments: ["2", "1.5", "99999999999", "1e30"])
     func anyVersionAboveOneIsReadOnly(_ version: String) throws {
         let plan = try ok(.parse(#"{"schemaVersion":\#(version),"days":{}}"#))
         #expect(plan.isReadOnly)
         #expect(try plan.json["schemaVersion"] == .parse(version))
     }
 
-    @Test(arguments: ["1", "0", "null", "true", #""one""#])
+    @Test(arguments: ["1", "0", "null", "true", #""2""#])
     func otherVersionsAreEditable(_ version: String) throws {
         #expect(try !ok(.parse(#"{"schemaVersion":\#(version)}"#)).isReadOnly)
     }
@@ -181,6 +181,28 @@ struct MealPlanSchemaTests {
         #expect(plan.createdAt != 1_789_000_000)
         #expect(plan.day(.mon) == ["mood": .string("calm")])
         #expect(plan.day(.tue)?["slots"]?.objectValue?.keys.sorted() == ["breakfast"])
+    }
+
+    @Test(arguments: ["null", "7", #""text""#, "[]", "true"])
+    func aBadDayOrSlotIsDroppedAndTheRestKept(_ bad: String) throws {
+        let plan = try ok(.parse(#"""
+        {"days":{"mon":\#(bad),"tue":{"slots":\#(bad),"notes":"n"},
+                 "wed":{"slots":{"lunch":\#(bad),"dinner":{"type":"text","text":"Soup"}}}}}
+        """#))
+        #expect(plan.day(.mon) == nil)
+        #expect(plan.day(.tue) == ["notes": .string("n")])
+        #expect(plan.slot(.wed, .lunch) == nil)
+        #expect(plan.slot(.wed, .dinner) == PlannerMutations.textSlot("Soup"))
+    }
+
+    @Test func unknownValuesKeepTheirTypeAtEveryLevel() throws {
+        let values = #""n":null,"i":9007199254740993,"d":0.1,"t":true,"o":1,"l":[1,true,null],"m":{"x":{"y":false}}"#
+        let payload = try MealPlanJSON.parse(#"""
+        {"schemaVersion":1,"week":"2026-W29","createdAt":1,"updatedAt":2,\#(values),"days":{"mon":{\#(values),
+         "slots":{"dinner":{"type":"text","text":"Soup",\#(values)}}}}}
+        """#)
+        #expect(try MealPlanJSON.parse(MealPlanSchema.serialize(ok(payload))) == payload)
+        #expect(payload["t"] != payload["o"])
     }
 
     @Test func unknownValuesKeepTheirTypeAndPrecision() throws {

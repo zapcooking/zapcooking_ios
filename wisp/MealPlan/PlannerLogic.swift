@@ -4,9 +4,12 @@ import Foundation
 nonisolated enum MealPlanFetchResult {
     case found(MealPlan, NostrEvent)
     case decryptFailed(String)
-    /// The fetch established that no plan exists. Android uses null for this; a
-    /// named case means a week that merely didn't load can't pass for an empty one.
+    /// Enough relays confirmed that no plan exists.
     case absent
+    /// The read wasn't complete. Carries the newest plan found, if any. Android
+    /// uses null for this and for `absent`, so there a week that didn't load looks
+    /// empty, and the next edit can replace the real one.
+    case notConfirmed(MealPlan?)
 }
 
 /// State of one week on screen. No state at all (nil) means not loaded.
@@ -16,19 +19,22 @@ nonisolated enum PlannerWeekState: Equatable {
     case empty(MealPlan)
     case loaded(MealPlan)
     case decryptFailed(String)
+    /// The read wasn't complete, so a newer version may exist.
+    case notConfirmed(MealPlan?)
 
     /// Only a confirmed-empty or a loaded, version-1 week can be edited.
     var canMutate: Bool {
         switch self {
         case .empty: return true
         case .loaded(let plan): return !plan.isReadOnly
-        case .loading, .decryptFailed: return false
+        case .loading, .decryptFailed, .notConfirmed: return false
         }
     }
 
     var plan: MealPlan? {
         switch self {
         case .empty(let plan), .loaded(let plan): return plan
+        case .notConfirmed(let plan): return plan
         case .loading, .decryptFailed: return nil
         }
     }
@@ -75,6 +81,7 @@ nonisolated enum PlannerLogic {
         case .found(let plan, _): return .loaded(plan)
         case .decryptFailed(let error): return .decryptFailed(error)
         case .absent: return .empty(MealPlanSchema.empty(weekId: weekId))
+        case .notConfirmed(let plan): return .notConfirmed(plan)
         }
     }
 

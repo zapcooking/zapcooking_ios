@@ -45,8 +45,7 @@ nonisolated enum MealPlanPayloadResult: Equatable {
 /// and a version above 1 is read-only.
 ///
 /// Port of web `schema.ts` / Android `mealplan/Schema.kt`. Where the two disagree
-/// on malformed input, this follows web, except for the two cases marked
-/// "stricter" below, where web would let a save replace data nobody could read.
+/// on malformed input this follows web, with one exception: see `days` in `validate`.
 nonisolated enum MealPlanSchema {
 
     static let version = 1
@@ -72,10 +71,7 @@ nonisolated enum MealPlanSchema {
         default: return .decryptFailed(malformedMessage)
         }
 
-        // Kept exactly as written when it's newer, so `isReadOnly` stays true.
-        if !isNewerVersion(plan["schemaVersion"]), plan["schemaVersion"]?.numberValue == nil {
-            plan["schemaVersion"] = .int(Int64(version))
-        }
+        if plan["schemaVersion"]?.numberValue == nil { plan["schemaVersion"] = .int(Int64(version)) }
         plan["week"] = .string(weekId)
         if plan["createdAt"]?.numberValue == nil { plan["createdAt"] = .int(Int64(now)) }
         if plan["updatedAt"]?.numberValue == nil { plan["updatedAt"] = .int(Int64(now)) }
@@ -103,12 +99,9 @@ nonisolated enum MealPlanSchema {
         try MealPlanJSON.object(plan.json).serialized()
     }
 
-    /// Stricter than web: a version written as a string (`"2"`) also counts, as it
-    /// does on Android. Web reads it as version 1 and would save over it.
+    /// Any number above 1, so `1.5` counts. Text such as `"2"` counts as missing.
     static func isNewerVersion(_ raw: MealPlanJSON?) -> Bool {
-        guard let raw else { return false }
-        let number = raw.numberValue ?? raw.stringValue.flatMap { Double($0) }
-        return (number ?? 0) > Double(version)
+        (raw?.numberValue ?? 0) > Double(version)
     }
 
     // MARK: - Internals

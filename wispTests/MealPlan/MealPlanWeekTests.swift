@@ -98,6 +98,22 @@ struct MealPlanWeekTests {
         #expect(MealPlanWeek.currentWeekId(now: earlier, timeZone: auckland) == "2026-W30")
     }
 
+    /// Clocks go back on Sunday Nov 1 2026 in New York, making it 25 hours long.
+    @Test func aClockChangeDoesNotMoveTheWeek() throws {
+        let newYork = try #require(TimeZone(identifier: "America/New_York"))
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = newYork
+        func week(_ day: Int, _ hour: Int, _ minute: Int) throws -> String {
+            let date = try #require(calendar.date(from: DateComponents(year: 2026, month: 11, day: day, hour: hour, minute: minute)))
+            return MealPlanWeek.currentWeekId(now: date, timeZone: newYork)
+        }
+        #expect(try week(1, 0, 0) == "2026-W44")
+        #expect(try week(1, 23, 59) == "2026-W44")
+        #expect(try week(2, 0, 0) == "2026-W45")
+        #expect(MealPlanWeek.next(after: "2026-W44") == "2026-W45")
+        #expect(MealPlanWeek.monday(of: "2026-W45") == MealPlanWeek.Day(year: 2026, month: 11, day: 2))
+    }
+
     @Test(arguments: ["2026-W29\n", " 2026-W29", "2026-w29", "٢٠٢٦-W٢٩", "2026-W2९", ""])
     func lookalikeWeekIdsAreRejected(_ input: String) {
         #expect(MealPlanWeek.parse(input) == nil)
