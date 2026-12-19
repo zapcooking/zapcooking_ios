@@ -784,7 +784,7 @@ final class ThreadViewModel {
         return inner
     }
 
-    private func seedFromCache() async {
+    func seedFromCache() async {
         // Fast path: direct id lookup for the seed so we can paint the root note
         // immediately. The thread-cache substring scan below is O(all kind-1 events)
         // and is what made tapping a feed note feel laggy — flipping `rootEvent`
@@ -861,9 +861,18 @@ final class ThreadViewModel {
                 // in `wotExemptKinds`, so WoT would silently swallow every
                 // private reply whose sender isn't in the network.
                 let isPrivate = PrivateInteractionStore.shared.contains(event.id)
-                if !isPrivate {
-                    if event.pubkey != SafetyFilter.shared.snapshot.userPubkey,
-                       SafetyFilter.shared.wotHides(event) {
+                let snap = SafetyFilter.shared.snapshot
+                if !isPrivate, event.pubkey != snap.userPubkey {
+                    // Reports come before `wotHides`, which is false for
+                    // reported content. Same placeholder as a blocked author,
+                    // so there is no "Show".
+                    if snap.reportedEventIds.contains(event.id)
+                        || snap.reportedPubkeys.contains(event.pubkey) {
+                        events[event.id] = event
+                        blockedEventIds.insert(event.id)
+                        continue
+                    }
+                    if SafetyFilter.shared.wotHides(event) {
                         // Mark as WoT-hidden rather than dropping — renders as a
                         // placeholder so qualified users' replies to this event
                         // remain navigable.
@@ -1228,39 +1237,7 @@ final class ThreadViewModel {
         let consumer = Task { [weak self, targets = eTagTargets] in
             for await (event, _) in sub.events {
                 guard let self else { break }
-                // Intercept deletion requests so the tracker, EventStore, and
-                // any already-loaded thread row update immediately.
-                if event.kind == Nip09.kindDeletion {
-                    self.applyDeletionEvent(event)
-                    continue
-                }
-                guard event.kind == 1 || event.kind == Nip22.kindComment else { continue }
-                // Accept events rooted on the thread by either system's
-                // convention — lowercase `e` for NIP-10 replies, uppercase
-                // `E` for NIP-22 comments (see `threadsOffRoot`).
-                guard Nip22.threadsOffRoot(event, targets: targets) else { continue }
-                if DeletionTracker.shared.isDeletedForEvent(eventId: event.id, author: event.pubkey) {
-                    self.ingestReply(event, deleted: true, coalesceRebuild: true)
-                    continue
-                }
-                let snap = SafetyFilter.shared.snapshot
-                if snap.blockedPubkeys.contains(event.pubkey)
-                    || snap.reportedEventIds.contains(event.id)
-                    || snap.reportedPubkeys.contains(event.pubkey) {
-                    // Keep as a placeholder; do not score for spam.
-                    self.ingestReply(event, blocked: true, coalesceRebuild: true)
-                    continue
-                }
-                // WoT-outside replies render as a placeholder rather than being
-                // dropped — so a qualified user's reply to an unqualified one
-                // remains navigable, with the unqualified post showing the
-                // "Hidden by Web of Trust filter" indicator.
-                if SafetyFilter.shared.wotHides(event) {
-                    self.ingestReply(event, wotHidden: true, coalesceRebuild: true)
-                    continue
-                }
-                self.ingestReply(event, coalesceRebuild: true)
-                self.maybeScoreReplyForSpam(event)
+                self.ingestStreamed(event, targets: targets)
             }
         }
 
@@ -1273,6 +1250,43 @@ final class ThreadViewModel {
 
         streamTasks.append(consumer)
         streamTasks.append(watchdog)
+    }
+
+    /// Classify and ingest one event from the live reply stream.
+    func ingestStreamed(_ event: NostrEvent, targets: Set<String>) {
+        // Intercept deletion requests so the tracker, EventStore, and
+        // any already-loaded thread row update immediately.
+        if event.kind == Nip09.kindDeletion {
+            applyDeletionEvent(event)
+            return
+        }
+        guard event.kind == 1 || event.kind == Nip22.kindComment else { return }
+        // Accept events rooted on the thread by either system's
+        // convention — lowercase `e` for NIP-10 replies, uppercase
+        // `E` for NIP-22 comments (see `threadsOffRoot`).
+        guard Nip22.threadsOffRoot(event, targets: targets) else { return }
+        if DeletionTracker.shared.isDeletedForEvent(eventId: event.id, author: event.pubkey) {
+            ingestReply(event, deleted: true, coalesceRebuild: true)
+            return
+        }
+        let snap = SafetyFilter.shared.snapshot
+        if snap.blockedPubkeys.contains(event.pubkey)
+            || snap.reportedEventIds.contains(event.id)
+            || snap.reportedPubkeys.contains(event.pubkey) {
+            // Keep as a placeholder; do not score for spam.
+            ingestReply(event, blocked: true, coalesceRebuild: true)
+            return
+        }
+        // WoT-outside replies render as a placeholder rather than being
+        // dropped — so a qualified user's reply to an unqualified one
+        // remains navigable, with the unqualified post showing the
+        // "Hidden by Web of Trust filter" indicator.
+        if SafetyFilter.shared.wotHides(event) {
+            ingestReply(event, wotHidden: true, coalesceRebuild: true)
+            return
+        }
+        ingestReply(event, coalesceRebuild: true)
+        maybeScoreReplyForSpam(event)
     }
 
     private func ingestReply(

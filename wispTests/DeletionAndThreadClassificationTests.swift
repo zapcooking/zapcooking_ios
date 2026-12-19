@@ -252,6 +252,153 @@ struct DeletionAndThreadClassificationTests {
         #expect(vm.focal?.isDeleted == false)
     }
 
+    // MARK: - Forged deletions must not lift the WoT filter
+
+    /// Runs `body` with WoT on and only `bob` qualified, using ids and a
+    /// stranger unique to the run, since the cache path reads the shared
+    /// on-disk `EventStore`.
+    private func withForgedDeletion(
+        _ body: (_ vm: ThreadViewModel, _ root: NostrEvent, _ reply: NostrEvent, _ forged: NostrEvent) async -> Void
+    ) async {
+        func uniqueId() -> String {
+            (UUID().uuidString + UUID().uuidString).replacingOccurrences(of: "-", with: "").lowercased()
+        }
+        let spammer = uniqueId()
+        let root = makeEvent(id: uniqueId(), pubkey: bob, content: "root")
+        let reply = makeEvent(id: uniqueId(), pubkey: spammer, tags: [["e", root.id, "", "root"]], content: "spam")
+        // A second key names the reply in a kind-5, with no author hint.
+        let forged = makeEvent(id: uniqueId(), kind: 5, pubkey: uniqueId(), tags: [["e", reply.id]])
+
+        DeletionTracker.shared.clear()
+        SafetyFilter.shared.install(SafetyFilterSnapshot(
+            mutedWords: [],
+            blockedPubkeys: [],
+            mutedThreads: [],
+            wotEnabled: true,
+            qualifiedNetwork: [bob],
+            userPubkey: me
+        ))
+        let vm = ThreadViewModel(seedEventId: root.id, authorHint: bob, keypair: myKeypair)
+        await body(vm, root, reply, forged)
+        DeletionTracker.shared.clear()
+        SafetyFilter.shared.install(.empty)
+        await EventStore.shared.removeByAuthor(spammer)
+    }
+
+    private func expectWotHidden(
+        _ reply: NostrEvent, in vm: ThreadViewModel, sourceLocation: SourceLocation = #_sourceLocation
+    ) {
+        vm.rebuildSlices()
+        let row = vm.nestedReplies.first { $0.id == reply.id }?.row
+        #expect(row != nil, sourceLocation: sourceLocation)
+        #expect(row?.isDeleted == false, sourceLocation: sourceLocation)
+        #expect(row?.isWotHidden == true, sourceLocation: sourceLocation)
+    }
+
+    @Test func forgedDeletionBeforeStructuralInsertKeepsNoteWotHidden() async {
+        await withForgedDeletion { vm, root, reply, forged in
+            DeletionTracker.shared.ingest(forged)
+            vm.insertStructural(root)
+            vm.insertStructural(reply)
+            expectWotHidden(reply, in: vm)
+        }
+    }
+
+    @Test func forgedDeletionBeforeFilterReapplyKeepsNoteWotHidden() async {
+        await withForgedDeletion { vm, root, reply, forged in
+            vm.insertStructural(root)
+            vm.insertStructural(reply)
+            expectWotHidden(reply, in: vm)
+            DeletionTracker.shared.ingest(forged)
+            vm.reapplyWotFilter()
+            expectWotHidden(reply, in: vm)
+        }
+    }
+
+    @Test func forgedDeletionBeforeCacheSeedKeepsReplyWotHidden() async {
+        await withForgedDeletion { vm, root, reply, forged in
+            // The tree only renders once its root is held. Only the reply is
+            // cached, so it must arrive through the cache loop.
+            vm.insertStructural(root)
+            await EventStore.shared.persist([reply])
+            DeletionTracker.shared.ingest(forged)
+            await vm.seedFromCache()
+            expectWotHidden(reply, in: vm)
+        }
+    }
+
+    @Test func forgedDeletionBeforeStreamedReplyKeepsReplyWotHidden() async {
+        await withForgedDeletion { vm, root, reply, forged in
+            vm.insertStructural(root)
+            vm.ingestStreamed(forged, targets: [root.id])
+            vm.ingestStreamed(reply, targets: [root.id])
+            expectWotHidden(reply, in: vm)
+        }
+    }
+
+    // MARK: - Reported replies loaded from the cache
+
+    /// Seeds a thread from a cache holding one reply and returns its row.
+    private func cachedReplyRow(
+        authorQualified: Bool, reportAuthor: Bool = false, reportNote: Bool = false, isPrivate: Bool = false
+    ) async -> ThreadRow? {
+        func uniqueId() -> String {
+            (UUID().uuidString + UUID().uuidString).replacingOccurrences(of: "-", with: "").lowercased()
+        }
+        let author = uniqueId()
+        let root = makeEvent(id: uniqueId(), pubkey: bob, content: "root")
+        let reply = makeEvent(id: uniqueId(), pubkey: author, tags: [["e", root.id, "", "root"]], content: "cached")
+        if isPrivate { PrivateInteractionStore.shared.markPrivate(reply.id) }
+
+        DeletionTracker.shared.clear()
+        SafetyFilter.shared.install(SafetyFilterSnapshot(
+            mutedWords: [],
+            blockedPubkeys: [],
+            mutedThreads: [],
+            wotEnabled: true,
+            qualifiedNetwork: authorQualified ? [bob, author] : [bob],
+            userPubkey: me,
+            reportedEventIds: reportNote ? [reply.id] : [],
+            reportedPubkeys: reportAuthor ? [author] : []
+        ))
+        let vm = ThreadViewModel(seedEventId: root.id, authorHint: bob, keypair: myKeypair)
+        vm.insertStructural(root)
+        await EventStore.shared.persist([reply])
+        await vm.seedFromCache()
+        vm.rebuildSlices()
+        let row = vm.nestedReplies.first { $0.id == reply.id }?.row
+        SafetyFilter.shared.install(.empty)
+        await EventStore.shared.removeByAuthor(author)
+        return row
+    }
+
+    /// `isWotHidden` is what offers "Show", so a reported reply must not set it.
+    @Test func cachedReplyFromReportedUnqualifiedAuthorIsBlockedWithNoReveal() async {
+        let row = await cachedReplyRow(authorQualified: false, reportAuthor: true)
+        #expect(row?.isBlocked == true)
+        #expect(row?.isWotHidden == false)
+    }
+
+    @Test func cachedReplyFromReportedQualifiedAuthorIsBlockedWithNoReveal() async {
+        let row = await cachedReplyRow(authorQualified: true, reportAuthor: true)
+        #expect(row?.isBlocked == true)
+        #expect(row?.isWotHidden == false)
+    }
+
+    @Test func cachedReportedReplyFromUnreportedAuthorIsBlockedWithNoReveal() async {
+        let row = await cachedReplyRow(authorQualified: true, reportNote: true)
+        #expect(row?.isBlocked == true)
+        #expect(row?.isWotHidden == false)
+    }
+
+    @Test func cachedPrivateReplyFromReportedAuthorStillShows() async {
+        let row = await cachedReplyRow(authorQualified: false, reportAuthor: true, isPrivate: true)
+        #expect(row != nil)
+        #expect(row?.isPrivate == true)
+        #expect(row?.isBlocked == false)
+        #expect(row?.isWotHidden == false)
+    }
+
     // MARK: - FeedViewModel live deletion eviction
 
     @Test func feedEvictsDeletedNoteAndRepostsOnlyForMatchingAuthor() throws {

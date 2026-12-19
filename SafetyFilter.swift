@@ -102,7 +102,10 @@ final class SafetyFilter: @unchecked Sendable {
     /// Web-of-Trust hide (quiet per-item reveal allowed) from non-revealable
     /// hides (deleted, blocked, reported, muted word/thread, hellthread).
     /// Shares the exact priority order and rules of `shouldDrop`.
-    func dropReason(event: NostrEvent, context: SafetyContext) -> SafetyDropReason? {
+    ///
+    /// `checksDeletion: false` exists only for `wotHides`. Every other caller
+    /// must keep the default, or a retracted note can render.
+    func dropReason(event: NostrEvent, context: SafetyContext, checksDeletion: Bool = true) -> SafetyDropReason? {
         let s = _current
 
         // NIP-09: hide events their author has deleted. Checked here so every
@@ -110,7 +113,7 @@ final class SafetyFilter: @unchecked Sendable {
         // is covered by the single chokepoint without threading callbacks.
         // Sits above the fork's reported-content gates — the two features are
         // orthogonal and both stay.
-        if DeletionTracker.shared.isDeleted(event.id) {
+        if checksDeletion, DeletionTracker.shared.isDeleted(event.id) {
             return .deleted
         }
 
@@ -211,9 +214,17 @@ final class SafetyFilter: @unchecked Sendable {
     }
 
     /// Whether the Web-of-Trust filter alone hides `event` under the current
-    /// snapshot (never conflating NIP-09 deletions, blocks, or reports with WoT).
+    /// snapshot (never conflating blocks or reports with WoT).
+    ///
+    /// Precondition: callers must resolve NIP-09 deletion first, via
+    /// `DeletionTracker.isDeletedForEvent`. This skips the deletion check
+    /// because `dropReason` uses the id-only `isDeleted`, which a kind-5 signed
+    /// by a stranger also satisfies. Reporting such a note as `.deleted` here
+    /// would leave it neither deleted (the caller rejected the forgery) nor
+    /// WoT-hidden, so anyone could get a note past the filter by sending a
+    /// forged deletion for it.
     func wotHides(_ event: NostrEvent) -> Bool {
-        dropReason(event: event, context: .thread(rootId: "")) == .wot
+        dropReason(event: event, context: .thread(rootId: ""), checksDeletion: false) == .wot
     }
 
     /// Whether `pubkey`'s content may render under the current snapshot's WoT
