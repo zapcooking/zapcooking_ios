@@ -82,10 +82,10 @@ final class RecipePacksUITests: XCTestCase {
     }
 
     @MainActor
-    func testDarkDiscover() {
-        let app = launch("packs", ["-wisp_settings_color_scheme", "dark"])
+    func testLightDiscover() {
+        let app = launch("packs", ["-wisp_settings_color_scheme", "light"])
         XCTAssertTrue(pack(app, "weeknight").waitForExistence(timeout: 10))
-        shoot("discover-dark")
+        shoot("discover-light")
     }
 
     @MainActor

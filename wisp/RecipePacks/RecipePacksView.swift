@@ -38,6 +38,8 @@ struct RecipePacksView: View {
             }
         }
         .padding(.horizontal, 8)
+        // Three words share the width. Past this size the longest would shrink alone.
+        .dynamicTypeSize(...DynamicTypeSize.accessibility1)
     }
 
     @ViewBuilder
