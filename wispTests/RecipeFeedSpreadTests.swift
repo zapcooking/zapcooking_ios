@@ -281,7 +281,24 @@ struct RecipeFeedSpreadTests {
         await vm.refresh()
         await idle(vm, repo)
         #expect(vm.events.prefix(4).allSatisfy { $0.pubkey == Self.archive })
-        #expect(vm.events[4].id == recipe(15, by: cook(15)).id)
+        #expect(vm.events.dropFirst(4).first?.id == recipe(15, by: cook(15)).id)
+        #expect(worstAuthor(vm.events).allSatisfy { $0 <= 4 })
+    }
+
+    /// Nothing new came back, but recipes shown over the limit while offline are
+    /// spread out again.
+    @Test func refreshWithNothingNew_stillArrangesFromTheTop() async {
+        let catalog = Catalog((0..<400).map { recipe($0, by: $0 % 4 != 0 ? Self.archive : cook($0 % 37)) })
+        catalog.failFrom = 1
+        let (vm, repo) = tab(catalog)
+        vm.start()
+        await idle(vm, repo)
+        #expect(worstAuthor(vm.events).first == 7)
+
+        catalog.failFrom = .max
+        await vm.refresh()
+        await idle(vm, repo)
+        #expect(vm.events.count >= 20)
         #expect(worstAuthor(vm.events).allSatisfy { $0 <= 4 })
     }
 
@@ -339,7 +356,7 @@ struct RecipeFeedSpreadTests {
         vm.start()
         await idle(vm, repo)
         #expect(repo.recipes.map(\.createdAt) == repo.recipes.map(\.createdAt).sorted(by: >))
-        #expect(catalog.untils[1] == 1_000_000 - 49)
+        #expect(catalog.untils.dropFirst().first == 1_000_000 - 49)
         #expect(vm.events.count + vm.heldCount == repo.recipes.count)
     }
 }
