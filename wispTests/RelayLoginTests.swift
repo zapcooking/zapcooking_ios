@@ -542,6 +542,34 @@ struct RelayLoginTests {
         }
     }
 
+    /// What an older version already saved wrongly.
+    @Test func notifications_dropAnotherAccountsSavedNotes() async throws {
+        try await withRelay(asks: false) { relay, url in
+            let startup = Startup(url: url), b = startup.accounts.b
+            let theirs = try await startup.accounts.note(by: startup.accounts.a)
+            let mine = try await startup.accounts.note(by: b)
+            let notStored = String(repeating: "c", count: 64)
+            let keys = ["read_relays", "read_relays_ts", "write_relays", "self_eventids", "self_event_ts"]
+                .map { "notif_\($0)_\(b.pubkey)" }
+            keys.forEach { UserDefaults.standard.removeObject(forKey: $0) }
+            UserDefaults.standard.set([theirs.id, mine.id, notStored], forKey: keys[3])
+            await EventStore.shared.persist([theirs, mine])
+            startup.accounts.open(b)
+
+            let store = NotificationRepository()
+            let notifications = NotificationsViewModel(keypair: b, repo: store, requests: startup.requests)
+            await notifications.start()
+            #expect(await eventually { !store.selfEventIds.contains(theirs.id) })
+            #expect(store.selfEventIds == [mine.id, notStored])
+            #expect(Set(UserDefaults.standard.stringArray(forKey: keys[3]) ?? []) == [mine.id, notStored])
+            #expect(await eventually { relay.values("REQ").filter { $0 == "notif-replies-etag" }.count == 2 },
+                    "asks again without it")
+            notifications.stop()
+            for account in [startup.accounts.a, b] { await EventStore.shared.removeByAuthor(account.pubkey) }
+            keys.forEach { UserDefaults.standard.removeObject(forKey: $0) }
+        }
+    }
+
     @Test func theExtendedNetwork_isOnlyAskedForAsItsAccount() async throws {
         let startup = Startup(url: "ws://127.0.0.1:1"), a = startup.accounts.a
         let keys = ["follow_pubkeys_\(a.pubkey)", ExtendedNetworkRepository.cacheKey(a.pubkey)]
