@@ -110,6 +110,11 @@ final class RecipeRepository {
     /// profile on the navigation stack, not just My Kitchen.
     @ObservationIgnored private var profileSessions: [String: WeakAuthorSession] = [:]
 
+    /// Open recipe packs. Some of their recipes are only on relays the recipe union
+    /// leaves out, so ``requestRecipe(author:dTag:)`` looks here too. Held weakly,
+    /// like ``profileSessions``.
+    @ObservationIgnored private var packs: [WeakRecipeHolder] = []
+
     /// Coordinates the author deleted this session, mapped to the deleted
     /// event's `created_at` (Concern 3.2). Ingest drops any copy dated at or
     /// before that stamp, so a laggard relay that has not yet received the
@@ -443,7 +448,7 @@ final class RecipeRepository {
         }
         let key = Self.coordinate(kind: RecipeParser.recipeKind, author: author, dTag: dTag)
         if ReportedContent.shared.isHidden(coordinate: key) { return nil }
-        if let cached = byCoordinate[key] ?? tagByCoordinate[key] ?? heldByProfileSession(key) {
+        if let cached = byCoordinate[key] ?? tagByCoordinate[key] ?? heldByProfileSession(key) ?? heldByPack(key) {
             return isReported(cached) ? nil : cached
         }
 
@@ -473,7 +478,7 @@ final class RecipeRepository {
         }
         let key = Self.coordinate(kind: RecipeParser.recipeKind, author: author, dTag: dTag)
         if ReportedContent.shared.isHidden(coordinate: key) { return nil }
-        guard let cached = byCoordinate[key] ?? tagByCoordinate[key] ?? heldByProfileSession(key)
+        guard let cached = byCoordinate[key] ?? tagByCoordinate[key] ?? heldByProfileSession(key) ?? heldByPack(key)
         else { return nil }
         return isReported(cached) ? nil : cached
     }
@@ -804,6 +809,23 @@ final class RecipeRepository {
         where session.byCoordinate.removeValue(forKey: coordinate) != nil {
             session.recipes = visible(Self.deduped(Array(session.byCoordinate.values)))
         }
+        for pack in packs { pack.holder?.dropRecipe(coordinate) }
+    }
+
+    /// The author deleted this version, or a later one, in this session.
+    func isDeleted(_ event: NostrEvent) -> Bool { dropDeleted([event]).isEmpty }
+
+    // MARK: - Recipe packs
+
+    /// Let recipes shown in an open pack be opened. They stay out of ``recipes``,
+    /// where they would move ``oldestHeldCreatedAt``.
+    func hold(_ pack: any RecipeHolder) {
+        packs.removeAll { $0.holder == nil || $0.holder === pack }
+        packs.append(WeakRecipeHolder(holder: pack))
+    }
+
+    private func heldByPack(_ coordinate: String) -> NostrEvent? {
+        packs.lazy.compactMap { $0.holder?.heldRecipe(coordinate) }.first
     }
 
     /// Drop copies of author-deleted coordinates dated at or before the
@@ -898,4 +920,16 @@ final class RecipeAuthorSession {
 
 private struct WeakAuthorSession {
     weak var session: RecipeAuthorSession?
+}
+
+/// A screen that keeps recipes of its own, which can be opened from it.
+@MainActor
+protocol RecipeHolder: AnyObject {
+    func heldRecipe(_ coordinate: String) -> NostrEvent?
+    /// Its author has just deleted it.
+    func dropRecipe(_ coordinate: String)
+}
+
+private struct WeakRecipeHolder {
+    weak var holder: (any RecipeHolder)?
 }

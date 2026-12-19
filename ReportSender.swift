@@ -43,7 +43,7 @@ struct ReportTarget: Identifiable, Equatable, Hashable {
 
     static func event(_ event: NostrEvent, groupId: String? = nil) -> ReportTarget {
         let coordinate: String?
-        if event.kind == 30023 || event.kind == 30024 {
+        if [30023, 30024, RecipeAddress.packKind].contains(event.kind) {
             coordinate = RecipeRepository.coordinate(event)
         } else {
             coordinate = nil

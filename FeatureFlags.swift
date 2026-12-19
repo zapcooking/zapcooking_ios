@@ -73,6 +73,11 @@ enum FeatureFlags {
     /// (`POST /api/nourish`) is deferred (build-doc item 15).
     static let nourishEnabled: Bool = true
 
+    /// Recipe packs: a "Recipes | Packs" switch on the Recipes tab, with Discover,
+    /// Mine and Saved. Read-only and free. While `false` there's no switch, no pack
+    /// request, and the Recipes tab is as it was.
+    static let recipePacksEnabled: Bool = false
+
     /// Meal planner (My Kitchen › Planner): a week of meals, encrypted to the
     /// cook and shared with web and Android. Operational, not a compliance
     /// switch: free, nothing sold. While `false` there's no tab, no planner

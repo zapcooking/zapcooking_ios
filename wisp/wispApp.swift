@@ -108,6 +108,11 @@ struct wispApp: App {
                     .environment(powPrefs)
                     .environment(audioPlayer)
                     .preferredColorScheme(settings.preferredColorScheme)
+            } else if let flag = ProcessInfo.processInfo.arguments.firstIndex(of: "-RecipePacksHarness"),
+                      ProcessInfo.processInfo.arguments.indices.contains(flag + 1),
+                      let scenario = RecipePacksHarness.Scenario(
+                          rawValue: ProcessInfo.processInfo.arguments[flag + 1]) {
+                RecipePacksHarness(scenario: scenario)
             } else if let flag = ProcessInfo.processInfo.arguments.firstIndex(of: "-PlannerHarness"),
                       ProcessInfo.processInfo.arguments.indices.contains(flag + 1),
                       let scenario = PlannerHarness.Scenario(

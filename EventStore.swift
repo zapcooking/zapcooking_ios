@@ -14,7 +14,7 @@ actor EventStore {
     // an external item or event). 16 is a NIP-18 generic repost, kept so a
     // repost notification of a picture / video / recipe survives a relaunch
     // (`loadNotifications`); no feed read path queries it.
-    private static let persistedKinds: Set<Int> = [0, 1, 5, 6, 7, 16, 9735, 10002, 10012, 10030, 20, 21, 22, 30000, 30002, 30003, 30023, 30030, 1068, 1018, 6969, 1111, 34235, 34236]
+    private static let persistedKinds: Set<Int> = [0, 1, 5, 6, 7, 16, 9735, 10002, 10012, 10030, 20, 21, 22, 30000, 30002, 30003, 30004, 30023, 30030, 1068, 1018, 6969, 1111, 34235, 34236]
 
     /// Kinds retained on disk *even for a blocked author* so the block-list
     /// settings UI, name/avatar resolution, and installed emoji packs keep
@@ -152,6 +152,20 @@ actor EventStore {
                 .build()
             let entities = try query.find(offset: 0, limit: limit)
             return entities.compactMap { $0.toNostrEvent() }
+        } catch {
+            return []
+        }
+    }
+
+    /// Recipe packs (kind 30004), newest first. Other lists use the same kind, so the
+    /// caller checks what's a pack.
+    func seedRecipePacks(limit: Int = 500) -> [NostrEvent] {
+        guard ObjectBoxSetup.store != nil, let box = ensureBox() else { return [] }
+        do {
+            let query = try box.query { EventEntity.kind == 30004 }
+                .ordered(by: EventEntity.createdAt, flags: .descending)
+                .build()
+            return try query.find(offset: 0, limit: limit).compactMap { $0.toNostrEvent() }
         } catch {
             return []
         }
