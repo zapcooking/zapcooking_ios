@@ -117,6 +117,7 @@ struct PlannerSocketTests {
         let pubkey = try PlannerWorld().account().pubkey
         let repository = RelayListRepository(lookupRelays: urls, lookupTimeout: 1)
         #expect(await repository.lookUpWriteRelays(pubkey) == .failed)
+        #expect(await repository.lookUpWriteRelays(pubkey) == .failed, "a remembered one would say there's no list")
         silent.finishes = 1
         #expect(await repository.lookUpWriteRelays(pubkey) == .noList)
     }
