@@ -343,4 +343,165 @@ struct RelayLoginTests {
         let slow = LazarusRelayClient.authSigner(for: accounts.a, isActive: { _ in checks += 1; return checks == 1 })
         #expect(await slow("wss://nos.lol", "c") == nil && checks == 2)
     }
+
+    // MARK: Switching while the app starts (PR #296 review)
+
+    /// Startup work for two accounts on one relay. Answers for `held` accounts wait.
+    @MainActor
+    private final class Startup {
+        let accounts = Accounts()
+        let pool: RelayConnectionPool
+        let url: String
+        var held: Set<String> = []
+        /// What's waiting, and who each query was for and belonged to.
+        private(set) var waiting = 0
+        private(set) var queries: [(about: String?, account: String?)] = []
+        var answers: [NostrEvent] = []
+
+        init(url: String) {
+            self.url = url
+            pool = RelayConnectionPool(logins: accounts.logins)
+        }
+
+        func wait(_ pubkey: String?) async {
+            guard let pubkey, held.contains(pubkey) else { return }
+            waiting += 1
+            while held.contains(pubkey) { try? await Task.sleep(for: .milliseconds(5)) }
+            waiting -= 1
+        }
+
+        /// Everything goes to the test's relay, whichever one was asked for.
+        var requests: AccountRequests {
+            AccountRequests(
+                isActive: { [accounts] in accounts.logins.isActive($0) },
+                readRelays: { [self] in await wait($0); return [url] },
+                writeRelays: { [self] in await wait($0); return [url] },
+                query: { [self] _, filter, _ in
+                    let about = filter.authors?.first ?? filter.pTags?.first
+                    queries.append((about, RelayRequest.account))
+                    await wait(about)
+                    return answers.filter { $0.pubkey == about && filter.kinds?.contains($0.kind) == true }
+                },
+                subscribe: { [self] _, filter, id, dedupe in
+                    RelayPool.subscribe(relays: [url], filter: filter, id: id, dedupeBeforeYield: dedupe, pool: pool)
+                }
+            )
+        }
+
+        func switchToB() async {
+            accounts.open(accounts.b)
+            await pool.accountChanged(to: accounts.b.pubkey)
+        }
+    }
+
+    /// How a start can be over before its lookups are: the account switched, or it was stopped.
+    enum Over: CaseIterable { case switched, stopped }
+
+    @Test func muteList_startedBeforeASwitch_leavesTheNewAccountsOpen() async throws {
+        try await withRelay(asks: false) { relay, url in
+            let startup = Startup(url: url), a = startup.accounts.a, b = startup.accounts.b
+            let mutes = MuteRepository(requests: startup.requests)
+            defer { mutes.unbind() }
+            startup.held = [a.pubkey]
+            mutes.bind(activePubkey: a.pubkey, privkey32: nil)
+            mutes.startSync(keypair: a)
+            #expect(await eventually { startup.waiting == 1 })
+
+            await startup.switchToB()
+            mutes.bind(activePubkey: b.pubkey, privkey32: nil)
+            mutes.startSync(keypair: b)
+            #expect(await eventually { relay.values("REQ") == ["mute-self-sync"] })
+            startup.held = []
+            #expect(await eventually { startup.queries.contains { $0.about == a.pubkey } })
+            await settle()
+            #expect(startup.queries.allSatisfy { $0.about == $0.account }, "A's list is only asked for as A")
+            #expect(relay.values("REQ") == ["mute-self-sync"])
+            #expect(await startup.pool.openRelays(subId: "mute-self-sync") == [url])
+        }
+    }
+
+    @Test(arguments: Over.allCases) func messages_startedBefore_dontOpenLate(_ over: Over) async throws {
+        try await withRelay(asks: false) { relay, url in
+            let startup = Startup(url: url), a = startup.accounts.a, b = startup.accounts.b
+            let messages = MessagesViewModel(keypair: a, repo: DmRepository(), requests: startup.requests)
+            startup.held = [a.pubkey]
+            let start = Task { await messages.start() }
+            #expect(await eventually { startup.waiting == 1 })
+
+            let ofB = MessagesViewModel(keypair: b, repo: DmRepository(), requests: startup.requests)
+            if over == .stopped {
+                messages.stop()
+            } else {
+                await startup.switchToB()
+                await ofB.start()
+                #expect(await eventually { relay.values("REQ") == ["dms"] })
+            }
+            startup.held = []
+            await start.value
+            await settle()
+            #expect(relay.values("REQ") == (over == .stopped ? [] : ["dms"]))
+            #expect(await startup.pool.openRelays(subId: "dms") == (over == .stopped ? [] : [url]))
+            messages.stop()
+            ofB.stop()
+        }
+    }
+
+    @Test(arguments: [nil] + Over.allCases.map(Optional.some))
+    func notifications_startedBefore_dontReopenLate(_ over: Over?) async throws {
+        try await withRelay(asks: false) { relay, url in
+            let startup = Startup(url: url), a = startup.accounts.a, b = startup.accounts.b
+            func forget() {
+                for key in ["read_relays", "read_relays_ts", "write_relays"] {
+                    for account in [a, b] { UserDefaults.standard.removeObject(forKey: "notif_\(key)_\(account.pubkey)") }
+                }
+            }
+            forget()
+            defer { forget() }
+            // A different relay than the ones it starts with, so it opens its requests again.
+            startup.answers = [try await Signer.sign(
+                keypair: a, kind: 10002, tags: [["r", "wss://relay.example.com"]], content: "", createdAt: 100
+            )]
+            let ids = { relay.values("REQ").filter { $0 == "notif" }.count }
+            let ofA = NotificationsViewModel(keypair: a, repo: NotificationRepository(), requests: startup.requests)
+            let ofB = NotificationsViewModel(keypair: b, repo: NotificationRepository(), requests: startup.requests)
+            startup.held = [a.pubkey]
+            await ofA.start()
+            #expect(await eventually { ids() == 1 && startup.waiting > 0 })
+
+            switch over {
+            case .stopped: ofA.stop()
+            case .switched:
+                await startup.switchToB()
+                await ofB.start()
+                #expect(await eventually { ids() == 2 })
+            case nil: break
+            }
+            let before = ids()
+            startup.held = []
+            await settle()
+            #expect(ids() == (over == nil ? before + 1 : before), "only a running one opens them again")
+            #expect(await startup.pool.openRelays(subId: "notif") == (over == .stopped ? [] : [url]))
+            ofA.stop()
+            ofB.stop()
+        }
+    }
+
+    @Test func theExtendedNetwork_isOnlyAskedForAsItsAccount() async throws {
+        let startup = Startup(url: "ws://127.0.0.1:1"), a = startup.accounts.a
+        let keys = ["follow_pubkeys_\(a.pubkey)", ExtendedNetworkRepository.cacheKey(a.pubkey)]
+        UserDefaults.standard.set([startup.accounts.b.pubkey], forKey: keys[0])
+        defer { keys.forEach { UserDefaults.standard.removeObject(forKey: $0) } }
+        let requests = startup.requests
+        let network = ExtendedNetworkRepository(
+            readRelays: { await requests.readRelays($0) }, query: { await requests.query($0, $1, $2) }
+        )
+        await network.bind(activePubkey: a.pubkey)
+        startup.held = [a.pubkey]
+        let work = Task.detached { await network.recompute() }
+        #expect(await eventually { startup.waiting == 1 })
+        await startup.switchToB()
+        startup.held = []
+        await work.value
+        #expect(startup.queries.map(\.account) == [a.pubkey])
+    }
 }

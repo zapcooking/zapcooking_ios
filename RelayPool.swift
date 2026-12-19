@@ -198,10 +198,11 @@ enum RelayPool {
     /// and after NIP-42 AUTH. Cancel via `RelaySubscription.cancel()`.
     static func subscribe(relays: [String], filter: NostrFilter, id: String,
                           bypassConnectionCap: Bool = false,
-                          dedupeBeforeYield: Bool = true) -> RelaySubscription {
+                          dedupeBeforeYield: Bool = true,
+                          pool: RelayConnectionPool = .shared) -> RelaySubscription {
         subscribe(relays: relays, filters: [filter], id: id,
                   bypassConnectionCap: bypassConnectionCap,
-                  dedupeBeforeYield: dedupeBeforeYield)
+                  dedupeBeforeYield: dedupeBeforeYield, pool: pool)
     }
 
     /// Multi-filter variant: one REQ per relay carrying every filter, which
@@ -211,8 +212,9 @@ enum RelayPool {
     /// match nothing but top-level comments.
     static func subscribe(relays: [String], filters: [NostrFilter], id: String,
                           bypassConnectionCap: Bool = false,
-                          dedupeBeforeYield: Bool = true) -> RelaySubscription {
-        let sub = RelaySubscription(id: id, dedupeBeforeYield: dedupeBeforeYield)
+                          dedupeBeforeYield: Bool = true,
+                          pool: RelayConnectionPool = .shared) -> RelaySubscription {
+        let sub = RelaySubscription(id: id, dedupeBeforeYield: dedupeBeforeYield, pool: pool)
         let joined = filters.map { $0.toJSON() }.joined(separator: ",")
         let reqFrame = "[\"REQ\",\"\(id)\",\(joined)]"
         sub.setREQ(reqFrame)
@@ -220,9 +222,9 @@ enum RelayPool {
         let sink = RelaySink(onEvent: { [weak sub] event, relay in
             sub?.deliver(event: event, relayUrl: relay)
         })
-        let account = RelayLogins.shared.requestAccount
-        Task { await RelayConnectionPool.shared.register(subId: id, relays: relayReqs, account: account, sink: sink,
-                                                         bypassConnectionCap: bypassConnectionCap) }
+        let account = pool.logins.requestAccount
+        Task { await pool.register(subId: id, relays: relayReqs, account: account, sink: sink,
+                                   bypassConnectionCap: bypassConnectionCap) }
         return sub
     }
 
@@ -426,7 +428,10 @@ final class RelaySubscription: @unchecked Sendable {
     /// the next REQ; its own seen/refused sets own the retry decision.
     private let dedupeBeforeYield: Bool
 
-    init(id: String, dedupeBeforeYield: Bool = true) {
+    private let pool: RelayConnectionPool
+
+    init(id: String, dedupeBeforeYield: Bool = true, pool: RelayConnectionPool = .shared) {
+        self.pool = pool
         self.dedupeBeforeYield = dedupeBeforeYield
         self.id = id
         var cont: AsyncStream<(event: NostrEvent, relayUrl: String)>.Continuation!
@@ -471,7 +476,7 @@ final class RelaySubscription: @unchecked Sendable {
     /// Re-broadcast the REQ on every live socket — defeats silent server-side
     /// subscription drops the WebSocket itself doesn't surface as an error.
     func resendREQ() async {
-        await RelayConnectionPool.shared.resend(subId: id)
+        await pool.resend(subId: id)
     }
 
     func cancel() {
@@ -480,7 +485,7 @@ final class RelaySubscription: @unchecked Sendable {
         cancelled = true
         lock.unlock()
         continuation.finish()
-        Task { await RelayConnectionPool.shared.deregister(subId: id) }
+        Task { await pool.deregister(subId: id) }
     }
 }
 
@@ -872,7 +877,7 @@ actor RelayConnectionPool {
     /// Close connections that have had no subscribers for this long.
     private let idleTTL: TimeInterval = 45
 
-    private let logins: RelayLogins
+    nonisolated let logins: RelayLogins
     /// Set by `accountChanged`. Other accounts' connections close once unused.
     private var activeAccount: String?
     private var conns: [Key: RelayConn] = [:]

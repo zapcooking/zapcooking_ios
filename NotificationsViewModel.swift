@@ -50,7 +50,8 @@ final class NotificationsViewModel {
     @ObservationIgnored private var notifRelays: [String] = []
     @ObservationIgnored private var dmRelays: [String] = []
     @ObservationIgnored private var ownWriteRelays: [String] = []
-    @ObservationIgnored private let repo = NotificationRepository.shared
+    @ObservationIgnored private let repo: NotificationRepository
+    @ObservationIgnored private let requests: AccountRequests
     @ObservationIgnored private let dmRepo = DmRepository.shared
     @ObservationIgnored private let profileRepo = ProfileRepository.shared
     @ObservationIgnored private var started = false
@@ -67,8 +68,10 @@ final class NotificationsViewModel {
         "wss://nostr.wine"
     ]
 
-    init(keypair: Keypair) {
+    init(keypair: Keypair, repo: NotificationRepository = .shared, requests: AccountRequests? = nil) {
         self.keypair = keypair
+        self.repo = repo
+        self.requests = requests ?? AccountRequests()
         // Bind the shared repo immediately so the first synchronous render
         // (which reads `filteredItems` → `repo.flatItems`) sees an empty list
         // for the new account rather than the previous account's stale data.
@@ -185,8 +188,10 @@ final class NotificationsViewModel {
             let beforeRelays = Set(self.notifRelays)
             let beforeIds = self.repo.selfEventIds
             await self.resolveRelaySets()
+            guard self.isCurrent else { return }
             self.updateTargetSourceRelays()
             await self.refreshSelfEventIds()
+            guard self.isCurrent else { return }
             let relaysChanged = Set(self.notifRelays) != beforeRelays
             let idsChanged = self.repo.selfEventIds != beforeIds
             if relaysChanged || idsChanged {
@@ -273,6 +278,11 @@ final class NotificationsViewModel {
         await backfillRecent()
         reopenSubscriptions()
     }
+
+    /// False once this is stopped or another account is active. Check it after every wait:
+    /// the requests here use the same ids for every account, so opening one late would end
+    /// the new account's.
+    private var isCurrent: Bool { started && requests.isActive(keypair.pubkey) }
 
     func markAllRead() {
         repo.markAllRead()
@@ -394,7 +404,7 @@ final class NotificationsViewModel {
 
         if readRelays.isEmpty {
             let filter = NostrFilter(kinds: [10002], authors: [keypair.pubkey], limit: 1)
-            let events = await RelayPool.query(relays: Self.fallbackRelays, filter: filter, timeout: 5)
+            let events = await requests.query(Self.fallbackRelays, filter, 5)
             if let latest = events.max(by: { $0.createdAt < $1.createdAt }) {
                 for tag in latest.tags where tag.first == "r" && tag.count >= 2 {
                     let url = tag[1]
@@ -425,7 +435,7 @@ final class NotificationsViewModel {
 
     private func resolveOwnDmRelays() async -> [String] {
         let filter = NostrFilter(kinds: [10050], authors: [keypair.pubkey], limit: 1)
-        let events = await RelayPool.query(relays: Self.fallbackRelays, filter: filter, timeout: 4)
+        let events = await requests.query(Self.fallbackRelays, filter, 4)
         let latest = events.max(by: { $0.createdAt < $1.createdAt })
         return latest?.tags.compactMap { tag -> String? in
             guard tag.count >= 2, tag[0] == "relay" else { return nil }
@@ -447,20 +457,14 @@ final class NotificationsViewModel {
         // single shared limit.
         let relayList = Array(relays)
         let author = [keypair.pubkey]
-        async let notes = RelayPool.query(
-            relays: relayList,
-            filter: NostrFilter(kinds: NotificationOwnership.noteKinds, authors: author, limit: 200),
-            timeout: 6
+        async let notes = requests.query(
+            relayList, NostrFilter(kinds: NotificationOwnership.noteKinds, authors: author, limit: 200), 6
         )
-        async let polls = RelayPool.query(
-            relays: relayList,
-            filter: NostrFilter(kinds: NotificationOwnership.pollKinds, authors: author, limit: 50),
-            timeout: 6
+        async let polls = requests.query(
+            relayList, NostrFilter(kinds: NotificationOwnership.pollKinds, authors: author, limit: 50), 6
         )
-        async let published = RelayPool.query(
-            relays: relayList,
-            filter: NostrFilter(kinds: NotificationOwnership.publishedKinds, authors: author, limit: 100),
-            timeout: 6
+        async let published = requests.query(
+            relayList, NostrFilter(kinds: NotificationOwnership.publishedKinds, authors: author, limit: 100), 6
         )
         let events = await notes + polls + published
         // Cache the poll events themselves so an incoming `.pollVote` notification
@@ -539,7 +543,7 @@ final class NotificationsViewModel {
             limit: 300,
             since: since
         )
-        async let pTagged: [NostrEvent] = RelayPool.query(relays: notifRelays, filter: filter, timeout: 8)
+        async let pTagged: [NostrEvent] = requests.query(notifRelays, filter, 8)
 
         // Poll-vote backfill: kind 1018 events e-tagged at any of our recent polls.
         let selfPollIds = repo.recentSelfEventIds(limit: 100)
@@ -551,7 +555,7 @@ final class NotificationsViewModel {
                 limit: 200,
                 since: since
             )
-            pollVotes = await RelayPool.query(relays: notifRelays, filter: pollVoteFilter, timeout: 8)
+            pollVotes = await requests.query(notifRelays, pollVoteFilter, 8)
         } else {
             pollVotes = []
         }
@@ -652,7 +656,7 @@ final class NotificationsViewModel {
         let selfIds = repo.recentSelfEventIds(limit: 100)
 
         let f1 = NostrFilter(kinds: NotificationOwnership.pTaggedKinds, pTags: [pubkey], limit: 300)
-        subNotif = RelayPool.subscribe(relays: notifRelays, filter: f1, id: "notif")
+        subNotif = requests.subscribe(notifRelays, f1, "notif", true)
         listenerTasks.append(Task { [weak self] in
             guard let sub = self?.subNotif else { return }
             for await (event, relayUrl) in sub.events {
@@ -669,7 +673,7 @@ final class NotificationsViewModel {
 
         if !selfIds.isEmpty {
             let f2 = NostrFilter(kinds: [1, Nip22.kindComment], eTags: selfIds, limit: 200)
-            subRepliesEtag = RelayPool.subscribe(relays: notifRelays, filter: f2, id: "notif-replies-etag")
+            subRepliesEtag = requests.subscribe(notifRelays, f2, "notif-replies-etag", true)
             listenerTasks.append(Task { [weak self] in
                 guard let sub = self?.subRepliesEtag else { return }
                 for await (event, relayUrl) in sub.events {
@@ -682,7 +686,7 @@ final class NotificationsViewModel {
             })
 
             let f3 = NostrFilter(kinds: [1], qTags: selfIds, limit: 200)
-            subQuotesQtag = RelayPool.subscribe(relays: notifRelays, filter: f3, id: "notif-quotes-qtag")
+            subQuotesQtag = requests.subscribe(notifRelays, f3, "notif-quotes-qtag", true)
             listenerTasks.append(Task { [weak self] in
                 guard let sub = self?.subQuotesQtag else { return }
                 for await (event, relayUrl) in sub.events {
@@ -696,7 +700,7 @@ final class NotificationsViewModel {
 
             // Kind-1018 poll votes targeting any of our recent polls.
             let f5 = NostrFilter(kinds: [Nip88.kindPollResponse], eTags: selfIds, limit: 200)
-            subPollVotes = RelayPool.subscribe(relays: notifRelays, filter: f5, id: "notif-pollvotes-etag")
+            subPollVotes = requests.subscribe(notifRelays, f5, "notif-pollvotes-etag", true)
             listenerTasks.append(Task { [weak self] in
                 guard let sub = self?.subPollVotes else { return }
                 for await (event, relayUrl) in sub.events {
@@ -710,7 +714,7 @@ final class NotificationsViewModel {
 
         if !dmRelays.isEmpty {
             let f4 = NostrFilter(kinds: [9735], pTags: [pubkey], limit: 100)
-            subDmZaps = RelayPool.subscribe(relays: dmRelays, filter: f4, id: "notif-zaps-dm")
+            subDmZaps = requests.subscribe(dmRelays, f4, "notif-zaps-dm", true)
             listenerTasks.append(Task { [weak self] in
                 guard let sub = self?.subDmZaps else { return }
                 for await (event, relayUrl) in sub.events {
@@ -761,6 +765,7 @@ final class NotificationsViewModel {
     }
 
     private func reopenSubscriptions() {
+        guard isCurrent else { return }
         for t in listenerTasks { t.cancel() }
         listenerTasks.removeAll()
         subNotif?.cancel(); subNotif = nil
@@ -780,8 +785,10 @@ final class NotificationsViewModel {
                 let beforeRelays = Set(self.notifRelays)
                 let beforeIds = self.repo.selfEventIds
                 await self.resolveRelaySets()
+                guard self.isCurrent else { return }
                 self.updateTargetSourceRelays()
                 await self.refreshSelfEventIds()
+                guard self.isCurrent else { return }
                 let relaysChanged = Set(self.notifRelays) != beforeRelays
                 let idsChanged = self.repo.selfEventIds != beforeIds
                 if relaysChanged || idsChanged {
