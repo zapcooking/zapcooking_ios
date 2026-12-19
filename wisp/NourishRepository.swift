@@ -3,8 +3,12 @@ import Foundation
 /// Outcome of a single-recipe pantry read.
 nonisolated enum NourishFetchResult: Equatable, Sendable {
     case scored(NourishScore)
-    /// EOSE (or timeout with a response) and no usable event — quiet miss.
+    /// Pantry answered, and has no score for this recipe.
     case miss
+    /// Pantry didn't answer in time, so the recipe may well have a score.
+    case noAnswer
+    /// There's a score, but it can't be read.
+    case unreadable
     /// Relay sent AUTH / CLOSED auth-required on a filter that should be public.
     case authRequired
 }
@@ -14,7 +18,7 @@ protocol NourishScoring: Sendable {
 }
 
 /// Reads Nourish 30078s from pantry via `RelayPool.queryReportingAuth`.
-/// Port of Android `NourishRepository.kt` (read path only — no compute).
+/// Port of Android `NourishRepository.kt` (reading only; `NourishScorer` asks for new scores).
 @MainActor
 final class NourishRepository: NourishScoring {
     static let shared = NourishRepository()
@@ -50,17 +54,23 @@ final class NourishRepository: NourishScoring {
     }
 
     func fetchScore(author: String, dTag: String) async -> NourishFetchResult {
-        if author.isEmpty || dTag.isEmpty { return .miss }
+        if author.isEmpty || dTag.isEmpty { return .noAnswer }
         let key = "\(author):\(dTag)"
         if let cached = cachedScore(for: key) { return .scored(cached) }
 
         let outcome = await pantryQuery(NourishFilter.recipeScore(author: author, dTag: dTag))
         if outcome.authChallenged { return .authRequired }
-        guard let event = outcome.events.first(where: { $0.kind == NourishParser.kind }),
-              let parsed = NourishParser.parse(event.content)
-        else { return .miss }
+        guard let event = outcome.events.first(where: { $0.kind == NourishParser.kind }) else {
+            return outcome.relaysResponded > 0 ? .miss : .noAnswer
+        }
+        guard let parsed = NourishParser.parse(event.content) else { return .unreadable }
         storeScore(parsed, for: key)
         return .scored(parsed)
+    }
+
+    /// A score that just came back from the server, so the recipe has it next time.
+    func keep(_ score: NourishScore, author: String, dTag: String) {
+        storeScore(score, for: "\(author):\(dTag)")
     }
 
     private func cachedScore(for key: String) -> NourishScore? {

@@ -70,8 +70,19 @@ enum FeatureFlags {
     /// Nourish read (Concern 3.5) — pantry kind-30078 Explore + recipe-detail
     /// card. Operational kill switch, not a compliance one: when `false`, the
     /// My Kitchen Nourish tab and the detail card disappear. Compute
-    /// (`POST /api/nourish`) is deferred (build-doc item 15).
-    static let nourishEnabled: Bool = true
+    /// (`POST /api/nourish`) has its own flag, `nourishScoringEnabled`.
+    nonisolated static let nourishEnabled: Bool = true
+
+    /// Nourish scoring: a button on a recipe with no score that asks the server for
+    /// one (`POST /api/nourish`, NIP-98, Cook+ members). **US storefront only**, same
+    /// reason and the same region gate as `cheffyEnabled` (`NourishScoringGate`).
+    /// Off until Seth approves the new AI consent text, which turning this on also
+    /// turns on: everyone who already agreed is asked once more (`AiConsent`).
+    nonisolated static let nourishScoringEnabled: Bool = false
+
+    /// Plan with Cheffy. Nothing reads this yet except `AiConsent`, whose new text
+    /// covers it too. Same rules as `nourishScoringEnabled`.
+    nonisolated static let cheffyMealPlanEnabled: Bool = false
 
     /// Recipe packs: a "Recipes | Packs" switch on the Recipes tab, with Discover,
     /// Mine and Saved. Read-only and free. While `false` there's no switch, no pack
