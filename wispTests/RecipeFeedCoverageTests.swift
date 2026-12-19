@@ -23,6 +23,11 @@ struct RecipeFeedCoverageTests {
         /// Pages from this one on get no answer.
         var failFrom = Int.max
         private var answered = 0
+        /// Nothing can be stored.
+        var isFull = false
+        /// Saving waits until this is false again.
+        var savingHangs = false
+        private(set) var isSaving = false
 
         init(_ relays: [[NostrEvent]]) {
             self.relays = relays
@@ -40,7 +45,10 @@ struct RecipeFeedCoverageTests {
                 relays: [], isMuted: { _ in false }, isReported: { _ in false },
                 seedCache: { Array(self.stored.values) },
                 persist: { events in
-                    await Task.yield()
+                    self.isSaving = true
+                    defer { self.isSaving = false }
+                    repeat { await Task.yield() } while self.savingHangs
+                    if self.isFull { throw CocoaError(.fileWriteOutOfSpace) }
                     for event in events { self.stored[event.id] = event }
                 },
                 fetchFeed: { await self.page($0) },
@@ -270,6 +278,36 @@ struct RecipeFeedCoverageTests {
         #expect(!repo.isFilling)
         #expect(!repo.isLoading)
         #expect(repo.pageCursor == repo.oldestHeldCreatedAt)
+    }
+
+    /// Shown now, and fetched again next time.
+    @Test func recipesThatCouldNotBeStored_areFetchedAgain() async {
+        let phone = await phone(with: 250..<400)
+        phone.relays = [(0..<400).map { recipe($0) }]
+        phone.isFull = true
+        let (_, full) = await open(phone)
+        #expect(full.recipes.count == 400)
+        #expect(phone.stored.count == 150)
+        phone.isFull = false
+        let (_, repo) = await open(phone)
+        #expect(repo.recipes.count == 400)
+        #expect(phone.stored.count == 400)
+    }
+
+    /// Logged out while a page is being saved. It must not bring its range back.
+    @Test func logoutDuringASave_forgetsTheRange() async {
+        let phone = Phone([(0..<400).map { recipe($0) }])
+        phone.savingHangs = true
+        let (vm, repo) = phone.launch()
+        vm.start()
+        while !phone.isSaving { await Task.yield() }
+        let page = repo.inFlight
+        repo.forgetCoverage()
+        phone.savingHangs = false
+        await page?.value
+        #expect(!phone.isSaving)
+        #expect(repo.pageCursor == repo.oldestHeldCreatedAt)
+        #expect(phone.defaults.data(forKey: RecipeFeedCoverage.key) == nil)
     }
 
     // MARK: - What relays send

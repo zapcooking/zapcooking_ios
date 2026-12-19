@@ -102,6 +102,8 @@ final class RecipeRepository {
     @ObservationIgnored private var fillFloor: Int?
     /// Recipes a fill has found and not added yet.
     @ObservationIgnored private var found: [NostrEvent] = []
+    /// A page couldn't be stored (a full disk), so ``covered`` mustn't be saved any more.
+    @ObservationIgnored private var storeFailed = false
     @ObservationIgnored private var painted = false
     @ObservationIgnored private(set) var filling: Task<Void, Never>?
     /// Where ``covered`` is saved. Nil in tests that don't need it.
@@ -210,8 +212,8 @@ final class RecipeRepository {
     /// Persist network results so the next cold launch can paint. Tests
     /// inject a no-op; production writes to `EventStore`, not through
     /// `EventPersistQueue`, which doesn't say when it has written.
-    /// Returns once they are stored.
-    @ObservationIgnored private let persist: ([NostrEvent]) async -> Void
+    /// Returns once they are stored, and throws if they couldn't be.
+    @ObservationIgnored private let persist: ([NostrEvent]) async throws -> Void
 
     /// The main feed's relay query: nil when no relay answered. Tests inject pages.
     @ObservationIgnored private let fetchFeed: ((NostrFilter) async -> [NostrEvent]?)?
@@ -220,8 +222,9 @@ final class RecipeRepository {
         seedCache: { await EventStore.shared.seedRecipes() },
         persist: { events in
             guard !events.isEmpty else { return }
-            await EventStore.shared.persist(events)
+            let stored = await EventStore.shared.persist(events)
             MissingProfileWatcher.shared.observe(events)
+            if !stored { throw CocoaError(.fileWriteUnknown) }
         },
         coverageDefaults: .standard
     )
@@ -239,7 +242,7 @@ final class RecipeRepository {
         isMuted: (@MainActor (String) -> Bool)? = nil,
         isReported: (@MainActor (NostrEvent) -> Bool)? = nil,
         seedCache: (() async -> [NostrEvent])? = nil,
-        persist: (([NostrEvent]) async -> Void)? = nil,
+        persist: (([NostrEvent]) async throws -> Void)? = nil,
         fetchFeed: ((NostrFilter) async -> [NostrEvent]?)? = nil,
         coverageDefaults: UserDefaults? = nil,
         fillTime: Duration = .seconds(20),
@@ -392,10 +395,14 @@ final class RecipeRepository {
         }
     }
 
+    private func saveCoverage() {
+        if !storeFailed { covered.save(to: coverageDefaults) }
+    }
+
     private func finishFill(complete: Bool) {
         if complete {
             covered.completed(at: now())
-            covered.save(to: coverageDefaults)
+            saveCoverage()
         }
         guard !found.isEmpty else { return }
         fills += 1
@@ -519,14 +526,20 @@ final class RecipeRepository {
         hasLoaded = true
         // Stored before it counts as fetched, or closing the app in between would
         // lose these recipes for good.
-        await persist(events.filter { !HiddenRecipes.isHidden($0) })
+        do {
+            try await persist(events.filter { !HiddenRecipes.isHidden($0) })
+        } catch {
+            storeFailed = true
+        }
+        // Logging out meanwhile deleted them and cleared the coverage.
+        guard !Task.isCancelled else { return .failed }
         guard let answer else { return .failed }
         guard let reach = Self.reach(of: answer, until: until, limit: limit) else { return .nothingOlder }
         // A recipe dated in the future would make later ones look fetched already.
         let today = now()
         let newest = answer.map(\.createdAt).filter { $0 <= today }.max() ?? reach
         covered.add(top: until ?? newest, bottom: reach)
-        covered.save(to: coverageDefaults)
+        saveCoverage()
         return .moved
     }
 
@@ -828,7 +841,7 @@ final class RecipeRepository {
 
         let matched = events.filter { $0.pubkey == author }
         ingestAuthored(matched)
-        await persist(matched.filter { !HiddenRecipes.isHidden($0) })
+        try? await persist(matched.filter { !HiddenRecipes.isHidden($0) })
         hasAuthoredLoaded = true
     }
 
@@ -938,7 +951,7 @@ final class RecipeRepository {
             guard !Task.isCancelled, let session else { return }
             let matched = events.filter { $0.pubkey == author }
             self.ingest(matched, into: session)
-            await self.persist(matched.filter { !HiddenRecipes.isHidden($0) })
+            try? await self.persist(matched.filter { !HiddenRecipes.isHidden($0) })
             session.hasLoaded = true
             if generation == session.submitGeneration { session.isLoading = false }
         }
@@ -1015,7 +1028,7 @@ final class RecipeRepository {
 
         let matched = events.filter { RecipeParser.matchesCategory($0, tag) }
         ingestTag(matched, reset: reset)
-        await persist(matched.filter { !HiddenRecipes.isHidden($0) })
+        try? await persist(matched.filter { !HiddenRecipes.isHidden($0) })
         hasTagLoaded = true
         if until != nil {
             let added = tagByCoordinate.keys.contains { !heldBefore.contains($0) }
