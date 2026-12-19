@@ -126,6 +126,9 @@ struct wispApp: App {
                     .environment(powPrefs)
                     .environment(audioPlayer)
                     .preferredColorScheme(settings.preferredColorScheme)
+            } else if let scenario = Self.launchValue(of: "-NourishScoringHarness")
+                .flatMap(NourishScoringHarness.Scenario.init(rawValue:)) {
+                NourishScoringHarness(scenario: scenario)
             } else if ProcessInfo.processInfo.arguments.contains("-VideoCardHarness") {
                 VideoCardHarness()
                     .environment(settings)

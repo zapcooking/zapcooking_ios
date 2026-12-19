@@ -37,6 +37,9 @@ final class RecipeDetailViewModel {
     /// are `.hidden` (nothing renders). AUTH on the pinned public REQ is
     /// `.authError`, never a quiet miss.
     private(set) var nourishUi: RecipeNourishUi = .hidden
+    /// Pantry answered this time, and has no score for this recipe. Only then can
+    /// the page offer to make one (`NourishScorer`).
+    private(set) var pantryHasNoScore = false
 
     @ObservationIgnored private let repository: RecipeRepository
     @ObservationIgnored private let loadProfile: (String) async -> ProfileData?
@@ -98,6 +101,7 @@ final class RecipeDetailViewModel {
 
         loadGeneration += 1
         let generation = loadGeneration
+        pantryHasNoScore = false
         if event == nil { isLoading = true }
 
         let nourishTask = Task { () -> NourishFetchResult in
@@ -123,6 +127,7 @@ final class RecipeDetailViewModel {
             nourishResult,
             enabled: NourishGate.entryVisible()
         )
+        pantryHasNoScore = nourishResult == .miss
     }
 
     func cancel() {

@@ -429,7 +429,7 @@ verified against in the concern's report.
 | `POST /api/extract-recipe` (`type: url`/`image`/`text`) | ⚠️ **`url` mode: none** — the server gates only `image`/`text` (NIP-98 via `authedPost`); the web souschef page sends `type: url` with no Authorization header at all | `url`: free, same per-IP scope as `/public`; `image`/`text`: members; 401 → sign-in, 403 → members-only |
 | `POST /api/zappy` (Cheffy) | **NIP-98, header optional** (frontend `04cf67cd`, 2026-08-17; body `pubkey` ignored; re-verified unchanged at `origin/main` 2026-09-02) | any active membership; absent header or verified non-member → **bare 403, no `code`** (`apiRejected(code:nil)`, rendered "not available right now" + retry, never a denial — a pantry outage is the same 403 because `hasActiveMembership` swallows errors as `false`, so the handler's fail-open branch is dead); invalid header → 401; whole-response, no streaming; `computeClient` |
 | `POST /api/zappy/scan` (fridge photo → ingredients) | **NIP-98 required** (401 without) | members + per-IP 8/hr · 30/day (`code: RATE_LIMITED`); not built on iOS (C-E excluded it) |
-| `POST /api/nourish` + `/nourish/scan` | **pubkey-in-body** | members, fail-closed |
+| `POST /api/nourish` + `/nourish/scan` | **NIP-98 required** (401 without; a body `pubkey` is ignored; web `nourish/membershipCheck.ts`, verified 2026-12-19) | members, fail-closed. A 403 has no `code` and is also what a failed membership lookup returns, so confirm with `check-status` before telling anyone they are not a member |
 | `GET /api/membership?pubkey=` | none | public batch read |
 | `POST /api/membership/check-status` | **NIP-98** | success = `owner: true`; bad sig **silently degrades**, does not 4xx; `403` = server flag off |
 | note-review / credit-invoice / credit-status | **NIP-98** | members |
@@ -454,8 +454,8 @@ Three differences from the other endpoints here, all deliberate:
   `nos.lol`, `relay.primal.net` and the author's own write relays only, not to
   the inbox relays of the people it tags.
 
-Keep request models auth-agnostic so the remaining pubkey-in-body endpoints are
-a one-call swap when the server finishes migrating to NIP-98.
+No endpoint takes the caller's pubkey in the body any more: every member-only one
+uses NIP-98.
 
 **Extract-recipe response contract (verified against the frontend for 2.5):**
 
@@ -535,8 +535,8 @@ blocks Nourish read** — that issue is the `GroupRelayPool` subscribe
 path; Nourish does not use it. `RelayPool.query` already re-fires
 after AUTH.
 
-Compute (`POST /api/nourish`, pubkey-in-body, member-gated) is
-**deferred** to item 15. A miss does **not** trigger compute in 3.5.
+Scoring a recipe that has no score (`POST /api/nourish`, NIP-98, member-gated)
+is behind `nourishScoringEnabled`. It only happens on a tap, never on a miss.
 
 Scores are **8 dimensions**: gut, protein, realFood, antiInflammatory,
 bloodSugar, immuneSupportive, brainHealth, heartHealth + stored overall.

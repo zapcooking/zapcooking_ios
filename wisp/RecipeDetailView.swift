@@ -27,7 +27,8 @@ import SwiftUI
 /// Contract (`ZAPCOOKING_IOS_BUILD.md` §Phase 1 / 1.3):
 /// - Recipe bytes from `RecipeRepository` via `RecipeDetailViewModel`.
 /// - Nourish scores are an independent pantry read (Concern 3.5); a miss
-///   is quiet absence. Compute is deferred.
+///   is quiet absence. With `nourishScoringEnabled` on, a recipe that pantry
+///   says has no score gets a button to make one (`NourishScorer`).
 /// - Scale chips ½× / 1× / 2× / 3×; servings scale, prep / cook do not.
 /// - Zap affordance follows `ZapGate.postZapVisible()` (Gate 0-F / §4.8).
 /// - Cook mode is Concern 1.8b — launched from this screen, snapshotted
@@ -50,6 +51,7 @@ struct RecipeDetailView: View {
     @Binding var path: NavigationPath
 
     @State private var viewModel = RecipeDetailViewModel()
+    @State private var nourishScorer = NourishScorer.shared
     @State private var cookSession: CookModeSession?
     @State private var composeSession: RecipeComposeSession?
     @State private var muteRepo = MuteRepository.shared
@@ -88,6 +90,7 @@ struct RecipeDetailView: View {
             }
         }
         .onDisappear { viewModel.cancel() }
+        .nourishScoring(nourishScorer, key: nourishKey, step: nourishStep)
         .onReceive(NotificationCenter.default.publisher(for: .contentHidden)) { _ in
             if let event = viewModel.event, ReportedContent.shared.isHidden(event) {
                 dismiss()
@@ -414,11 +417,25 @@ struct RecipeDetailView: View {
         }
     }
 
+    private var nourishKey: String { NourishScorer.key(author: route.author, dTag: route.dTag) }
+
+    /// Nil while scoring is off or has nothing to show.
+    private var nourishStep: NourishStep? {
+        NourishStep.shown(
+            nourishScorer.step(nourishKey, keypair: keypair),
+            pantryHasNoScore: viewModel.pantryHasNoScore,
+            hasIngredients: viewModel.recipe?.content.ingredients.isEmpty == false,
+            visible: nourishScorer.isVisible(keypair)
+        )
+    }
+
     @ViewBuilder
     private var nourishSection: some View {
         switch viewModel.nourishUi {
         case .hidden:
-            EmptyView()
+            if let step = nourishStep, let event = viewModel.event {
+                NourishScoringSection(step: step) { nourishScorer.score(event, keypair: keypair) }
+            }
         case .scored(let score):
             NourishCard(score: score)
         case .authError:
