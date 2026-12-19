@@ -4,6 +4,9 @@ import Foundation
 /// version of the week. Applying one twice gives the same plan.
 nonisolated enum PlannerEdit: Equatable {
     case setSlot(MealPlanDayKey, MealSlotKey, MealPlanJSON.Object)
+    /// Only fills an empty meal. Checked again each time it's applied, so it never
+    /// replaces a meal another device added in the meantime.
+    case fillSlot(MealPlanDayKey, MealSlotKey, MealPlanJSON.Object)
     case clearSlot(MealPlanDayKey, MealSlotKey)
     case dayNotes(MealPlanDayKey, String)
     case weekNotes(String)
@@ -11,6 +14,8 @@ nonisolated enum PlannerEdit: Equatable {
     func apply(to plan: MealPlan) -> MealPlan {
         switch self {
         case .setSlot(let day, let slot, let entry): return PlannerMutations.setSlot(plan, day, slot, to: entry)
+        case .fillSlot(let day, let slot, let entry):
+            return plan.slot(day, slot) == nil ? PlannerMutations.setSlot(plan, day, slot, to: entry) : plan
         case .clearSlot(let day, let slot): return PlannerMutations.clearSlot(plan, day, slot)
         case .dayNotes(let day, let notes): return PlannerMutations.setDayNotes(plan, day, to: notes)
         case .weekNotes(let notes): return PlannerMutations.setWeekNotes(plan, to: notes)

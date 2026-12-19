@@ -585,6 +585,9 @@ actor RelayConn {
     private let session: URLSession
     private var ws: URLSessionWebSocketTask?
     private var connected = false
+    /// `connected` is set when dialing starts. This one waits for a frame to get
+    /// through, so it means the relay really is reachable.
+    private(set) var isOpen = false
     /// subId -> (REQ frame to (re)send, sink to deliver frames to).
     private var subs: [String: (req: String, sink: RelaySink)] = [:]
     private var runLoop: Task<Void, Never>?
@@ -645,6 +648,7 @@ actor RelayConn {
         ws?.cancel(with: .normalClosure, reason: nil)
         ws = nil
         connected = false
+        isOpen = false
         subs.removeAll()
     }
 
@@ -673,10 +677,13 @@ actor RelayConn {
             pendingAuthEventIds.removeAll()
 
             // (Re)issue every active REQ on this fresh socket.
-            for (_, sub) in subs { try? await socket.send(.string(sub.req)) }
+            for (_, sub) in subs {
+                if (try? await socket.send(.string(sub.req))) != nil { isOpen = true }
+            }
 
             let hadError = await receiveLoop(socket)
             connected = false
+            isOpen = false
             ws = nil
             socket.cancel(with: .normalClosure, reason: nil)
 
@@ -939,6 +946,16 @@ actor RelayConnectionPool {
             relayRefCount[urlString] = max(0, n)
             relayTouched[urlString] = Date()
         }
+    }
+
+    /// Which of a subscription's relays have an open connection right now. Relays
+    /// skipped at the connection cap are never among them.
+    func openRelays(subId: String) async -> Set<String> {
+        var open = Set<String>()
+        for urlString in subToRelays[subId] ?? [] {
+            if let conn = conns[urlString], await conn.isOpen { open.insert(urlString) }
+        }
+        return open
     }
 
     func resend(subId: String) async {
