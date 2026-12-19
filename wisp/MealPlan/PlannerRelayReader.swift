@@ -26,8 +26,8 @@ nonisolated struct PlannerRelays: Equatable {
     init(writeRelays: [String]) {
         let defaults = Self.clean(RelayDefaults.defaults)
         let list = Self.clean(writeRelays)
-        own = list.isEmpty ? defaults : list
-        extra = defaults.filter { !own.contains($0) }
+        let own = list.isEmpty ? defaults : list
+        self.init(own: own, extra: defaults.filter { !own.contains($0) })
     }
 
     /// Usable addresses, each once, without pantry.
