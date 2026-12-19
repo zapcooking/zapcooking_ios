@@ -62,16 +62,18 @@ nonisolated enum PlannerLogic {
         createdAt > overCreatedAt || (createdAt == overCreatedAt && id < incumbentId)
     }
 
+    static func isNewer(_ event: NostrEvent, than current: NostrEvent?) -> Bool {
+        guard let current else { return true }
+        return supersedes(createdAt: event.createdAt, id: event.id, overCreatedAt: current.createdAt, id: current.id)
+    }
+
     /// The newest event per week. Ignores other kinds and tags. Doesn't check
     /// authors or signatures; the caller passes events it has already verified.
     static func newestPerWeek(_ events: [NostrEvent]) -> [String: NostrEvent] {
         var newest: [String: NostrEvent] = [:]
         for event in events {
             guard let weekId = MealPlanEvents.weekId(of: event) else { continue }
-            if let current = newest[weekId],
-               !supersedes(createdAt: event.createdAt, id: event.id,
-                           overCreatedAt: current.createdAt, id: current.id) { continue }
-            newest[weekId] = event
+            if isNewer(event, than: newest[weekId]) { newest[weekId] = event }
         }
         return newest
     }

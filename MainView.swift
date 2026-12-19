@@ -221,10 +221,12 @@ struct MainView: View {
             case .background:
                 wasBackgrounded = true
                 freshFeedVM.appDidEnterBackground()
+                PlannerSession.shared.appDidEnterBackground()
             case .active where wasBackgrounded:
                 wasBackgrounded = false
                 FeedTabRouting.resumeOnlyFoodIfActive(kind: viewModel.currentKind, onlyFood: onlyfoodFeedVM)
                 FeedTabRouting.freshDidBecomeActive(fresh: freshFeedVM)
+                PlannerSession.shared.appDidBecomeActive()
                 // Coming back from the background re-enters the feed: bars up.
                 showFeedBarsOnReentry()
             default:

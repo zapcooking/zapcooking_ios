@@ -31,7 +31,20 @@ final class RelayListRepository {
     private var dmCache: [String: DmEntry] = [:]
     private var dmInflight: [String: Task<DmEntry?, Never>] = [:]
 
+    /// Accounts a lookup found no list for, this session. A list that arrives later
+    /// goes into `cache`, which is checked first.
+    private var confirmedNoList: Set<String> = []
+
     private static let indexerRelays = RelayDefaults.indexers
+
+    /// Where `lookUpWriteRelays` asks, and for how long. Replaceable in tests.
+    private let lookupRelays: [String]
+    private let lookupTimeout: TimeInterval
+
+    init(lookupRelays: [String] = RelayDefaults.indexers, lookupTimeout: TimeInterval = 5) {
+        self.lookupRelays = lookupRelays
+        self.lookupTimeout = lookupTimeout
+    }
 
     // MARK: - Public read API
 
@@ -46,6 +59,38 @@ final class RelayListRepository {
         let entry = await loadEntry(pubkey)
         if let write = entry?.write, !write.isEmpty { return write }
         return entry?.read ?? []
+    }
+
+    enum WriteRelayLookup: Equatable {
+        case found([String])
+        /// Most relays finished, and none has a list.
+        case noList
+        /// Too few relays finished, so one of the others may have a list.
+        case failed
+    }
+
+    /// Like `getWriteRelays`, which returns `[]` both for "no list" and "couldn't
+    /// look". For callers that must not act on a list they failed to fetch.
+    func lookUpWriteRelays(_ pubkey: String) async -> WriteRelayLookup {
+        func known() -> WriteRelayLookup? {
+            guard let entry = cache[pubkey] ?? loadFromDefaults(pubkey) else { return nil }
+            let relays = entry.write.isEmpty ? entry.read : entry.write
+            return relays.isEmpty ? .noList : .found(relays)
+        }
+        if let known = known() { return known }
+        if confirmedNoList.contains(pubkey) { return .noList }
+        let (events, answered) = await RelayPool.queryDetailed(
+            relays: lookupRelays,
+            filter: NostrFilter(kinds: [10002], authors: [pubkey], limit: 1),
+            timeout: lookupTimeout,
+            waitForAllRelays: true,
+            eachRelayOnce: true
+        )
+        for event in events where event.pubkey == pubkey { ingest(event) }
+        if let known = known() { return known }
+        guard answered * 2 > lookupRelays.count else { return .failed }
+        confirmedNoList.insert(pubkey)
+        return .noList
     }
 
     /// Raw NIP-65 read/write split with NO cross-fallback between the two axes —
