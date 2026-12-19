@@ -353,9 +353,12 @@ struct RelayLoginTests {
         let pool: RelayConnectionPool
         let url: String
         var held: Set<String> = []
+        /// Only hold back queries for this kind.
+        var heldKind: Int?
         /// What's waiting, and who each query was for and belonged to.
         private(set) var waiting = 0
         private(set) var queries: [(about: String?, account: String?)] = []
+        /// What relays have for A.
         var answers: [NostrEvent] = []
 
         init(url: String) {
@@ -363,8 +366,9 @@ struct RelayLoginTests {
             pool = RelayConnectionPool(logins: accounts.logins)
         }
 
-        func wait(_ pubkey: String?) async {
+        func wait(_ pubkey: String?, _ filter: NostrFilter? = nil) async {
             guard let pubkey, held.contains(pubkey) else { return }
+            if let heldKind, filter?.kinds?.contains(heldKind) != true { return }
             waiting += 1
             while held.contains(pubkey) { try? await Task.sleep(for: .milliseconds(5)) }
             waiting -= 1
@@ -379,8 +383,12 @@ struct RelayLoginTests {
                 query: { [self] _, filter, _ in
                     let about = filter.authors?.first ?? filter.pTags?.first
                     queries.append((about, RelayRequest.account))
-                    await wait(about)
-                    return answers.filter { $0.pubkey == about && filter.kinds?.contains($0.kind) == true }
+                    await wait(about, filter)
+                    guard about == accounts.a.pubkey else { return [] }
+                    return answers.filter { event in
+                        guard filter.kinds?.contains(event.kind) == true else { return false }
+                        return filter.authors == nil ? event.tags.contains { $0 == ["p", about ?? ""] } : event.pubkey == about
+                    }
                 },
                 subscribe: { [self] _, filter, id, dedupe in
                     RelayPool.subscribe(relays: [url], filter: filter, id: id, dedupeBeforeYield: dedupe, pool: pool)
@@ -484,6 +492,53 @@ struct RelayLoginTests {
             #expect(await startup.pool.openRelays(subId: "notif") == (over == .stopped ? [] : [url]))
             ofA.stop()
             ofB.stop()
+        }
+    }
+
+    /// The store is shared, so what A still gets after a switch would be saved as B's, and B's
+    /// requests would list A's notes.
+    @Test(arguments: [1, 7]) func notifications_lateAnswers_arentSavedForTheNewAccount(_ kind: Int) async throws {
+        try await withRelay(asks: false) { relay, url in
+            let startup = Startup(url: url), a = startup.accounts.a, b = startup.accounts.b
+            let pubkeys = [a.pubkey, b.pubkey]
+            func forget() {
+                for key in ["read_relays", "read_relays_ts", "write_relays", "self_eventids", "self_event_ts"] {
+                    for pubkey in pubkeys { UserDefaults.standard.removeObject(forKey: "notif_\(key)_\(pubkey)") }
+                }
+            }
+            forget()
+            defer { forget() }
+            let ofA = try await startup.accounts.note(by: a)
+            // Mentions both of them, so B's store would take it from A's answer.
+            let mention = try await Signer.sign(
+                keypair: Accounts.person(23), kind: 1, tags: [["p", b.pubkey], ["p", a.pubkey]],
+                content: "hello both", createdAt: Int(Date().timeIntervalSince1970)
+            )
+            startup.answers = [ofA, mention]
+            // Kind 1 holds back A's own notes, 7 the notifications asked for after them.
+            startup.held = [a.pubkey]
+            startup.heldKind = kind
+            let store = NotificationRepository()
+            let forA = NotificationsViewModel(keypair: a, repo: store, requests: startup.requests)
+            await forA.start()
+            #expect(await eventually { startup.waiting > 0 })
+            #expect(store.selfEventIds.contains(ofA.id) == (kind == 7), "only held back for kind 1")
+
+            await startup.switchToB()
+            let forB = NotificationsViewModel(keypair: b, repo: store, requests: startup.requests)
+            await forB.start()
+            let before = relay.values("REQ").count
+            startup.held = []
+            await settle()
+            #expect(store.selfEventIds.isEmpty && store.flatItems.isEmpty)
+            await forB.refresh()
+            #expect(await eventually { relay.values("REQ").count > before })
+            await settle()
+            #expect(!relay.values("REQ").dropFirst(before).contains("notif-replies-etag"), "B has no notes to ask about")
+            let saved = UserDefaults.standard.stringArray(forKey: "notif_self_eventids_\(b.pubkey)") ?? []
+            #expect(saved.isEmpty)
+            forA.stop()
+            forB.stop()
         }
     }
 

@@ -209,6 +209,7 @@ final class NotificationsViewModel {
             selfEventIds: selfIds,
             limit: 500
         )
+        guard isCurrent else { return }
         for e in cached {
             // Match the live ingestion's safety filtering — without this, cached
             // notifications from blocked / muted authors render on cold launch
@@ -219,6 +220,7 @@ final class NotificationsViewModel {
         // Votes on my polls, which the query above cannot find (a vote need
         // not p-tag me). `ingest` folds them into the per-poll row.
         let votes = await EventStore.shared.loadPollVotes(pollIds: selfIds, limit: 500)
+        guard isCurrent else { return }
         for e in votes {
             _ = repo.ingest(e, relayUrl: "", isFromDmRelay: false, persist: false)
         }
@@ -281,7 +283,8 @@ final class NotificationsViewModel {
 
     /// False once this is stopped or another account is active. Check it after every wait:
     /// the requests here use the same ids for every account, so opening one late would end
-    /// the new account's.
+    /// the new account's. `repo` is shared too, so a late answer would be saved as the new
+    /// account's, whose requests then list the old one's notes.
     private var isCurrent: Bool { started && requests.isActive(keypair.pubkey) }
 
     func markAllRead() {
@@ -467,12 +470,6 @@ final class NotificationsViewModel {
             relayList, NostrFilter(kinds: NotificationOwnership.publishedKinds, authors: author, limit: 100), 6
         )
         let events = await notes + polls + published
-        // Cache the poll events themselves so an incoming `.pollVote` notification
-        // (the gate is `selfEventIds.contains(pollId)`, the exact set fetched here)
-        // can resolve the voter's selected-option label in the collapsed row.
-        for e in events where e.kind == Nip88.kindPoll || e.kind == Nip69.kindZapPoll {
-            repo.cacheReferencedEvent(e)
-        }
         // Restore local synthetic kind-1 events (gift-wrap-materialized private
         // replies the user authored). These never exist on any relay as signed
         // kind-1s, so the network query above can't find them — but their ids
@@ -485,6 +482,13 @@ final class NotificationsViewModel {
         let localOwn = await EventStore.shared.loadRecentByAuthor(
             pubkey: keypair.pubkey, kinds: [1, Nip22.kindComment], limit: 200
         )
+        guard isCurrent else { return }
+        // Cache the poll events themselves so an incoming `.pollVote` notification
+        // (the gate is `selfEventIds.contains(pollId)`, the exact set fetched here)
+        // can resolve the voter's selected-option label in the collapsed row.
+        for e in events where e.kind == Nip88.kindPoll || e.kind == Nip69.kindZapPoll {
+            repo.cacheReferencedEvent(e)
+        }
         // Fold the fetch into what is already known and keep the most recent.
         // A partial answer from a relay, or a fetch that reaches less far back
         // than an earlier one, never shrinks the horizon, and ids learned at
@@ -535,6 +539,7 @@ final class NotificationsViewModel {
             pubkey: keypair.pubkey,
             selfEventIds: repo.selfEventIds
         ) ?? 0
+        guard isCurrent else { return }
         let since = cachedNewest > 0 ? max(0, cachedNewest - 60) : (now - 86400)
         let filter = NostrFilter(
             kinds: NotificationOwnership.pTaggedKinds,
@@ -561,6 +566,9 @@ final class NotificationsViewModel {
         }
 
         let events = await pTagged
+        // Not any earlier: leaving while `pTagged` runs cancels it, and a cancelled query
+        // loops without pausing until its timeout.
+        guard isCurrent else { return }
         for e in events {
             _ = repo.ingest(e, relayUrl: "", isFromDmRelay: false)
             if e.kind == 9735 {
@@ -605,6 +613,7 @@ final class NotificationsViewModel {
             voted = []
         }
 
+        guard isCurrent else { return }
         var byId: [String: NostrEvent] = [:]
         for e in mine { byId[e.id] = e }
         for e in voted { byId[e.id] = e }
