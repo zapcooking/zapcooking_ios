@@ -149,6 +149,20 @@ nonisolated final class DeletionTracker: @unchecked Sendable {
         return signed
     }
 
+    /// Author-aware lookup for surfaces that hold the full target event (e.g.
+    /// `ThreadViewModel`). Enforces strict NIP-09 author matching whenever
+    /// signer records are loaded for `eventId` (rejecting forged kind-5s from
+    /// strangers), while falling back to the persisted `deletedIds` cold-start
+    /// set before `EventStore.loadDeletionEvents()` has populated `requestSigners`.
+    func isDeletedForEvent(eventId: String, author: String) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        if let signers = requestSigners[eventId], !signers.isEmpty {
+            return signers.contains(author)
+        }
+        return deletedIds.contains(eventId)
+    }
+
     // MARK: - On-demand check
 
     /// Ask relays once whether `author` retracted `eventId`, and return the

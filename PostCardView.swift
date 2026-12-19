@@ -480,9 +480,11 @@ struct PostCardView: View {
                         profiles: profiles,
                         authorPubkey: displayEvent.pubkey,
                         eventId: isPrivate ? nil : displayEvent.id,
-                        onProfileTap: nil,
+                        onProfileTap: onProfileTap,
                         onNoteTap: onNoteTap,
-                        onHashtagTap: nil
+                        onHashtagTap: onHashtagTap,
+                        onPlainTextTap: { onNoteTap?(displayEvent.id) },
+                        linksEnabled: true
                     )
 
                     if !activeUserIsWatchOnly { actionBar }

@@ -174,6 +174,11 @@ struct QuotedNoteView: View {
     @State private var loaded = false
     @State private var blocked = false
     @State private var safetyHidden = false
+    /// Event hidden solely by Web of Trust (not blocked, reported, muted, or
+    /// deleted). Held off-screen until the reader taps the quiet "Show" link.
+    @State private var wotHidden = false
+    @State private var wotHiddenEvent: NostrEvent?
+    @State private var wotRevealed = false
     /// The quoted note's author retracted it (NIP-09 kind-5).
     @State private var deleted = false
     /// The note the retracted note itself quoted, when a relay still served the
@@ -192,6 +197,7 @@ struct QuotedNoteView: View {
     /// surrounding card off-screen.
     private static let longPostCharThreshold = 600
     private static let longPostTextCollapsedHeight: CGFloat = 280
+    private static let longPostMinOverflow: CGFloat = 24
     /// Fraction of the quoted card's own content width that collapsed media
     /// may occupy.
     ///
@@ -230,6 +236,8 @@ struct QuotedNoteView: View {
                 blockedCard
             } else if deleted {
                 deletedCard
+            } else if wotHidden && !wotRevealed {
+                wotHiddenCard
             } else if safetyHidden {
                 safetyHiddenCard
             } else if let event {
@@ -250,17 +258,49 @@ struct QuotedNoteView: View {
             // A retracted note is gone regardless of how the filter moves —
             // re-gating it would replace the accurate card with a misleading one.
             if deleted { return }
-            if let event,
-               !PrivateInteractionStore.shared.contains(event.id),
-               SafetyFilter.shared.shouldDrop(event: event, context: .feed) {
-                self.event = nil
-                safetyHidden = true
-                loaded = true
-            } else if safetyHidden {
+            if let candidate = event ?? wotHiddenEvent,
+               !PrivateInteractionStore.shared.contains(candidate.id) {
+                switch SafetyFilter.shared.dropReason(event: candidate, context: .feed) {
+                case .deleted:
+                    markDeleted(source: candidate)
+                case .blocked:
+                    self.event = nil
+                    wotHiddenEvent = nil
+                    wotHidden = false
+                    wotRevealed = false
+                    safetyHidden = false
+                    blocked = true
+                    loaded = true
+                case .wot:
+                    if !wotRevealed {
+                        self.event = nil
+                        wotHiddenEvent = candidate
+                        wotHidden = true
+                        safetyHidden = false
+                        loaded = true
+                    }
+                case .reported, .mutedWord, .mutedThread, .hellthread:
+                    self.event = nil
+                    wotHiddenEvent = nil
+                    wotHidden = false
+                    wotRevealed = false
+                    safetyHidden = true
+                    loaded = true
+                case nil:
+                    wotHidden = false
+                    wotHiddenEvent = nil
+                    safetyHidden = false
+                    if self.event == nil {
+                        promoteEvent(candidate)
+                    }
+                }
+            } else if safetyHidden || wotHidden {
                 // Re-attempt from cache under the relaxed rules: the attempt
                 // bump re-keys `.task`, and `load()` re-evaluates the cached
                 // event before any network fetch.
                 safetyHidden = false
+                wotHidden = false
+                wotHiddenEvent = nil
                 loaded = false
                 attempt += 1
             }
@@ -360,11 +400,41 @@ struct QuotedNoteView: View {
         .accessibilityLabel("Note from a muted user")
     }
 
-    /// Shown when the safety filter (Web of Trust, muted word) hides the
-    /// quoted note. Mirrors `blockedCard` — none of the event renders, and
-    /// there's no reveal affordance (the filter gates potentially graphic
-    /// content). Copy stays generic because `.feed`-context `shouldDrop`
-    /// covers more than WoT.
+    /// Shown when Web of Trust hides the quoted note (and no other safety filter
+    /// matched). Offers a quiet per-note "Show" link so the reader can inspect
+    /// the note and optionally tap through to add its author to their WoT.
+    private var wotHiddenCard: some View {
+        Button {
+            revealWotHidden()
+        } label: {
+            HStack(spacing: 8) {
+                Image(systemName: "eye.slash")
+                    .font(.caption)
+                    .foregroundStyle(.tertiary)
+                (Text("Hidden by Web of Trust filter · ")
+                    .foregroundStyle(.secondary)
+                    + Text("Show").foregroundStyle(Color.zapLink))
+                    .font(.caption)
+                Spacer(minLength: 0)
+            }
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color.wispSurfaceVariant.opacity(0.3))
+            .clipShape(RoundedRectangle(cornerRadius: 12))
+            .overlay(
+                RoundedRectangle(cornerRadius: 12)
+                    .stroke(Color.wispSurfaceVariant, lineWidth: 1)
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 12))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Hidden by Web of Trust filter. Show note")
+        .accessibilityIdentifier("quoted-wot-hidden-reveal")
+    }
+
+    /// Shown when a non-WoT safety filter (muted word, muted thread, report,
+    /// hellthread) hides the quoted note. Mirrors `blockedCard` — none of the
+    /// event renders, and there's no reveal affordance.
     private var safetyHiddenCard: some View {
         HStack(spacing: 8) {
             Image(systemName: "eye.slash")
@@ -462,24 +532,24 @@ struct QuotedNoteView: View {
     }
 
     private func noteCard(_ event: NostrEvent) -> some View {
-        articleTapOrNoteButton(event) {
+        articleTapOrNoteContainer(event) {
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 8) {
-                    // Avatar alone routes to the author's profile; the rest
-                    // of the row + body still opens the quoted note's
-                    // thread via the surrounding Button.
                     Button {
                         onProfileTap?(event.pubkey)
                     } label: {
-                        CachedAvatarView(url: profile?.picture, size: 24)
+                        HStack(spacing: 8) {
+                            CachedAvatarView(url: profile?.picture, size: 24)
+                            EmojiText(
+                                profile?.displayString ?? Nip19.shortNpub(hex: event.pubkey),
+                                emojiMap: profile?.emojiMap ?? [:],
+                                textStyle: .caption1,
+                                weight: .semibold
+                            )
+                        }
+                        .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    EmojiText(
-                        profile?.displayString ?? Nip19.shortNpub(hex: event.pubkey),
-                        emojiMap: profile?.emojiMap ?? [:],
-                        textStyle: .caption1,
-                        weight: .semibold
-                    )
                     Spacer()
                     Text(relativeTime(from: event.createdAt))
                         .font(.caption2)
@@ -496,9 +566,9 @@ struct QuotedNoteView: View {
                     // `nostr:naddr1…` already gets a proper card via
                     // `ArticleCardView`; this gives the id-based path the
                     // equivalent, using the event already in hand. Unlinked:
-                    // `articleTapOrNoteButton` around this card is already the
-                    // `ArticleTapLink` for a kind 30023, and nesting a second
-                    // one gives the tap two navigation controls.
+                    // `articleTapOrNoteContainer` around this card is already
+                    // the `ArticleTapLink` for a kind 30023, and nesting a
+                    // second one gives the tap two navigation controls.
                     ArticleFeedPreview(event: event, relayHints: relayHints, linked: false)
                 } else if Nip71.isAddressableVideoKind(event.kind) {
                     // An addressable video quoted by event id: its content is
@@ -515,12 +585,15 @@ struct QuotedNoteView: View {
                         linked: false
                     )
                 } else {
-                    // "Long" for an embedded preview is text past the threshold OR
-                    // ANY inline media (NIP-92 imeta image / video). Without the
-                    // media check, a short-text + image embedded note expands to
-                    // its full intrinsic height and dominates the parent card.
+                    // "Long" for an embedded preview is text past the threshold,
+                    // rendered height overflowing the collapsed cap, OR any
+                    // inline media (NIP-92 imeta image / video). Without the
+                    // media check, a short-text + image embedded note expands
+                    // to its full intrinsic height and dominates the parent card.
                     let hasMedia = event.tags.contains { $0.first == "imeta" }
-                    let isLong = event.content.count > Self.longPostCharThreshold || hasMedia
+                    let textLong = event.content.count > Self.longPostCharThreshold
+                        || textPortionIntrinsicHeight > Self.longPostTextCollapsedHeight + Self.longPostMinOverflow
+                    let isLong = textLong || hasMedia
                     let collapsed = isLong && !contentExpanded
                     VStack(alignment: .leading, spacing: 6) {
                         // Text portion: leading inline groups only, capped
@@ -539,7 +612,9 @@ struct QuotedNoteView: View {
                             onProfileTap: onProfileTap,
                             onNoteTap: onNoteTap,
                             onHashtagTap: onHashtagTap,
+                            onPlainTextTap: { onNoteTap?(event.id) },
                             showLinkPreviews: false,
+                            linksEnabled: true,
                             nested: true,
                             nestedHorizontalInset: nestedHorizontalInset,
                             renderMode: .textPortion
@@ -562,6 +637,7 @@ struct QuotedNoteView: View {
                                 )
                             }
                         )
+                        .onPreferenceChange(TextPortionHeightKey.self) { textPortionIntrinsicHeight = $0 }
                         .frame(
                             maxHeight: collapsed ? Self.longPostTextCollapsedHeight : .infinity,
                             alignment: .top
@@ -594,8 +670,13 @@ struct QuotedNoteView: View {
                                 Text(contentExpanded ? "Show less" : "Show more")
                                     .font(.caption.weight(.semibold))
                                     .foregroundStyle(Color.zapInteractive)
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 6)
+                                    .background(Color.wispSurfaceVariant.opacity(0.6), in: Capsule())
+                                    .contentShape(Capsule())
                             }
                             .buttonStyle(.plain)
+                            .accessibilityIdentifier("quoted-note-expand-toggle")
                         }
                         // Media portion: everything from the first
                         // block/media group onward. Always rendered, even
@@ -614,7 +695,9 @@ struct QuotedNoteView: View {
                                 onProfileTap: onProfileTap,
                                 onNoteTap: onNoteTap,
                                 onHashtagTap: onHashtagTap,
+                                onPlainTextTap: { onNoteTap?(event.id) },
                                 showLinkPreviews: false,
+                                linksEnabled: true,
                                 nested: true,
                                 nestedHorizontalInset: nestedHorizontalInset,
                                 renderMode: .mediaPortion
@@ -634,7 +717,6 @@ struct QuotedNoteView: View {
                             }
                         }
                     }
-                    .onPreferenceChange(TextPortionHeightKey.self) { textPortionIntrinsicHeight = $0 }
                 }
             }
             .padding(12)
@@ -649,10 +731,13 @@ struct QuotedNoteView: View {
     }
 
     /// Kind-30023 quotes open the recipe or article reader; everything else
-    /// stays on `onNoteTap` → thread. Cache-miss never reaches here — the
-    /// missing card is a retry button, not a navigation.
+    /// uses `.onTapGesture` rather than an enclosing `Button` so inner controls
+    /// ("Show more", author profile button, and `RichContentView` `@mention` /
+    /// `#hashtag` links) never hit SwiftUI's nested-Button gesture conflict
+    /// inside scrolling feeds. Cache-miss never reaches here — the missing card
+    /// is a retry button, not a navigation.
     @ViewBuilder
-    private func articleTapOrNoteButton<Label: View>(
+    private func articleTapOrNoteContainer<Label: View>(
         _ event: NostrEvent,
         @ViewBuilder label: () -> Label
     ) -> some View {
@@ -673,12 +758,11 @@ struct QuotedNoteView: View {
             }
             .buttonStyle(.plain)
         } else {
-            Button {
-                onNoteTap?(event.id)
-            } label: {
-                content
-            }
-            .buttonStyle(.plain)
+            content
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    onNoteTap?(event.id)
+                }
         }
     }
 
@@ -779,30 +863,73 @@ struct QuotedNoteView: View {
             return
         }
 
-        // WoT gate — a qualified author quoting a stranger's note would
+        // Safety gate — a qualified author quoting a stranger's note would
         // otherwise inline-render the stranger's content/media right past
         // the filter. Private rumors keep their gift-wrap exemption.
+        // Distinguish Web of Trust (quiet per-note "Show" link so the reader
+        // can inspect a newcomer and optionally add them to their WoT) from
+        // non-revealable hides (reported, muted word/thread, hellthread).
         if !PrivateInteractionStore.shared.contains(resolved.id),
-           SafetyFilter.shared.shouldDrop(event: resolved, context: .feed) {
-            // Paint the safety card first and ask relays about a deletion
-            // after: the check is one small query per hidden quote, cached for
-            // the session, and must never delay the placeholder. A positive
-            // answer upgrades the card in place.
-            safetyHidden = true
-            loaded = true
-            if await DeletionTracker.shared.check(
-                eventId: resolved.id,
-                author: resolved.pubkey,
-                relayHints: relayHints
-            ), !Task.isCancelled {
-                markDeleted(source: resolved)
+           let reason = SafetyFilter.shared.dropReason(event: resolved, context: .feed) {
+            if reason == .wot {
+                if !wotRevealed {
+                    wotHiddenEvent = resolved
+                    wotHidden = true
+                    safetyHidden = false
+                    loaded = true
+                    if await DeletionTracker.shared.check(
+                        eventId: resolved.id,
+                        author: resolved.pubkey,
+                        relayHints: relayHints
+                    ), !Task.isCancelled {
+                        markDeleted(source: resolved)
+                    }
+                    return
+                }
+            } else {
+                // Paint the safety card first and ask relays about a deletion
+                // after: the check is one small query per hidden quote, cached for
+                // the session, and must never delay the placeholder. A positive
+                // answer upgrades the card in place.
+                wotHiddenEvent = nil
+                wotHidden = false
+                wotRevealed = false
+                safetyHidden = true
+                loaded = true
+                if await DeletionTracker.shared.check(
+                    eventId: resolved.id,
+                    author: resolved.pubkey,
+                    relayHints: relayHints
+                ), !Task.isCancelled {
+                    markDeleted(source: resolved)
+                }
+                return
             }
-            return
         }
 
+        promoteEvent(resolved)
+    }
+
+    private func revealWotHidden() {
+        guard let hidden = wotHiddenEvent else { return }
+        wotRevealed = true
+        wotHidden = false
+        promoteEvent(hidden)
+    }
+
+    private func promoteEvent(_ resolved: NostrEvent) {
         event = resolved
         profile = profiles[resolved.pubkey] ?? ProfileRepository.shared.get(resolved.pubkey)
         loaded = true
+        if profile == nil {
+            let pubkey = resolved.pubkey
+            Task {
+                let fetched = await ProfileRepository.shared.ensure([pubkey])
+                if let resolvedProfile = fetched[pubkey] {
+                    profile = resolvedProfile
+                }
+            }
+        }
     }
 
     /// Switch to the retracted-note card. `source` is the retracted event when a
@@ -812,6 +939,9 @@ struct QuotedNoteView: View {
         event = nil
         blocked = false
         safetyHidden = false
+        wotHidden = false
+        wotHiddenEvent = nil
+        wotRevealed = false
         recoveredQuote = allowsDeletedQuoteRecovery
             ? source.flatMap { Self.firstQuotedNote(in: $0, excluding: eventId) }
             : nil

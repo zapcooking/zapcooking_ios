@@ -134,11 +134,11 @@ struct ThreadReplyFolderTests {
         ]
         let result = ThreadReplyFolder.fold(items: items, expandedBranchIds: [], exemptTargetId: nil)
 
-        guard case .wotGroup(let count, let depth, _) = result[3] else {
+        guard case .wotGroup(let ids, let depth) = result[3] else {
             Issue.record("expected a wotGroup absorbing both hidden siblings")
             return
         }
-        #expect(count == 2)
+        #expect(ids == ["w1", "w2"])
         #expect(depth == 3)
         guard case .collapsedReplies(let anchor, let foldDepth, let hiddenCount) = result[safe: 4] else {
             Issue.record("expected a collapsedReplies marker right after the wotGroup, not dropped")
@@ -147,6 +147,25 @@ struct ThreadReplyFolderTests {
         #expect(anchor.id == "w2")
         #expect(foldDepth == 4)
         #expect(hiddenCount == 2)
+    }
+
+    @Test func wotGroupPreservesAllIdsWhenEarlierSiblingHasFoldedChildren() {
+        // w1 has folded children past depthCap, followed by hidden sibling w2
+        // at the same depth. The wotGroup must carry BOTH ["w1", "w2"] so
+        // tapping Show reveals every hidden sibling in the group.
+        let items = [
+            row("r1", depth: 0), row("r2", depth: 1), row("r3", depth: 2),
+            row("w1", depth: 3, wotHidden: true),
+            row("d4", depth: 4),
+            row("w2", depth: 3, wotHidden: true),
+        ]
+        let result = ThreadReplyFolder.fold(items: items, expandedBranchIds: [], exemptTargetId: nil)
+        guard case .wotGroup(let ids, let depth) = result[3] else {
+            Issue.record("expected wotGroup for consecutive depth-3 hidden siblings")
+            return
+        }
+        #expect(ids == ["w1", "w2"])
+        #expect(depth == 3)
     }
 
     // MARK: - Adjacency with orphan grafting (#220 follow-up)
@@ -279,7 +298,6 @@ struct ThreadReplyFolderTests {
         )
         #expect(byParent["root"]?.map(\.id) == ["r"])
     }
-
     /// A mention of something we don't hold is still not a place to hang a note.
     @Test func mentionOfUnknownEvent_isStillDropped() {
         let root = NostrEvent(id: "root", pubkey: "op", kind: 1, createdAt: 0, tags: [], content: "", sig: "")

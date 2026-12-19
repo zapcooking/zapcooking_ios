@@ -533,38 +533,40 @@ struct SearchView: View {
 
     private var notesList: some View {
         ForEach(viewModel.notes, id: \.id) { event in
-            FeedEventNavigationLink(event: event) {
-                PostCardView(
-                    event: event,
-                    profile: viewModel.noteProfiles[event.pubkey] ?? ProfileRepository.shared.get(event.pubkey),
-                    profiles: viewModel.noteProfiles,
-                    engagement: viewModel.engagement[event.id],
-                    onProfileTap: { pubkey in
-                        queryFocused = false
-                        path.append(ProfileRoute(pubkey: pubkey))
-                    },
-                    onNoteTap: { eventId in
-                        queryFocused = false
-                        path.append(ThreadRoute(eventId: eventId, authorPubkey: event.pubkey))
-                    },
-                    onHashtagTap: { tag in
-                        queryFocused = false
-                        path.append(HashtagFeedRoute(tag: tag))
-                    },
-                    onOpenReplyCompose: { _, _ in
-                        // Hand off to the thread view so the composer doesn't
-                        // open as a sheet on top of SearchView — otherwise the
-                        // search TextField underneath keeps first responder
-                        // and typed characters append to `viewModel.query`,
-                        // re-triggering the debounce and replacing the result
-                        // the user was trying to comment on.
-                        queryFocused = false
-                        path.append(ThreadRoute(eventId: event.id, authorPubkey: event.pubkey))
-                    }
-                )
+            PostCardView(
+                event: event,
+                profile: viewModel.noteProfiles[event.pubkey] ?? ProfileRepository.shared.get(event.pubkey),
+                profiles: viewModel.noteProfiles,
+                engagement: viewModel.engagement[event.id],
+                onProfileTap: { pubkey in
+                    queryFocused = false
+                    path.append(ProfileRoute(pubkey: pubkey))
+                },
+                onNoteTap: { eventId in
+                    queryFocused = false
+                    path.append(ThreadRoute(eventId: eventId, authorPubkey: event.pubkey))
+                },
+                onHashtagTap: { tag in
+                    queryFocused = false
+                    path.append(HashtagFeedRoute(tag: tag))
+                },
+                onOpenReplyCompose: { _, _ in
+                    // Hand off to the thread view so the composer doesn't
+                    // open as a sheet on top of SearchView — otherwise the
+                    // search TextField underneath keeps first responder
+                    // and typed characters append to `viewModel.query`,
+                    // re-triggering the debounce and replacing the result
+                    // the user was trying to comment on.
+                    queryFocused = false
+                    path.append(ThreadRoute(eventId: event.id, authorPubkey: event.pubkey))
+                }
+            )
+            .equatable()
+            .contentShape(Rectangle())
+            .onTapGesture {
+                queryFocused = false
+                ArticleTapRouting.appendCardTap(to: &path, event: event)
             }
-            .buttonStyle(.plain)
-            .simultaneousGesture(TapGesture().onEnded { queryFocused = false })
             Divider().overlay(Color.wispSurfaceVariant.opacity(0.3))
         }
     }

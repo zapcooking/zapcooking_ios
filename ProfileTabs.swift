@@ -86,6 +86,7 @@ struct NotesTabView: View {
     var onProfileTap: ((String) -> Void)? = nil
     var onNoteTap: ((String) -> Void)? = nil
     var onHashtagTap: ((String) -> Void)? = nil
+    var onCardTap: ((NostrEvent) -> Void)? = nil
     @State private var engagementRepo = EngagementRepository.shared
 
     var body: some View {
@@ -98,18 +99,24 @@ struct NotesTabView: View {
                 } else {
                     LazyVStack(spacing: 0) {
                         ForEach(viewModel.rootNotes, id: \.id) { event in
-                            FeedEventNavigationLink(event: event) {
-                                PostCardView(
-                                    event: event,
-                                    profile: viewModel.profiles[event.pubkey],
-                                    profiles: viewModel.profiles,
-                                    engagement: nil,
-                                    onProfileTap: onProfileTap,
-                                    onNoteTap: onNoteTap,
-                                    onHashtagTap: onHashtagTap
-                                )
+                            PostCardView(
+                                event: event,
+                                profile: viewModel.profiles[event.pubkey],
+                                profiles: viewModel.profiles,
+                                engagement: nil,
+                                onProfileTap: onProfileTap,
+                                onNoteTap: onNoteTap,
+                                onHashtagTap: onHashtagTap
+                            )
+                            .equatable()
+                            .contentShape(Rectangle())
+                            .onTapGesture {
+                                if let onCardTap {
+                                    onCardTap(event)
+                                } else {
+                                    onNoteTap?(event.id)
+                                }
                             }
-                            .buttonStyle(.plain)
                             .onAppear {
                                 engagementRepo.markVisible(event: event)
                                 MediaLookaheadPrefetcher.shared.noteAppeared(
@@ -134,18 +141,24 @@ struct NotesTabView: View {
                 } else {
                     LazyVStack(spacing: 0) {
                         ForEach(viewModel.sortedNotes, id: \.id) { event in
-                            FeedEventNavigationLink(event: event) {
-                                PostCardView(
-                                    event: event,
-                                    profile: viewModel.profiles[event.pubkey],
-                                    profiles: viewModel.profiles,
-                                    engagement: nil,
-                                    onProfileTap: onProfileTap,
-                                    onNoteTap: onNoteTap,
-                                    onHashtagTap: onHashtagTap
-                                )
+                            PostCardView(
+                                event: event,
+                                profile: viewModel.profiles[event.pubkey],
+                                profiles: viewModel.profiles,
+                                engagement: nil,
+                                onProfileTap: onProfileTap,
+                                onNoteTap: onNoteTap,
+                                onHashtagTap: onHashtagTap
+                            )
+                            .equatable()
+                            .contentShape(Rectangle())
+                            .onTapGesture {
+                                if let onCardTap {
+                                    onCardTap(event)
+                                } else {
+                                    onNoteTap?(event.id)
+                                }
                             }
-                            .buttonStyle(.plain)
                             .onAppear {
                                 engagementRepo.markVisible(event: event)
                                 MediaLookaheadPrefetcher.shared.noteAppeared(
@@ -169,6 +182,7 @@ struct RepliesTabView: View {
     var onProfileTap: ((String) -> Void)? = nil
     var onNoteTap: ((String) -> Void)? = nil
     var onHashtagTap: ((String) -> Void)? = nil
+    var onCardTap: ((NostrEvent) -> Void)? = nil
     @State private var engagementRepo = EngagementRepository.shared
 
     var body: some View {
@@ -181,18 +195,24 @@ struct RepliesTabView: View {
                 } else {
                     LazyVStack(spacing: 0) {
                         ForEach(viewModel.replies, id: \.id) { event in
-                            FeedEventNavigationLink(event: event) {
-                                PostCardView(
-                                    event: event,
-                                    profile: viewModel.profiles[event.pubkey],
-                                    profiles: viewModel.profiles,
-                                    engagement: nil,
-                                    onProfileTap: onProfileTap,
-                                    onNoteTap: onNoteTap,
-                                    onHashtagTap: onHashtagTap
-                                )
+                            PostCardView(
+                                event: event,
+                                profile: viewModel.profiles[event.pubkey],
+                                profiles: viewModel.profiles,
+                                engagement: nil,
+                                onProfileTap: onProfileTap,
+                                onNoteTap: onNoteTap,
+                                onHashtagTap: onHashtagTap
+                            )
+                            .equatable()
+                            .contentShape(Rectangle())
+                            .onTapGesture {
+                                if let onCardTap {
+                                    onCardTap(event)
+                                } else {
+                                    onNoteTap?(event.id)
+                                }
                             }
-                            .buttonStyle(.plain)
                             .onAppear {
                                 engagementRepo.markVisible(event: event)
                                 MediaLookaheadPrefetcher.shared.noteAppeared(
@@ -217,18 +237,24 @@ struct RepliesTabView: View {
                 } else {
                     LazyVStack(spacing: 0) {
                         ForEach(viewModel.sortedReplies, id: \.id) { event in
-                            FeedEventNavigationLink(event: event) {
-                                PostCardView(
-                                    event: event,
-                                    profile: viewModel.profiles[event.pubkey],
-                                    profiles: viewModel.profiles,
-                                    engagement: nil,
-                                    onProfileTap: onProfileTap,
-                                    onNoteTap: onNoteTap,
-                                    onHashtagTap: onHashtagTap
-                                )
+                            PostCardView(
+                                event: event,
+                                profile: viewModel.profiles[event.pubkey],
+                                profiles: viewModel.profiles,
+                                engagement: nil,
+                                onProfileTap: onProfileTap,
+                                onNoteTap: onNoteTap,
+                                onHashtagTap: onHashtagTap
+                            )
+                            .equatable()
+                            .contentShape(Rectangle())
+                            .onTapGesture {
+                                if let onCardTap {
+                                    onCardTap(event)
+                                } else {
+                                    onNoteTap?(event.id)
+                                }
                             }
-                            .buttonStyle(.plain)
                             .onAppear {
                                 engagementRepo.markVisible(event: event)
                                 MediaLookaheadPrefetcher.shared.noteAppeared(
@@ -252,6 +278,7 @@ struct ConversationTabView: View {
     var onProfileTap: ((String) -> Void)? = nil
     var onNoteTap: ((String) -> Void)? = nil
     var onHashtagTap: ((String) -> Void)? = nil
+    var onCardTap: ((NostrEvent) -> Void)? = nil
     @State private var engagementRepo = EngagementRepository.shared
 
     var body: some View {
@@ -263,18 +290,24 @@ struct ConversationTabView: View {
             } else {
                 LazyVStack(spacing: 0) {
                     ForEach(viewModel.conversationNotes, id: \.id) { event in
-                        FeedEventNavigationLink(event: event) {
-                            PostCardView(
-                                event: event,
-                                profile: viewModel.profiles[event.pubkey],
-                                profiles: viewModel.profiles,
-                                engagement: nil,
-                                onProfileTap: onProfileTap,
-                                onNoteTap: onNoteTap,
-                                onHashtagTap: onHashtagTap
-                            )
+                        PostCardView(
+                            event: event,
+                            profile: viewModel.profiles[event.pubkey],
+                            profiles: viewModel.profiles,
+                            engagement: nil,
+                            onProfileTap: onProfileTap,
+                            onNoteTap: onNoteTap,
+                            onHashtagTap: onHashtagTap
+                        )
+                        .equatable()
+                        .contentShape(Rectangle())
+                        .onTapGesture {
+                            if let onCardTap {
+                                onCardTap(event)
+                            } else {
+                                onNoteTap?(event.id)
+                            }
                         }
-                        .buttonStyle(.plain)
                         .onAppear {
                             engagementRepo.markVisible(event: event)
                             MediaLookaheadPrefetcher.shared.noteAppeared(
@@ -368,6 +401,7 @@ struct CommentsTabView: View {
     var onProfileTap: ((String) -> Void)? = nil
     var onNoteTap: ((String) -> Void)? = nil
     var onHashtagTap: ((String) -> Void)? = nil
+    var onCardTap: ((NostrEvent) -> Void)? = nil
     @State private var engagementRepo = EngagementRepository.shared
 
     var body: some View {
@@ -379,21 +413,24 @@ struct CommentsTabView: View {
             } else {
                 LazyVStack(spacing: 0) {
                     ForEach(viewModel.comments, id: \.id) { event in
-                        // Same wrapper as the other list tabs: a kind-1111 is
-                        // never a recipe, so this resolves to the thread
-                        // route today, but one tap gate for every card row.
-                        FeedEventNavigationLink(event: event) {
-                            PostCardView(
-                                event: event,
-                                profile: viewModel.profiles[event.pubkey],
-                                profiles: viewModel.profiles,
-                                engagement: nil,
-                                onProfileTap: onProfileTap,
-                                onNoteTap: onNoteTap,
-                                onHashtagTap: onHashtagTap
-                            )
+                        PostCardView(
+                            event: event,
+                            profile: viewModel.profiles[event.pubkey],
+                            profiles: viewModel.profiles,
+                            engagement: nil,
+                            onProfileTap: onProfileTap,
+                            onNoteTap: onNoteTap,
+                            onHashtagTap: onHashtagTap
+                        )
+                        .equatable()
+                        .contentShape(Rectangle())
+                        .onTapGesture {
+                            if let onCardTap {
+                                onCardTap(event)
+                            } else {
+                                onNoteTap?(event.id)
+                            }
                         }
-                        .buttonStyle(.plain)
                         .onAppear {
                             engagementRepo.markVisible(event: event)
                             MediaLookaheadPrefetcher.shared.noteAppeared(

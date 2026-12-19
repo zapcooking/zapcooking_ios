@@ -9,6 +9,7 @@ struct NotificationsView: View {
     /// real focal author's read relays instead of falling back to the
     /// user's own relay set.
     var onNoteTap: ((String, String?) -> Void)? = nil
+    var onHashtagTap: ((String) -> Void)? = nil
 
     @State private var showFilterSheet = false
 
@@ -125,7 +126,8 @@ struct NotificationsView: View {
                             viewModel: viewModel,
                             onPeerTap: onPeerTap,
                             onDmTap: onDmTap,
-                            onNoteTap: onNoteTap
+                            onNoteTap: onNoteTap,
+                            onHashtagTap: onHashtagTap
                         )
                         Divider().overlay(Color.wispSurfaceVariant.opacity(0.4))
                     }

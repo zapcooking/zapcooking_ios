@@ -92,8 +92,8 @@ struct ThreadView: View {
                                     .id(row.id)
                                     .onAppear { visibleRowIds.insert(row.id) }
                                     .onDisappear { visibleRowIds.remove(row.id) }
-                            case .wotGroup(let count, let depth, _):
-                                nestedWotGroupRow(count: count, depth: depth)
+                            case .wotGroup(let ids, let depth):
+                                nestedWotGroupRow(ids: ids, depth: depth)
                             case .collapsedReplies(let anchor, let depth, let hiddenCount):
                                 collapsedRepliesRow(anchorId: anchor.id, depth: depth, hiddenCount: hiddenCount)
                             }
@@ -281,10 +281,12 @@ struct ThreadView: View {
 
     @ViewBuilder
     private func ancestorRow(_ row: ThreadRow) -> some View {
-        if row.isBlocked {
+        if row.isDeleted {
+            deletedPlaceholder
+        } else if row.isBlocked {
             blockedPlaceholder
         } else if row.isWotHidden {
-            wotHiddenPlaceholder
+            wotHiddenPlaceholder(revealing: [row.id])
         } else {
             // See `replyRow` for the rationale on `.onTapGesture` vs a
             // wrapping `Button` — same nested-button hit-test issue on
@@ -298,11 +300,11 @@ struct ThreadView: View {
                 engagement: viewModel.engagement[row.event.id],
                 ancestorCompact: true,
                 isPrivate: row.isPrivate,
-                onProfileTap: { _ in },
+                onProfileTap: { pk in push(ProfileRoute(pubkey: pk)) },
                 onNoteTap: { quotedId in
                     navigateToThread(eventId: quotedId, authorPubkey: row.event.pubkey)
                 },
-                onHashtagTap: { _ in }
+                onHashtagTap: { tag in push(HashtagFeedRoute(tag: tag)) }
             )
             // Gate row re-renders: the thread's `engagement` dict mutates per
             // inbound reaction/zap/reply, which re-evaluates ThreadView.body.
@@ -325,10 +327,12 @@ struct ThreadView: View {
     private func focalRow(_ row: ThreadRow) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             Divider().overlay(Color.wispSurfaceVariant.opacity(0.3))
-            if row.isBlocked {
+            if row.isDeleted {
+                deletedPlaceholder
+            } else if row.isBlocked {
                 blockedPlaceholder
             } else if row.isWotHidden {
-                wotHiddenPlaceholder
+                wotHiddenPlaceholder(revealing: [row.id])
             } else {
                 PostCardView(
                     event: row.event,
@@ -391,21 +395,30 @@ struct ThreadView: View {
     }
 
     @ViewBuilder
-    private func nestedWotGroupRow(count: Int, depth: Int) -> some View {
+    private func nestedWotGroupRow(ids: [String], depth: Int) -> some View {
+        let count = ids.count
         ZStack(alignment: .leading) {
             connector(depth: depth, dashedTop: false)
-            HStack(spacing: 8) {
-                Image(systemName: "eye.slash")
-                    .font(.system(size: 13))
-                    .foregroundStyle(.tertiary)
-                Text(count == 1 ? "Post hidden by WoT filter" : "\(count) posts hidden by WoT filter")
-                    .font(.subheadline)
-                    .foregroundStyle(.tertiary)
-                Spacer()
+            Button {
+                viewModel.revealWotHidden(ids)
+            } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: "eye.slash")
+                        .font(.system(size: 13))
+                        .foregroundStyle(.tertiary)
+                    (Text(count == 1 ? "Post hidden by WoT filter · " : "\(count) posts hidden by WoT filter · ")
+                        .foregroundStyle(.tertiary)
+                        + Text("Show").foregroundStyle(Color.zapLink))
+                        .font(.subheadline)
+                    Spacer()
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 12)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 12)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("wot-hidden-reveal")
             .padding(.leading, indentationWidth(for: depth))
         }
     }
@@ -475,13 +488,12 @@ struct ThreadView: View {
 
     @ViewBuilder
     private func replyRow(_ row: ThreadRow, replyingTo: NostrEvent?) -> some View {
-        if row.isBlocked && !revealedMutedIds.contains(row.id) {
+        if row.isDeleted {
+            deletedPlaceholder
+        } else if row.isBlocked && !revealedMutedIds.contains(row.id) {
             mutedReplyPlaceholder(revealing: row.id)
         } else if row.isWotHidden {
-            // Replies normally drop outright before reaching a row; this only
-            // renders if a WoT-hidden id slips into a slice (belt-and-
-            // suspenders — never show the content either way).
-            wotHiddenPlaceholder
+            wotHiddenPlaceholder(revealing: [row.id])
         } else {
             // The whole card is the tap target — tapping pushes a new
             // ThreadView with this reply as its focal. Use
@@ -614,6 +626,25 @@ struct ThreadView: View {
         .accessibilityIdentifier("muted-reply-reveal")
     }
 
+    /// Stand-in for a root / focal / ancestor / reply retracted by its author
+    /// via NIP-09 kind-5. Distinct from `wotHiddenPlaceholder` (no misleading
+    /// Web-of-Trust copy and no reveal affordance).
+    private var deletedPlaceholder: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "trash")
+                .font(.system(size: 13))
+                .foregroundStyle(.tertiary)
+            Text("Note deleted by its author")
+                .font(.subheadline)
+                .foregroundStyle(.tertiary)
+            Spacer()
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityIdentifier("deleted-note-placeholder")
+    }
+
     private var blockedPlaceholder: some View {
         HStack(spacing: 8) {
             Image(systemName: "nosign")
@@ -629,24 +660,33 @@ struct ThreadView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    /// Structural stand-in for a root/focal/ancestor the Web-of-Trust filter
-    /// hides. Deliberately renders NOTHING from the event — no content, no
-    /// author, no media, and no reveal affordance — the filter gates
-    /// potentially graphic content, so the placeholder only preserves the
-    /// thread's shape.
-    private var wotHiddenPlaceholder: some View {
-        HStack(spacing: 8) {
-            Image(systemName: "eye.slash")
-                .font(.system(size: 13))
-                .foregroundStyle(.tertiary)
-            Text("Hidden by Web of Trust filter")
-                .font(.subheadline)
-                .foregroundStyle(.tertiary)
-            Spacer()
+    /// Stand-in for a root/focal/ancestor/reply the Web-of-Trust filter hides.
+    /// Renders NOTHING from the event until the reader taps Show — the filter
+    /// gates potentially graphic content, so the reveal is an explicit,
+    /// per-note choice rather than a default. It never changes the filter or
+    /// the author's standing, so a newcomer isn't stranded behind a wall with
+    /// no way through.
+    private func wotHiddenPlaceholder(revealing ids: [String]) -> some View {
+        Button {
+            viewModel.revealWotHidden(ids)
+        } label: {
+            HStack(spacing: 8) {
+                Image(systemName: "eye.slash")
+                    .font(.system(size: 13))
+                    .foregroundStyle(.tertiary)
+                (Text("Hidden by Web of Trust filter · ")
+                    .foregroundStyle(.tertiary)
+                    + Text("Show").foregroundStyle(Color.zapLink))
+                    .font(.subheadline)
+                Spacer()
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 12)
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("wot-hidden-reveal")
     }
 
     private var searchingAncestorRow: some View {
