@@ -1186,7 +1186,13 @@ struct MainView: View {
                 keypair: keypair,
                 path: $kitchenPath,
                 onOpenDrawer: openDrawer,
-                avatarURL: viewModel.userProfile?.picture
+                avatarURL: viewModel.userProfile?.picture,
+                onBrowseRecipes: { selectedTab = .recipes },
+                onCreateRecipe: {
+                    // The form is presented by the Recipes tab.
+                    selectedTab = .recipes
+                    showRecipeCompose = true
+                }
             )
             .navigationDestination(for: ProfileRoute.self) { route in
                 ProfileView(

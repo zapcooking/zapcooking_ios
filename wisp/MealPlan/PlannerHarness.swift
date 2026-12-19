@@ -1,0 +1,214 @@
+#if DEBUG
+import SwiftUI
+import UIKit
+
+/// Debug-only host for the real `PlannerView`, reached with
+/// `-PlannerHarness <scenario>`. No login and no network: the account is a new key,
+/// the relays are made up here, and the recipes and photos are seeded. Encrypting,
+/// signing, loading and saving are the real thing.
+struct PlannerHarness: View {
+    enum Scenario: String {
+        case week, empty, notConfirmed, notConfirmedPlan, locked, readOnly, notSaved, signerRefused
+        /// Like `week`, with nothing saved, and the relays that know not answering.
+        case savedFailed
+        case savedEmpty
+    }
+
+    static let weekId = "2026-W51"
+    /// Friday of that week.
+    static let today = MealPlanWeek.Day(year: 2026, month: 12, day: 18)
+
+    private let scenario: Scenario
+    @State private var store: PlannerStore
+    @State private var recipes: RecipeRepository
+    @State private var bookmarks: RecipeBookmarkRepository
+    @State private var relay: HarnessRelay
+    @State private var ready = false
+    @State private var went = ""
+    @Environment(\.colorScheme) private var systemColorScheme
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    init(scenario: Scenario) {
+        self.scenario = scenario
+        let key = Schnorr.randomPrivkey()
+        let pubkey = (try? Schnorr.xonlyPubkey(privkey32: key)).map(Hex.encode) ?? ""
+        let keypair = Keypair(privkey: Hex.encode(key), pubkey: pubkey)
+        let relay = HarnessRelay(scenario: scenario)
+        _relay = State(initialValue: relay)
+        _store = State(initialValue: PlannerStore(keypair: keypair, env: relay.environment, weekId: Self.weekId))
+        let recipes = RecipeRepository(relays: [])
+        recipes.ingest(HarnessRecipes.events)
+        _recipes = State(initialValue: recipes)
+        _bookmarks = State(initialValue: HarnessRecipes.bookmarks(scenario, keypair))
+    }
+
+    var body: some View {
+        let settings = AppSettings.shared
+        let resolved = settings.resolveTheme(systemColorScheme: systemColorScheme, contrast: contrast)
+        ResolvedThemeProxy.update(resolved)
+        return VStack(spacing: 0) {
+            if !went.isEmpty { Text(went).accessibilityIdentifier("harness-went") }
+            if ready {
+                PlannerView(
+                    store: store, recipes: recipes, bookmarks: bookmarks, currentDay: { Self.today },
+                    onBrowseRecipes: { went = "browse" }, onCreateRecipe: { went = "create" }
+                )
+            }
+        }
+        .background(Color.wispBackground)
+        .environment(settings)
+        .environment(\.theme, resolved)
+        .preferredColorScheme(settings.preferredColorScheme)
+        .task {
+            await relay.seed(store.keypair)
+            ready = true
+        }
+    }
+}
+
+/// One relay in memory, which answers as the scenario says.
+@MainActor
+private final class HarnessRelay {
+    private let scenario: PlannerHarness.Scenario
+    private var records: [NostrEvent] = []
+    private var device: [String: NostrEvent] = [:]
+
+    init(scenario: PlannerHarness.Scenario) { self.scenario = scenario }
+
+    func seed(_ keypair: Keypair) async {
+        let week = PlannerHarness.weekId
+        guard scenario != .empty, scenario != .notConfirmed else { return }
+        var json = HarnessRecipes.plan(week).json
+        if scenario == .readOnly { json["schemaVersion"] = .int(2) }
+        guard var text = try? MealPlanSchema.serialize(MealPlan(json: json)) else { return }
+        if scenario == .locked { text = "[]" }
+        guard let content = try? await MealPlanCrypto.signer.encrypt(keypair, text),
+              let event = try? await MealPlanCrypto.signer.sign(
+                  keypair, MealPlanEvents.tags(for: week), content, 1_766_000_000
+              ) else { return }
+        records = [event]
+        if scenario == .notConfirmedPlan { device[week] = event }
+    }
+
+    private var answers: Bool { scenario != .notConfirmed && scenario != .notConfirmedPlan }
+
+    var environment: PlannerEnvironment {
+        let url = "wss://harness.invalid"
+        return PlannerEnvironment(
+            // No answer at all, so those weeks don't load.
+            relays: { [self] _ in answers ? PlannerRelays(own: [url], extra: []) : nil },
+            reader: PlannerRelayReader(
+                transport: PlannerRelayTransport(
+                    subscribe: { [self] _, _, filter, sink in
+                        for event in records where filter.dTags?.contains(where: { ["d", $0] == event.tags.first }) == true {
+                            sink.onEvent(event, url)
+                        }
+                        sink.onEose(url)
+                    },
+                    connected: { _ in [url] },
+                    unsubscribe: { _ in }
+                ),
+                clock: .live
+            ),
+            publish: { [self] event, _ in
+                if scenario == .notSaved { return [] }
+                records.append(event)
+                return [url]
+            },
+            crypto: MealPlanCrypto(
+                encrypt: { [self] keypair, text in
+                    if scenario == .signerRefused { throw MealPlanCrypto.SignerRefused() }
+                    return try await MealPlanCrypto.signer.encrypt(keypair, text)
+                },
+                decrypt: MealPlanCrypto.signer.decrypt,
+                sign: MealPlanCrypto.signer.sign
+            ),
+            deviceCopies: { [self] _ in device },
+            keepDeviceCopy: { _ in },
+            isSignedIn: { _ in true },
+            now: { 1_766_100_000 },
+            clock: .live
+        )
+    }
+}
+
+@MainActor
+private enum HarnessRecipes {
+    static let author = String(repeating: "c4", count: 32)
+
+    private static let titles: [(String, UIColor)] = [
+        ("Shakshuka", .systemOrange), ("Tuscan Peposo", .systemBrown), ("Miso Butter Noodles", .systemYellow),
+        ("Charred Corn Salad", .systemGreen), ("Lemon Olive Oil Cake", .systemTeal),
+        ("Slow-Roasted Tomato and Fennel Soup with Garlic Toasts", .systemRed),
+    ]
+
+    private static func dTag(_ title: String) -> String { title.lowercased().replacingOccurrences(of: " ", with: "-") }
+    private static func address(_ title: String) -> String { "30023:\(author):\(dTag(title))" }
+
+    static let events: [NostrEvent] = titles.enumerated().map { index, item in
+        let url = "https://harness.invalid/planner-\(index).jpg"
+        if let parsed = URL(string: url) {
+            let size = CGSize(width: 160, height: 160)
+            let photo = UIGraphicsImageRenderer(size: size).image { context in
+                item.1.setFill()
+                context.fill(CGRect(origin: .zero, size: size))
+                UIColor.white.withAlphaComponent(0.5).setFill()
+                context.cgContext.fillEllipse(in: CGRect(x: 30, y: 30, width: 100, height: 100))
+            }
+            DecodedImageCache.storeStatic(
+                photo, for: InlineMediaLoader.staticKey(url: parsed, maxPixelSize: PlannerThumbnail.pixels)
+            )
+        }
+        return NostrEvent(
+            id: String(format: "%064x", index + 1), pubkey: author, kind: RecipeParser.recipeKind,
+            createdAt: 1_760_000_000 - index,
+            tags: [["d", dTag(item.0)], ["title", item.0], ["image", url], ["t", "zapcooking"]],
+            content: "## Ingredients\n\n- flour\n\n## Directions\n\n1. Mix.", sig: ""
+        )
+    }
+
+    static func plan(_ week: String) -> MealPlan {
+        func recipe(_ title: String) -> MealPlanJSON.Object { PlannerMutations.recipeSlot(a: address(title), title: title) }
+        func text(_ text: String) -> MealPlanJSON.Object { PlannerMutations.textSlot(text) }
+        let edits: [PlannerEdit] = [
+            .weekNotes("Use up the fennel. Guests on Saturday."),
+            .setSlot(.mon, .breakfast, text("Overnight oats")),
+            .setSlot(.mon, .dinner, recipe("Tuscan Peposo")),
+            .setSlot(.tue, .lunch, text("Leftovers")),
+            .setSlot(.tue, .dinner, recipe("Miso Butter Noodles")),
+            .setSlot(.thu, .dinner, recipe("Slow-Roasted Tomato and Fennel Soup with Garlic Toasts")),
+            .setSlot(.fri, .breakfast, recipe("Shakshuka")),
+            .setSlot(.fri, .lunch, recipe("Charred Corn Salad")),
+            .setSlot(.fri, .dinner, text("Eating out")),
+            .dayNotes(.fri, "Book a table for 7."),
+            .setSlot(.sat, .snack, recipe("Lemon Olive Oil Cake")),
+        ]
+        return edits.reduce(MealPlanSchema.empty(weekId: week, now: 1_766_000_000)) { $1.apply(to: $0) }
+    }
+
+    static func bookmarks(_ scenario: PlannerHarness.Scenario, _ keypair: Keypair) -> RecipeBookmarkRepository {
+        // The last one isn't in `events`, so it can't be found.
+        let addresses = titles.map { address($0.0) } + [address("grandmas lost pie")]
+        let isEmpty = scenario == .savedFailed || scenario == .savedEmpty
+        let list = NostrEvent(
+            id: String(repeating: "b", count: 64), pubkey: keypair.pubkey, kind: RecipeBookmarkRepository.listKind,
+            createdAt: 1_760_000_000,
+            tags: [["d", RecipeBookmarkRepository.defaultListDTag], ["title", "Saved"]] + addresses.map { ["a", $0] },
+            content: "", sig: ""
+        )
+        return RecipeBookmarkRepository(env: .init(
+            confirmList: { _, _ in .unconfirmed },
+            cachedList: { _, _ in nil },
+            cachedLists: { _ in [] },
+            persist: { _ in },
+            sign: { _, _, _, _ in throw CancellationError() },
+            publish: { _ in },
+            readRelays: { _ in [] },
+            nowMs: { 0 },
+            fetchLists: { _, _ in
+                .init(events: isEmpty ? [] : [list], confirmed: scenario != .savedFailed)
+            }
+        ))
+    }
+}
+#endif

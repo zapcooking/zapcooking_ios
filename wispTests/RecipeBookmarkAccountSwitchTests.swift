@@ -312,7 +312,7 @@ struct RecipeBookmarkAccountSwitchTests {
                 removeCached: { author, dTag in self.cache[author]?.removeAll { self.same($0, dTag) } },
                 fetchLists: { _, author in
                     await self.onFetch()
-                    return self.remote[author] ?? []
+                    return .init(events: self.remote[author] ?? [], confirmed: true)
                 }
             )
         }

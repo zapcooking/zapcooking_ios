@@ -1,0 +1,155 @@
+import Foundation
+import SwiftUI
+
+/// What the planner screen says, and when. Kept apart from the views so it can be
+/// tested. Wording is Android's `strings.xml` unless noted.
+nonisolated enum PlannerText {
+
+    static let notConfirmed = "This week couldn't be loaded. Check your connection and try again."
+    static let notConfirmedWithPlan = "We couldn't check for newer changes to this week, so you can't edit it yet."
+    static let saveFailed = "Not saved yet. Check your connection and try again."
+    static let signerRefused = "Not saved yet. Your signer didn't approve it."
+    static let dropped = "Your last change wasn't saved. This week was changed on another device and can't be edited here."
+    static let refreshFailed = "This week couldn't be refreshed. Check your connection and try again."
+    static let savedRecipesFailed = "Your saved recipes couldn't be loaded."
+    static let tryAgain = "Try again"
+    static let locked = "Couldn't unlock this week's plan"
+    static let lockedBody = "The plan exists but couldn't be decrypted — your signer may have denied the request."
+    static let readOnly = "This week was created by a newer version of Zap Cooking and is read-only here."
+
+    static func day(_ key: MealPlanDayKey) -> String {
+        switch key {
+        case .mon: "Monday"
+        case .tue: "Tuesday"
+        case .wed: "Wednesday"
+        case .thu: "Thursday"
+        case .fri: "Friday"
+        case .sat: "Saturday"
+        case .sun: "Sunday"
+        }
+    }
+
+    static func meal(_ key: MealSlotKey) -> String {
+        switch key {
+        case .breakfast: "Breakfast"
+        case .lunch: "Lunch"
+        case .dinner: "Dinner"
+        case .snack: "Snack"
+        }
+    }
+
+    /// One VoiceOver item per meal: "Monday dinner, Shakshuka".
+    static func spoken(_ day: MealPlanDayKey, _ meal: MealSlotKey, _ title: String?) -> String {
+        "\(self.day(day)) \(self.meal(meal).lowercased()), \(title ?? "empty")"
+    }
+
+    /// Typed text as it is saved: ends trimmed, as on Android, and nothing else
+    /// changed. Windows line breaks from a paste become plain ones.
+    static func clean(_ typed: String) -> String {
+        typed.replacingOccurrences(of: "\r\n", with: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// The day to mark as today, or nil when `weekId` isn't today's week.
+    static func today(in weekId: String, today: MealPlanWeek.Day) -> MealPlanDayKey? {
+        guard MealPlanWeek.weekId(for: today) == weekId else { return nil }
+        return MealPlanDayKey.allCases[today.isoWeekday - 1]
+    }
+
+    /// A day's date in `weekId`, such as "Dec 18".
+    static func date(of day: MealPlanDayKey, in weekId: String) -> String {
+        guard let monday = MealPlanWeek.monday(of: weekId),
+              let offset = MealPlanDayKey.allCases.firstIndex(of: day) else { return "" }
+        return MealPlanWeek.monthDay(monday.adding(days: offset))
+    }
+}
+
+/// A problem that stays under the header until it's solved. Android shows save
+/// errors as a toast, which is easy to miss.
+nonisolated struct PlannerNotice: Identifiable, Equatable {
+    enum Kind: String { case saveFailed, signerRefused, dropped, refreshFailed }
+
+    let kind: Kind
+    let weekId: String
+    /// Set when the notice is about a week that isn't on screen.
+    let weekLabel: String?
+
+    var id: String { "\(weekId)-\(kind.rawValue)" }
+    var canRetry: Bool { kind != .dropped }
+
+    var text: String {
+        switch kind {
+        case .saveFailed: PlannerText.saveFailed
+        case .signerRefused: PlannerText.signerRefused
+        case .dropped: PlannerText.dropped
+        case .refreshFailed: PlannerText.refreshFailed
+        }
+    }
+
+    /// Problems with saving are shown for every week, so moving to another week
+    /// can't hide them. The week on screen comes first.
+    static func all(
+        visible: String, unsaved: [String: PlannerUnsaved], dropped: Set<String>, refreshFailed: Set<String>
+    ) -> [PlannerNotice] {
+        let weeks = Set(unsaved.keys).union(dropped).union(refreshFailed.contains(visible) ? [visible] : [])
+        return weeks.sorted { ($0 == visible ? "" : $0) < ($1 == visible ? "" : $1) }.compactMap { week in
+            let kind: Kind
+            switch unsaved[week] {
+            case .failed: kind = .saveFailed
+            case .signerRefused: kind = .signerRefused
+            case .saving: return nil
+            case nil: kind = dropped.contains(week) ? .dropped : .refreshFailed
+            }
+            return PlannerNotice(
+                kind: kind, weekId: week, weekLabel: week == visible ? nil : MealPlanWeek.displayRange(week)
+            )
+        }
+    }
+}
+
+/// Decides what VoiceOver says when something changes without the cook touching it.
+nonisolated struct PlannerAnnouncer {
+    private var state: String?
+    private var failed: Set<String> = []
+    private var notices: Set<String> = []
+
+    mutating func update(
+        weekId: String, state new: PlannerWeekState?, notices newNotices: [PlannerNotice],
+        unsaved: [String: PlannerUnsaved]
+    ) -> String? {
+        var spoken: [String] = []
+
+        let problem: String? = switch new {
+        case .notConfirmed(nil): PlannerText.notConfirmed
+        case .notConfirmed: PlannerText.notConfirmedWithPlan
+        case .decryptFailed: PlannerText.locked
+        default: nil
+        }
+        let key = problem.map { weekId + $0 }
+        if let problem, key != state { spoken.append(problem) }
+        state = key
+
+        for notice in newNotices where !notices.contains(notice.id) {
+            spoken.append([notice.weekLabel, notice.text].compactMap { $0 }.joined(separator: ". "))
+        }
+        notices = Set(newNotices.map(\.id))
+
+        // A normal save says nothing. One that failed first does.
+        let done = failed.filter { week in unsaved[week] == nil && !newNotices.contains { $0.weekId == week } }
+        if !done.isEmpty { spoken.append("Saved") }
+        failed = failed.subtracting(done).union(unsaved.filter { $0.value != .saving }.keys)
+
+        return spoken.isEmpty ? nil : spoken.joined(separator: " ")
+    }
+}
+
+/// The app's text sizes (`AppFont`), as text styles, so the planner also follows
+/// the size set in iOS Settings. At the standard size they're the same or 1 point
+/// off.
+@MainActor
+enum PlannerFont {
+    private static var large: Bool { AppSettings.shared.largeText }
+    static var title: Font { (large ? Font.body : .callout).weight(.semibold) }
+    static var body: Font { large ? .body : .subheadline }
+    static var small: Font { large ? .footnote : .caption }
+    static var label: Font { large ? .footnote : .caption2 }
+}
