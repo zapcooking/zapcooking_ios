@@ -141,7 +141,7 @@ nonisolated enum MealPlanWeek {
     private static let months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun",
                                  "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
 
-    private static func monthDay(_ day: Day) -> String { "\(months[day.month - 1]) \(day.day)" }
+    static func monthDay(_ day: Day) -> String { "\(months[day.month - 1]) \(day.day)" }
 
     /// Monday of W01. Jan 4 is always inside week 1 of its ISO year.
     private static func firstMonday(of isoYear: Int) -> Day {

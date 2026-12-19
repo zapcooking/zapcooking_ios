@@ -108,14 +108,33 @@ final class RecipeBookmarkRepository {
         /// pre-3.2 `Environment` constructions stay source-compatible.
         var removeCached: (String, String) -> Void = { _, _ in }
         /// Every list the author has on the given relays.
-        var fetchLists: ([String], String) async -> [NostrEvent] = { relays, author in
-            await RelayPool.queryDetailed(
-                relays: relays,
-                filter: NostrFilter(kinds: [RecipeBookmarkRepository.listKind], authors: [author], limit: 256),
-                timeout: RecipeBookmarkRepository.confirmTimeout,
-                waitForAllRelays: true
-            ).events
+        var fetchLists: ([String], String) async -> ListFetch = { relays, author in
+            // Asked apart, because an indexer that answers "nothing" doesn't show
+            // the author has no lists: they only keep profiles and relay lists.
+            let indexOnly = relays.filter { RelayDefaults.indexers.contains($0) && !RelayDefaults.defaults.contains($0) }
+            let storing = relays.filter { !indexOnly.contains($0) }
+            let filter = NostrFilter(kinds: [RecipeBookmarkRepository.listKind], authors: [author], limit: 256)
+            async let fromIndexers = RelayPool.queryDetailed(
+                relays: indexOnly, filter: filter,
+                timeout: RecipeBookmarkRepository.confirmTimeout, waitForAllRelays: true, eachRelayOnce: true
+            )
+            async let fromStoring = RelayPool.queryDetailed(
+                relays: storing, filter: filter,
+                timeout: RecipeBookmarkRepository.confirmTimeout, waitForAllRelays: true, eachRelayOnce: true
+            )
+            let (a, b) = await (fromIndexers, fromStoring)
+            return ListFetch(
+                events: a.events + b.events,
+                confirmed: b.relaysResponded > 0 && b.relaysResponded * 2 >= storing.count
+            )
         }
+    }
+
+    /// What a load of an author's lists found.
+    struct ListFetch {
+        var events: [NostrEvent]
+        /// Enough relays that keep lists answered, so "none" means none.
+        var confirmed: Bool
     }
 
     static let shared = RecipeBookmarkRepository(env: .production)
@@ -132,6 +151,9 @@ final class RecipeBookmarkRepository {
     /// filter (§7.4). ``load(pubkey:)`` itself stays re-runnable; it is the
     /// pull-to-refresh path.
     private(set) var hasLoaded = false
+    /// The last load got enough answers to say what isn't there. ``hasLoaded`` is
+    /// also true when no relay answered.
+    private(set) var loadConfirmed = false
     private(set) var lastWriteError: String?
 
     private let env: Environment
@@ -414,6 +436,7 @@ final class RecipeBookmarkRepository {
     private func clearLists() {
         listsByDTag.removeAll()
         hasLoaded = false
+        loadConfirmed = false
         lists = []
         bookmarkedCoordinates = []
         lastWriteError = nil
@@ -440,11 +463,14 @@ final class RecipeBookmarkRepository {
         loadingAuthors.insert(author)
         defer { loadingAuthors.remove(author) }
         paintFromCache(pubkey: author)
-        let events = await env.fetchLists(env.readRelays(author), author)
-        for event in events where event.pubkey == author {
+        let fetched = await env.fetchLists(env.readRelays(author), author)
+        for event in fetched.events where event.pubkey == author {
             applyEvent(event)
         }
-        if owner == author { hasLoaded = true }
+        if owner == author {
+            hasLoaded = true
+            loadConfirmed = fetched.confirmed
+        }
     }
 
     /// Take in a list. One that isn't the owner's (a load or a write that
