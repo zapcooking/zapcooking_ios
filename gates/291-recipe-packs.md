@@ -1,17 +1,22 @@
 # GATE — feat/ios-recipe-packs (PR #291)
 
-Stacked on feat/ios-planner-load-save (#289) at 81f399c. **Code frozen at ee1d194.**
-After it come only two iPad screenshots and this file, which is the HEAD commit.
+Stacked on feat/ios-planner-screen (#290) at 98df7ec, which is stacked on #289.
+**Code frozen at 60f737f**, the merge of #290. This file is the only commit after it
+and is the HEAD commit.
+
+The merge conflicted in `FeatureFlags.swift` and `wisp/wispApp.swift` only. Both sides
+are kept in each: the two flags, and the two test screens.
 
 ## Gates
 | gate | result |
 |---|---|
-| Full serial `-only-testing:wispTests` at ee1d194 | 2534 passed / 4 failed / 24 skipped / 2562 |
+| Full serial `-only-testing:wispTests` at 60f737f | 2550 passed / 4 failed / 24 skipped / 2578 |
 | `gate.sh --parse` | PASS, all 4 failures in `KNOWN_FAILURES` |
-| `RecipePacksUITests` at ee1d194, iPhone 17 and iPad 13-inch | 10 of 10 pass on each |
-| `RecipeGridHitAreaUITests` at ee1d194, iPhone 17 | 2 of 2 pass |
-| Deliberate breaks at ee1d194 | 15 of 15 caught |
-| Planner tests (spec R12) | no test changes against #289, all pass |
+| `RecipePacksUITests` at 60f737f, iPhone 17 and iPad 13-inch | 10 of 10 pass on each |
+| `PlannerScreenUITests` at 60f737f, iPhone 17 and iPad 13-inch | 13 of 13 pass on each |
+| `RecipeGridHitAreaUITests` at 60f737f, iPhone 17 | 2 of 2 pass |
+| Deliberate breaks at ee1d194, before the merge (not repeated) | 15 of 15 caught |
+| Planner tests (spec R12) | no test changes against #290, all pass |
 | `project.pbxproj` | no diff |
 
 Xcode 27.2 (27B52), iOS 27.2, `-parallel-testing-enabled NO
