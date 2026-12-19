@@ -9,22 +9,30 @@ final class TestClock {
     private var nextId = 0
 
     var clock: PlannerClock {
-        PlannerClock(now: { [self] in time }, sleep: { [self] (seconds: TimeInterval) in try await sleep(seconds) })
+        let now: () -> TimeInterval = { self.time }
+        let sleep: (TimeInterval) async throws -> Void = { seconds in try await self.sleep(seconds) }
+        return PlannerClock(now: now, sleep: sleep)
     }
 
     func sleep(_ seconds: TimeInterval) async throws {
         nextId += 1
         let id = nextId, until = time + seconds
         try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { wake in
-                if Task.isCancelled { wake.resume(throwing: CancellationError()) } else { sleepers.append((id, until, wake)) }
+            try await withCheckedThrowingContinuation { (wake: CheckedContinuation<Void, Error>) in
+                if Task.isCancelled {
+                    wake.resume(throwing: CancellationError())
+                } else {
+                    sleepers.append((id: id, until: until, wake: wake))
+                }
             }
         } onCancel: {
-            Task { @MainActor in
-                guard let i = self.sleepers.firstIndex(where: { $0.id == id }) else { return }
-                self.sleepers.remove(at: i).wake.resume(throwing: CancellationError())
-            }
+            Task { @MainActor in self.cancel(id) }
         }
+    }
+
+    private func cancel(_ id: Int) {
+        guard let i = sleepers.firstIndex(where: { $0.id == id }) else { return }
+        sleepers.remove(at: i).wake.resume(throwing: CancellationError())
     }
 
     private func settle() async { for _ in 0..<40 { await Task.yield() } }
@@ -243,7 +251,7 @@ final class PlannerWorld {
                     let matching = relay.records.filter { event in
                         event.kind == filter.kinds?.first && filter.dTags?.contains { ["d", $0] == event.tags.first } == true
                     }
-                    func send() { for event in matching { sink.onEvent(event, relay.url) } }
+                    @MainActor func send() { for event in matching { sink.onEvent(event, relay.url) } }
                     switch relay.reading {
                     case .answers: send(); sink.onEose(relay.url)
                     case .answersTwice: send(); sink.onEose(relay.url); sink.onEose(relay.url)

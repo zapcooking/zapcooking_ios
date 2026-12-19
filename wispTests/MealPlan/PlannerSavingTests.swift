@@ -15,7 +15,8 @@ struct PlannerSavingTests {
     }
 
     private func last(_ world: PlannerWorld, _ me: Keypair) async throws -> MealPlan {
-        try #require(try await world.plan(#require(world.published.last), me))
+        let event = try #require(world.published.last)
+        return try #require(try await world.plan(event, me))
     }
 
     @Test("S1 and S13: keeps what another device changed, and every unknown field")
