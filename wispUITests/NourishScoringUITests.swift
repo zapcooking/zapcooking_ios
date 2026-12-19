@@ -28,35 +28,37 @@ final class NourishScoringUITests: XCTestCase {
 
     @MainActor
     func testScore() {
-        let app = launch("score")
-        shoot("ready")
+        let app = launch("score", ["-wisp_settings_color_scheme", "light"])
+        shoot("ready-light")
         app.buttons["nourish-score"].tap()
         XCTAssertTrue(text(app, "7/10").waitForExistence(timeout: 10))
         XCTAssertFalse(app.buttons["nourish-score"].exists)
-        shoot("card")
+        shoot("card-light")
     }
 
     @MainActor
     func testScoring() {
         let app = launch("slow", ["-wisp_settings_color_scheme", "dark"])
-        shoot("ready-dark")
+        shoot("ready")
         app.buttons["nourish-score"].tap()
         XCTAssertTrue(text(app, "Scoring… (this can take a moment)").waitForExistence(timeout: 10))
         XCTAssertFalse(app.buttons["nourish-score"].exists)
-        shoot("scoring-dark")
+        shoot("scoring")
     }
 
     @MainActor
     func testConsent() {
         let app = launch("consent")
         app.buttons["nourish-score"].tap()
-        XCTAssertTrue(app.buttons["ai-consent-decline"].waitForExistence(timeout: 10))
-        app.buttons["ai-consent-decline"].tap()
-        XCTAssertTrue(app.buttons["ai-consent-decline"].waitForNonExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["Not now"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["Not now"].isHittable)
+        shoot("consent")
+        app.buttons["Not now"].tap()
+        XCTAssertTrue(app.buttons["Not now"].waitForNonExistence(timeout: 10))
         XCTAssertTrue(app.buttons["nourish-score"].isEnabled)
         app.buttons["nourish-score"].tap()
-        XCTAssertTrue(app.buttons["ai-consent-allow"].waitForExistence(timeout: 10))
-        app.buttons["ai-consent-allow"].tap()
+        XCTAssertTrue(app.buttons["Allow"].waitForExistence(timeout: 10))
+        app.buttons["Allow"].tap()
         XCTAssertTrue(text(app, "7/10").waitForExistence(timeout: 10))
     }
 

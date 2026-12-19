@@ -71,7 +71,7 @@ enum FeatureFlags {
     /// card. Operational kill switch, not a compliance one: when `false`, the
     /// My Kitchen Nourish tab and the detail card disappear. Compute
     /// (`POST /api/nourish`) has its own flag, `nourishScoringEnabled`.
-    static let nourishEnabled: Bool = true
+    nonisolated static let nourishEnabled: Bool = true
 
     /// Nourish scoring: a button on a recipe with no score that asks the server for
     /// one (`POST /api/nourish`, NIP-98, Cook+ members). **US storefront only**, same

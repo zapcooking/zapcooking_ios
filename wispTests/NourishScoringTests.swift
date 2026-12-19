@@ -98,8 +98,7 @@ private func recipe(
         ## Details
         - ⏲️ Prep time: 10 min
         \(servings.map { "- 🍽️ Servings: \($0)" } ?? "")
-        ## Ingredients
-        \(ingredients.map { "- \($0)" }.joined(separator: "\n"))
+        \(ingredients.isEmpty ? "" : "## Ingredients\n" + ingredients.map { "- \($0)" }.joined(separator: "\n"))
         ## Directions
         1. Cook.
         """,

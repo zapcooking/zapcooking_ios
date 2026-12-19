@@ -77,15 +77,14 @@ struct NourishScoringHarness: View {
         )
         return ScrollView {
             VStack(alignment: .leading, spacing: 10) {
-                Text(recipe.title ?? "").font(AppFont.titleLarge).padding(.horizontal, 16)
+                Text(recipe.title ?? "").font(AppFont.titleLarge).foregroundStyle(Color.wispOnSurface).padding(.horizontal, 16)
                 ForEach(recipe.content.ingredients, id: \.self) { line in
-                    Text("•  \(line)").font(AppFont.bodyLarge).padding(.horizontal, 16)
+                    Text("•  \(line)").font(AppFont.bodyLarge).foregroundStyle(Color.wispOnSurface).padding(.horizontal, 16)
                 }
                 if let step {
                     NourishScoringSection(step: step) { scorer.score(Self.event, keypair: Self.keypair) }
                 }
             }
-            .foregroundStyle(Color.wispOnSurface)
             .padding(.vertical, 24)
         }
         .nourishScoring(scorer, key: key, step: step)
