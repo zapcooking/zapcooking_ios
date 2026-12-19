@@ -450,9 +450,10 @@ struct RelayLoginTests {
     func notifications_startedBefore_dontReopenLate(_ over: Over?) async throws {
         try await withRelay(asks: false) { relay, url in
             let startup = Startup(url: url), a = startup.accounts.a, b = startup.accounts.b
+            let pubkeys = [a.pubkey, b.pubkey]
             func forget() {
                 for key in ["read_relays", "read_relays_ts", "write_relays"] {
-                    for account in [a, b] { UserDefaults.standard.removeObject(forKey: "notif_\(key)_\(account.pubkey)") }
+                    for pubkey in pubkeys { UserDefaults.standard.removeObject(forKey: "notif_\(key)_\(pubkey)") }
                 }
             }
             forget()
