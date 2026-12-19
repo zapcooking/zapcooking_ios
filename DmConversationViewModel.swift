@@ -441,7 +441,7 @@ final class DmConversationViewModel: EmojiComposing {
             }
             // 8s timeout leaves room for the NIP-42 AUTH round-trip many DM relays require.
             let targets = isSelf ? ownDmTargets : await resolveRecipientRelays(for: recipient)
-            let ok = await RelayPool.publish(event: wrap, to: targets, timeout: 8)
+            let ok = await RelayPool.publish(event: wrap, to: targets, timeout: 8, account: .sender(keypair.pubkey))
             publishedRelays.formUnion(ok)
         }
 

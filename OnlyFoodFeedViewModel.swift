@@ -702,7 +702,7 @@ enum OnlyFoodRelay {
         // latch; a refused register is a connect miss and must not wait 10s
         // for an EOSE that cannot arrive.
         let registered = await RelayConnectionPool.shared.register(
-            subId: request.subId, relays: relayReqs, sink: sink
+            subId: request.subId, relays: relayReqs, account: RelayLogins.shared.requestAccount, sink: sink
         )
         let connected = registered > 0
         let anySent = registered > 0

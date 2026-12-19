@@ -134,8 +134,12 @@ enum PrivateReplyPublisher {
         //    to own relays. We require *some* successful publish, not all four
         //    of (recipient_relay_count * 2) — a single accepted wrap is enough
         //    for the rumor to propagate via relay-to-relay replication.
-        async let acceptedRecipient = RelayPool.publish(event: recipientWrap, to: recipientRelays, timeout: 8)
-        async let acceptedSelf = RelayPool.publish(event: selfWrap, to: ownRelays, timeout: 8)
+        async let acceptedRecipient = RelayPool.publish(
+            event: recipientWrap, to: recipientRelays, timeout: 8, account: .sender(keypair.pubkey)
+        )
+        async let acceptedSelf = RelayPool.publish(
+            event: selfWrap, to: ownRelays, timeout: 8, account: .sender(keypair.pubkey)
+        )
         let (recipientAccepted, selfAccepted) = await (acceptedRecipient, acceptedSelf)
         guard !recipientAccepted.isEmpty || !selfAccepted.isEmpty else {
             throw SendError.publishFailed(recipientTried: recipientRelays.count, ownTried: ownRelays.count)

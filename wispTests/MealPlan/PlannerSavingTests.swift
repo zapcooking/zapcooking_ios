@@ -342,6 +342,17 @@ struct PlannerSavingTests {
         #expect(store.weeks[week]?.plan?.text(.mon, .dinner) == "Soup")
     }
 
+    /// #294: a save can outlast a switch, so its requests say whose they are.
+    @Test func requestsBelongToTheStoresAccount() async throws {
+        let world = PlannerWorld(), me = try world.account()
+        let store = await loaded(world, me)
+        let loads = world.requestAccounts.count
+        store.edit(week, .text(.mon, .dinner, "Soup"))
+        await world.time.run(until: { !store.hasUnsaved })
+        #expect(loads > 0 && world.requestAccounts.count > loads)
+        #expect(world.requestAccounts.allSatisfy { $0 == me.pubkey })
+    }
+
     @Test("S11: an edit during a save stays on screen and is saved next",
           arguments: [PlannerWorld.Step.encrypt, .sign, .publish])
     func editDuringSave(step: PlannerWorld.Step) async throws {

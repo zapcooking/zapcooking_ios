@@ -169,9 +169,9 @@ final class PlannerStore {
         // A plan that can only be read stays on screen meanwhile.
         for week in targets where !isEditable(week) && weeks[week]?.plan == nil { weeks[week] = .loading }
 
-        var reads: [String: PlannerWeekRead] = [:]
-        if let relays = await env.relays(pubkey), isActive {
-            reads = await env.reader.read(weeks: targets, author: pubkey, relays: relays, everyRelay: false)
+        let reads = await RelayRequest.$account.withValue(pubkey) { () -> [String: PlannerWeekRead] in
+            guard let relays = await env.relays(pubkey), isActive else { return [:] }
+            return await env.reader.read(weeks: targets, author: pubkey, relays: relays, everyRelay: false)
         }
         guard isActive else { return }
         for read in reads.values { if let event = read.event { env.keepDeviceCopy(event) } }
@@ -316,7 +316,10 @@ final class PlannerStore {
         timers[week]?.cancel()
         timers[week] = nil
         guard isActive, saves[week] == nil, edits[week] != nil else { return }
-        saves[week] = Task { await self.runSave(week, tapped: tapped) }
+        // A save can outlast a switch. Everything it asks relays for is still this account's.
+        saves[week] = RelayRequest.$account.withValue(pubkey) {
+            Task { await self.runSave(week, tapped: tapped) }
+        }
     }
 
     /// The only place a week is saved, one save at a time.

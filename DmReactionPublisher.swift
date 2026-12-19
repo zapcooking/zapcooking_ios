@@ -87,7 +87,9 @@ enum DmReactionPublisher {
         await withTaskGroup(of: Bool.self) { group in
             for entry in wraps {
                 group.addTask {
-                    let accepted = await RelayPool.publish(event: entry.wrap, to: entry.targets, timeout: 8)
+                    let accepted = await RelayPool.publish(
+                        event: entry.wrap, to: entry.targets, timeout: 8, account: .sender(keypair.pubkey)
+                    )
                     return !accepted.isEmpty
                 }
             }

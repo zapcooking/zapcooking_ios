@@ -316,7 +316,9 @@ final class NwcWallet: Wallet {
             let response: Nip47.Response = try await withCheckedThrowingContinuation { cont in
                 pendingRequests[event.id] = cont
                 Task { [weak self] in
-                    let accepted = await RelayPool.publish(event: event, to: conn.relays, timeout: 6)
+                    let accepted = await RelayPool.publish(
+                        event: event, to: conn.relays, timeout: 6, account: .sender(pubkey)
+                    )
                     guard let self else { return }
                     if accepted.isEmpty {
                         await self.failRequest(

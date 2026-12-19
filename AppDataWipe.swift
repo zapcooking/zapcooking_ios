@@ -19,8 +19,8 @@ enum AppDataWipe {
 
     static func wipeEverything() async {
         // 1. Quiesce live workers so they stop touching state we're about to delete.
-        RelayPool.authSigner = nil
-        RelayPool.authApprovalCheck = nil
+        RelayLogins.shared.login = nil
+        await RelayConnectionPool.shared.accountChanged(to: nil)
         await GroupRelayPool.shared.shutdownAll()
         // Tear down the active NIP-46 client. Without this its three per-relay
         // sockets stay alive in the background, hammer the same relays with

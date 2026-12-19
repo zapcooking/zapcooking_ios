@@ -24,7 +24,11 @@ final class MuteRepository {
     @ObservationIgnored private var syncSubscription: RelaySubscription?
     @ObservationIgnored private var syncListener: Task<Void, Never>?
 
-    private init() {}
+    private let requests: AccountRequests
+
+    init(requests: AccountRequests? = nil) {
+        self.requests = requests ?? AccountRequests()
+    }
 
     // MARK: - Lifecycle
 
@@ -215,29 +219,32 @@ final class MuteRepository {
         guard let pk = activePubkey, keypair.pubkey == pk else { return }
         unbindSync()
         let pubkey = pk
+        let requests = requests
 
-        Task { [weak self] in
-            // Union write relays + fallback relays so the mute list still
-            // resolves when the user's NIP-65 write set is exotic (paid /
-            // filter / private relays that don't carry the kind-10000) and
-            // their actual mute event lives on a public big-relay set
-            // (damus / primal / nos.lol). Without this union, a user whose
-            // 12 write relays don't include any of those big-relay hosts
-            // would never sync their existing mute list.
-            let writeRelays = await RelayListRepository.shared.getWriteRelays(pubkey)
-            var seen = Set<String>()
-            var relays: [String] = []
-            for r in writeRelays where seen.insert(r).inserted { relays.append(r) }
-            for r in Self.fallbackRelays where seen.insert(r).inserted { relays.append(r) }
-            let filter = NostrFilter(kinds: [Nip51Mute.kindMuteList], authors: [pubkey], limit: 5)
-            // Quick hydration first.
-            let initial = await RelayPool.query(relays: relays, filter: filter, timeout: 6)
-            for event in initial {
-                await self?.merge(event: event, keypair: keypair)
-            }
-            await MainActor.run {
-                guard let self else { return }
-                let sub = RelayPool.subscribe(relays: relays, filter: filter, id: "mute-self-sync")
+        // All of this is this account's, also when part of it runs after a switch.
+        RelayRequest.$account.withValue(pubkey) {
+            Task { [weak self] in
+                // Union write relays + fallback relays so the mute list still
+                // resolves when the user's NIP-65 write set is exotic (paid /
+                // filter / private relays that don't carry the kind-10000) and
+                // their actual mute event lives on a public big-relay set
+                // (damus / primal / nos.lol). Without this union, a user whose
+                // 12 write relays don't include any of those big-relay hosts
+                // would never sync their existing mute list.
+                let writeRelays = await requests.writeRelays(pubkey)
+                var seen = Set<String>()
+                var relays: [String] = []
+                for r in writeRelays where seen.insert(r).inserted { relays.append(r) }
+                for r in Self.fallbackRelays where seen.insert(r).inserted { relays.append(r) }
+                let filter = NostrFilter(kinds: [Nip51Mute.kindMuteList], authors: [pubkey], limit: 5)
+                // Quick hydration first.
+                let initial = await requests.query(relays, filter, 6)
+                for event in initial {
+                    await self?.merge(event: event, keypair: keypair)
+                }
+                // Another account can be active by now, with a request under the same id.
+                guard let self, self.activePubkey == pubkey, requests.isActive(pubkey) else { return }
+                let sub = requests.subscribe(relays, filter, "mute-self-sync", true)
                 self.syncSubscription = sub
                 self.syncListener = Task { [weak self] in
                     for await (event, _) in sub.events {

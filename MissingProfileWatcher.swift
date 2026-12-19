@@ -238,7 +238,10 @@ final class MissingProfileWatcher {
         for pk in batch { inflightLocal.insert(pk) }
         for pk in batch { attempts[pk, default: 0] += 1 }
 
+        let account = activePubkey
         let resolved = await ProfileRepository.shared.ensure(batch)
+        // What's waiting now is another account's, and so is the rest of this state.
+        guard activePubkey == account else { return }
 
         for pk in batch {
             inflightLocal.remove(pk)
