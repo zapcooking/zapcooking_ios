@@ -208,6 +208,7 @@ final class NotificationsViewModel {
             selfEventIds: selfIds,
             limit: 500
         )
+        guard isCurrent else { return }
         for e in cached {
             // Match the live ingestion's safety filtering — without this, cached
             // notifications from blocked / muted authors render on cold launch
@@ -218,6 +219,7 @@ final class NotificationsViewModel {
         // Votes on my polls, which the query above cannot find (a vote need
         // not p-tag me). `ingest` folds them into the per-poll row.
         let votes = await EventStore.shared.loadPollVotes(pollIds: selfIds, limit: 500)
+        guard isCurrent else { return }
         for e in votes {
             _ = repo.ingest(e, relayUrl: "", isFromDmRelay: false, persist: false)
         }

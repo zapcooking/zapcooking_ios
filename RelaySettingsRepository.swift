@@ -210,6 +210,8 @@ final class RelaySettingsRepository {
     /// The event is strictly newer than `generalUpdatedAt`, so the ingest
     /// timestamp guard admits it.
     func ingestRepublishedRelayList(_ event: NostrEvent) {
+        // The account can switch while the repair is sent.
+        guard event.pubkey == loadedFor else { return }
         ingestGeneralEvent(event, persist: true)
     }
 
