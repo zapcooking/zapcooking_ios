@@ -102,14 +102,19 @@ enum RelayPool {
     /// (`relaysResponded > 0`) from "couldn't reach anyone" (`== 0`), which matters before
     /// taking a destructive action on an apparent absence — e.g. auto-creating a replaceable
     /// list (kind 10050), where a fresh `createdAt` would clobber a list we merely failed to fetch.
+    ///
+    /// A relay can send EOSE twice, for example after a login. `eachRelayOnce` counts it once,
+    /// for callers that need to know how many relays answered, not just whether any did.
     static func queryDetailed(
         relays: [String],
         filter: NostrFilter,
         timeout: TimeInterval = 8,
-        waitForAllRelays: Bool = false
+        waitForAllRelays: Bool = false,
+        eachRelayOnce: Bool = false
     ) async -> (events: [NostrEvent], relaysResponded: Int) {
         let r = await queryReportingAuth(
-            relays: relays, filter: filter, timeout: timeout, waitForAllRelays: waitForAllRelays
+            relays: relays, filter: filter, timeout: timeout, waitForAllRelays: waitForAllRelays,
+            eachRelayOnce: eachRelayOnce
         )
         return (r.events, r.relaysResponded)
     }
@@ -122,7 +127,8 @@ enum RelayPool {
         relays: [String],
         filter: NostrFilter,
         timeout: TimeInterval = 8,
-        waitForAllRelays: Bool = false
+        waitForAllRelays: Bool = false,
+        eachRelayOnce: Bool = false
     ) async -> RelayQueryOutcome {
         let urls = relays.compactMap(Self.wsURL)
         guard !urls.isEmpty else {
@@ -134,10 +140,10 @@ enum RelayPool {
         let relayReqs = urls.map { (url: $0, req: reqFrame) }
         let total = Set(urls.map(\.absoluteString)).count
 
-        let collector = QueryCollector()
+        let collector = QueryCollector(eachRelayOnce: eachRelayOnce)
         let sink = RelaySink(
             onEvent: { event, _ in collector.add(event) },
-            onEose: { _ in collector.markEose() },
+            onEose: { relay in collector.markEose(relay) },
             onAuth: { _ in collector.markAuth() }
         )
         await RelayConnectionPool.shared.register(subId: subId, relays: relayReqs, sink: sink)
@@ -498,14 +504,18 @@ private final class QueryCollector: @unchecked Sendable {
     private var seen = Set<String>()
     private var _eose = 0
     private var _auth = false
+    private let eachRelayOnce: Bool
+    private var finished = Set<String>()
+
+    init(eachRelayOnce: Bool) { self.eachRelayOnce = eachRelayOnce }
 
     func add(_ event: NostrEvent) {
         lock.lock(); defer { lock.unlock() }
         if seen.insert(event.id).inserted { _events.append(event) }
     }
-    func markEose() {
+    func markEose(_ relay: String) {
         lock.lock(); defer { lock.unlock() }
-        _eose += 1
+        if finished.insert(relay).inserted || !eachRelayOnce { _eose += 1 }
     }
     func markAuth() {
         lock.lock(); defer { lock.unlock() }

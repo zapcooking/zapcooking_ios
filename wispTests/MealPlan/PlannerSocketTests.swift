@@ -16,9 +16,12 @@ struct PlannerSocketTests {
         private let queue = DispatchQueue(label: "local-relay")
         private var connections: [NWConnection] = []
         private let events: [String]
+        var finishes: Int
 
-        init(events: [String], upgrades: Bool) throws {
+        /// `finishes`: how many times it sends `EOSE`.
+        init(events: [String], upgrades: Bool, finishes: Int = 1) throws {
             self.events = events
+            self.finishes = finishes
             let parameters = NWParameters.tcp
             parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
             if upgrades {
@@ -57,7 +60,7 @@ struct PlannerSocketTests {
                 if let frame = try? JSONSerialization.jsonObject(with: data) as? [Any],
                    frame.first as? String == "REQ", let subId = frame[1] as? String {
                     for event in events { send("[\"EVENT\",\"\(subId)\",\(event)]", on: connection) }
-                    send("[\"EOSE\",\"\(subId)\"]", on: connection)
+                    for _ in 0..<finishes { send("[\"EOSE\",\"\(subId)\"]", on: connection) }
                 }
                 receive(on: connection)
             }
@@ -84,7 +87,52 @@ struct PlannerSocketTests {
         )[week]
         #expect(read?.event?.id == event.id)
         #expect(read?.complete == true)
-        #expect(read?.allFinished == true)
+        #expect(read?.unfinished.isEmpty == true)
+    }
+
+    /// Each relay is a number of `EOSE`s. Connected ones that send none are silent.
+    private func lookUp(_ finishes: [Int]) async throws -> RelayListRepository.WriteRelayLookup {
+        let relays = try finishes.map { try LocalRelay(events: [], upgrades: true, finishes: $0) }
+        defer { relays.forEach { $0.stop() } }
+        var urls: [String] = []
+        for relay in relays { urls.append(await relay.start()) }
+        let repository = RelayListRepository(lookupRelays: urls, lookupTimeout: 2)
+        return await repository.lookUpWriteRelays(try PlannerWorld().account().pubkey)
+    }
+
+    @Test("No relay list needs more than half of the indexers, each counted once", arguments: [
+        ([1, 0, 0, 0, 0], false),
+        ([1, 1, 1, 0, 0], true),
+        ([2, 1, 0, 0, 0], false),
+        ([5, 0, 0, 0, 0], false),
+    ])
+    func noRelayList(finishes: [Int], isProof: Bool) async throws {
+        #expect(try await lookUp(finishes) == (isProof ? .noList : .failed))
+    }
+
+    @Test func aFailedRelayListLookupIsNotRemembered() async throws {
+        let relay = try LocalRelay(events: [], upgrades: true), silent = try LocalRelay(events: [], upgrades: true, finishes: 0)
+        defer { relay.stop(); silent.stop() }
+        let urls = [await relay.start(), await silent.start()]
+        let pubkey = try PlannerWorld().account().pubkey
+        let repository = RelayListRepository(lookupRelays: urls, lookupTimeout: 1)
+        #expect(await repository.lookUpWriteRelays(pubkey) == .failed)
+        silent.finishes = 1
+        #expect(await repository.lookUpWriteRelays(pubkey) == .noList)
+    }
+
+    @Test func otherCallersStillCountEveryEose() async throws {
+        let relay = try LocalRelay(events: [], upgrades: true, finishes: 2)
+        let silent = try LocalRelay(events: [], upgrades: true, finishes: 0)
+        defer { relay.stop(); silent.stop() }
+        let urls = [await relay.start(), await silent.start()]
+        func count(once: Bool) async -> Int {
+            await RelayPool.queryDetailed(
+                relays: urls, filter: NostrFilter(kinds: [10002]), timeout: 1, waitForAllRelays: true, eachRelayOnce: once
+            ).relaysResponded
+        }
+        #expect(await count(once: false) == 2)
+        #expect(await count(once: true) == 1)
     }
 
     @Test func aRelayThatNeverFinishesConnectingIsNotConnected() async throws {

@@ -23,6 +23,7 @@ struct PlannerEnvironment {
     var crypto: MealPlanCrypto
     var deviceCopies: (_ pubkey: String) -> [String: NostrEvent]
     var keepDeviceCopy: (NostrEvent) -> Void
+    var silentRelays: (_ pubkey: String) -> PlannerSilentRelays
     /// Is this account still saved on the device?
     var isSignedIn: (_ pubkey: String) -> Bool
     /// Network-corrected seconds, for dating events.
@@ -43,6 +44,7 @@ struct PlannerEnvironment {
             crypto: .signer,
             deviceCopies: { MealPlanDeviceCopy.load($0) },
             keepDeviceCopy: { MealPlanDeviceCopy.keep($0) },
+            silentRelays: { PlannerSilentRelays.of($0) },
             isSignedIn: { NostrKey.accounts().contains($0) },
             now: { NostrClock.now() },
             clock: .live
@@ -144,7 +146,7 @@ final class PlannerStore {
     func retry(_ weekId: String) async {
         allowSigner(weekId)
         if edits[weekId] != nil {
-            startSave(weekId)
+            startSave(weekId, tapped: true)
             await saves[weekId]?.value
         } else {
             await load([weekId], force: true)
@@ -304,19 +306,23 @@ final class PlannerStore {
         unsaved.removeAll()
     }
 
-    private func startSave(_ week: String) {
+    /// `tapped`: the cook tapped Try again, so a relay that was silent last time no
+    /// longer stops the save.
+    private func startSave(_ week: String, tapped: Bool = false) {
         timers[week]?.cancel()
         timers[week] = nil
         guard isActive, saves[week] == nil, edits[week] != nil else { return }
-        saves[week] = Task { await self.runSave(week) }
+        saves[week] = Task { await self.runSave(week, tapped: tapped) }
     }
 
     /// The only place a week is saved, one save at a time.
-    private func runSave(_ week: String) async {
+    private func runSave(_ week: String, tapped: Bool) async {
         defer { saves[week] = nil }
+        var tapped = tapped
         while isActive, let batch = edits[week], let last = batch.last?.id {
             unsaved[week] = .saving
-            let result = await save(week, batch.map(\.edit))
+            let result = await save(week, batch.map(\.edit), tapped: tapped)
+            tapped = false
             guard isActive else { return }
             switch result {
             case .saved(let plan, let record):
@@ -342,14 +348,16 @@ final class PlannerStore {
         }
     }
 
-    private func save(_ week: String, _ batch: [PlannerEdit]) async -> SaveResult {
+    private func save(_ week: String, _ batch: [PlannerEdit], tapped: Bool) async -> SaveResult {
         guard let relays = await env.relays(pubkey), isActive else { return .failed(.failed) }
         let reads = await env.reader.read(weeks: [week], author: pubkey, relays: relays, everyRelay: true)
         guard isActive, let read = reads[week] else { return .failed(.failed) }
         if let event = read.event { env.keepDeviceCopy(event) }
 
         let newest = newestRecord(week, read.event)
-        guard read.confirms(newest), var base = saved[week]?.plan else { return .failed(.failed) }
+        guard env.silentRelays(pubkey).goOn(
+            week, enough: read.confirms(newest, skipping: read.silent), silent: read.silent, tapped: tapped
+        ), var base = saved[week]?.plan else { return .failed(.failed) }
 
         if let newest, newest.id != records[week]?.id {
             let result = await open(newest, for: week)
@@ -397,5 +405,5 @@ final class PlannerStore {
 
 private extension PlannerWeekRead {
     /// No answer at all.
-    static let nothing = PlannerWeekRead(event: nil, complete: false, foundOnOwn: false, allFinished: false)
+    static let nothing = PlannerWeekRead(event: nil, complete: false, foundOnOwn: false, unfinished: [])
 }

@@ -129,6 +129,8 @@ final class PlannerWorld {
     var device: [String: [String: NostrEvent]] = [:]
     var now = 1_789_000_000
     var signerRefuses = false
+    /// Kept for as long as the app would run.
+    private var silentRelays: [String: PlannerSilentRelays] = [:]
     /// Runs just before each step, while the app waits for it.
     var before: (Step) async -> Void = { _ in }
 
@@ -238,6 +240,11 @@ final class PlannerWorld {
                 if PlannerLogic.isNewer(event, than: device[event.pubkey]?[week]) {
                     device[event.pubkey, default: [:]][week] = event
                 }
+            },
+            silentRelays: { [self] pubkey in
+                let known = silentRelays[pubkey] ?? PlannerSilentRelays()
+                silentRelays[pubkey] = known
+                return known
             },
             isSignedIn: { [self] in signedIn.contains($0) },
             now: { [self] in now },

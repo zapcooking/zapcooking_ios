@@ -37,6 +37,15 @@ final class RelayListRepository {
 
     private static let indexerRelays = RelayDefaults.indexers
 
+    /// Where `lookUpWriteRelays` asks, and for how long. Replaceable in tests.
+    private let lookupRelays: [String]
+    private let lookupTimeout: TimeInterval
+
+    init(lookupRelays: [String] = RelayDefaults.indexers, lookupTimeout: TimeInterval = 5) {
+        self.lookupRelays = lookupRelays
+        self.lookupTimeout = lookupTimeout
+    }
+
     // MARK: - Public read API
 
     func getReadRelays(_ pubkey: String) async -> [String] {
@@ -54,9 +63,9 @@ final class RelayListRepository {
 
     enum WriteRelayLookup: Equatable {
         case found([String])
-        /// Relays answered, and there is no list.
+        /// Most relays finished, and none has a list.
         case noList
-        /// No relay answered, so there may be a list.
+        /// Too few relays finished, so one of the others may have a list.
         case failed
     }
 
@@ -71,14 +80,15 @@ final class RelayListRepository {
         if let known = known() { return known }
         if confirmedNoList.contains(pubkey) { return .noList }
         let (events, answered) = await RelayPool.queryDetailed(
-            relays: Self.indexerRelays,
+            relays: lookupRelays,
             filter: NostrFilter(kinds: [10002], authors: [pubkey], limit: 1),
-            timeout: 5,
-            waitForAllRelays: true
+            timeout: lookupTimeout,
+            waitForAllRelays: true,
+            eachRelayOnce: true
         )
         for event in events where event.pubkey == pubkey { ingest(event) }
         if let known = known() { return known }
-        guard answered > 0 else { return .failed }
+        guard answered * 2 > lookupRelays.count else { return .failed }
         confirmedNoList.insert(pubkey)
         return .noList
     }
