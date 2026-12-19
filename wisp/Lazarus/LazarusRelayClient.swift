@@ -94,13 +94,22 @@ actor LazarusRelayClient: LazarusRelayIO {
     /// `auth-required` triggers it, so scanning an open relay reveals nothing.
     /// The client additionally scopes queries to the user's own relay list
     /// (`setQueryAuthRelays`), per spec 0.6.2.
-    nonisolated static func authSigner(for keypair: Keypair) -> AuthSigner {
+    ///
+    /// Only while `keypair` is the account on screen: the recovery it belongs to can
+    /// outlive a switch.
+    nonisolated static func authSigner(
+        for keypair: Keypair,
+        isActive: @escaping @MainActor @Sendable (_ pubkey: String) -> Bool = { RelayLogins.shared.isActive($0) }
+    ) -> AuthSigner {
         { relayUrl, challenge in
+            guard await isActive(keypair.pubkey) else { return nil }
             let autoApprove = UserDefaults.standard.object(forKey: "wisp_settings_auto_approve_relay_auth") as? Bool ?? true
             guard autoApprove || RelaySettingsRepository.isAuthApproved(relayUrl, pubkey: keypair.pubkey) else {
                 return nil
             }
-            return try? await Nip42.buildAuthEvent(challenge: challenge, relayUrl: relayUrl, keypair: keypair)
+            let event = try? await Nip42.buildAuthEvent(challenge: challenge, relayUrl: relayUrl, keypair: keypair)
+            // The switch can come while a signer app is being asked.
+            return await isActive(keypair.pubkey) ? event : nil
         }
     }
 

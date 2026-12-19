@@ -115,7 +115,7 @@ nonisolated enum GroupRelayAuthState: Equatable, Sendable {
 /// path — nothing loops at RTT rate.
 actor GroupRelayPool {
 
-    static let shared = GroupRelayPool()
+    static let shared = GroupRelayPool(isActive: { RelayLogins.shared.isActive($0) })
 
     enum PublishResult: Equatable {
         case ok
@@ -185,18 +185,30 @@ actor GroupRelayPool {
     }
 
     private let transport: GroupRelayTransport
+    /// Only the account on screen logs in.
+    private let isActive: @MainActor @Sendable (_ pubkey: String) -> Bool
     private var relays: [String: RelayState] = [:]
     /// Reference counts per (relay, group) so we know when a relay can be torn down.
     private var groupCountByRelay: [String: Int] = [:]
 
-    init(transport: GroupRelayTransport = URLSessionGroupRelayTransport()) {
+    init(
+        transport: GroupRelayTransport = URLSessionGroupRelayTransport(),
+        isActive: @escaping @MainActor @Sendable (_ pubkey: String) -> Bool = { _ in true }
+    ) {
         self.transport = transport
+        self.isActive = isActive
     }
 
     // MARK: - Public API
 
     /// Open (or refresh keypair on) a persistent connection to `url`. Idempotent.
+    /// Another account gets a new connection: this one may be logged in.
     func ensureRelay(_ url: String, keypair: Keypair) {
+        if let old = relays[url], let owner = old.keypair, owner.pubkey != keypair.pubkey {
+            tearDown(old)
+            relays[url] = nil
+            groupCountByRelay[url] = nil
+        }
         let state = relays[url] ?? RelayState(url: url)
         state.keypair = keypair
         relays[url] = state
@@ -597,10 +609,14 @@ actor GroupRelayPool {
         let socket = state.socket
         let url = state.url
         Task { [weak self, weak state] in
-            let event = try? await Nip42.buildAuthEvent(challenge: challenge,
-                                                        relayUrl: url,
-                                                        keypair: keypair)
-            guard let self, let state else { return }
+            guard let self else { return }
+            var event: NostrEvent?
+            if await self.isActive(keypair.pubkey) {
+                event = try? await Nip42.buildAuthEvent(challenge: challenge, relayUrl: url, keypair: keypair)
+                // The switch can come while a signer app is being asked.
+                if await !self.isActive(keypair.pubkey) { event = nil }
+            }
+            guard let state else { return }
             await self.authSigned(state: state, socket: socket, event: event)
         }
     }

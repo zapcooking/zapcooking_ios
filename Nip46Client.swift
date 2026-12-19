@@ -203,7 +203,9 @@ actor Nip46Client {
         pending[id] = cont
         let relayList = self.relays
         Task.detached { [weak self] in
-            let accepted = await RelayPool.publish(event: event, to: relayList, timeout: 6)
+            // No login: it would need the signer this is asking, and the account on screen
+            // can be a different one.
+            let accepted = await RelayPool.publish(event: event, to: relayList, timeout: 6, account: .nobody)
             // No relay took the request: the signer can never see it, so fail
             // now instead of leaving the user staring at a spinner for the
             // full RPC timeout.
