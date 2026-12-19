@@ -1,14 +1,14 @@
 # GATE — fix/ios-relay-login-account (PR #296)
 
-Fixes #294. Branched from main at c8b735f. **Code frozen at 2a687ff.** This file is the
-only commit after it and is the HEAD commit.
+Fixes #294. Branched from main at c8b735f. **Code frozen at 363c75e.** Only this
+file changes after it.
 
 ## Gates
 | gate | result |
 |---|---|
-| Full serial `-only-testing:wispTests` at 2a687ff | 2652 passed / 4 failed / 24 skipped / 2680 |
+| Full serial `-only-testing:wispTests` at 363c75e | 2656 passed / 4 failed / 24 skipped / 2684 |
 | `gate.sh --parse` | PASS, all 4 failures in `KNOWN_FAILURES` |
-| Deliberate breaks at 2a687ff | 18 of 18 caught |
+| Deliberate breaks at 363c75e | 25 of 25 caught |
 | `project.pbxproj` | no diff |
 
 Xcode 27.2 (27B52), iPhone 17 simulator, iOS 27.2,
@@ -46,6 +46,25 @@ One at a time, against `RelayLoginTests`, `GroupRelayAuthTests` and `PlannerSavi
 | recovery: not checked after signing |
 | planner loads lose their account |
 | planner saves lose their account |
+| mute list: opened after a switch |
+| mute list: loses its account |
+| messages: not checked for a switch |
+| messages: not checked for a stop |
+| notifications: not checked for a switch |
+| notifications: not checked for a stop |
+| extended network: loses its account |
+
+## Review round two
+At 9c8bac7, startup work that was still waiting on a lookup could open its request after
+a switch. The last seven breaks put that back, one at a time, and the startup tests in
+`RelayLoginTests` catch each one. They weren't run against 9c8bac7 itself: they need the
+`AccountRequests` the fix adds, to hold an answer back.
+
+`MissingProfileWatcher` now drops a lookup that ends after a switch. That check has no test.
+
+An earlier run had one failure, `closedAuthRequired_replaysOnlyAfterAcceptance`. The Mac
+slept for 4 minutes during that test, and its deadline uses the clock. It passed 5 of 5
+right after, and in the full run above.
 
 ## Not checked
 A device, a real signer app, live relays, or a switch in the running app. No screen tests
