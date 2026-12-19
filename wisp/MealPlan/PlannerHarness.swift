@@ -148,6 +148,7 @@ private final class HarnessRelay {
             ),
             deviceCopies: { [self] _ in device },
             keepDeviceCopy: { _ in },
+            silentRelays: { PlannerSilentRelays.of($0) },
             isSignedIn: { _ in true },
             now: { 1_766_100_000 },
             clock: .live
