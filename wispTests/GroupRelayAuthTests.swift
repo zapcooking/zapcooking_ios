@@ -163,6 +163,41 @@ private func closedFrame(_ subId: String, _ reason: String) -> String {
         #expect(await pool.authState(relayUrl: fakeRelayURL) == .pending(authEventId: authId))
     }
 
+    /// #294: an account that isn't on screen anymore never logs in, also when the switch
+    /// comes while its signer is being asked.
+    @Test(arguments: [0, 1])
+    func afterASwitch_staysLoggedOut(checksBeforeTheSwitch: Int) async throws {
+        let transport = FakeGroupTransport()
+        var checks = 0
+        let pool = GroupRelayPool(transport: transport, isActive: { _ in
+            checks += 1
+            return checks <= checksBeforeTheSwitch
+        })
+        await pool.ensureRelay(fakeRelayURL, keypair: try makeKeypair())
+        let socket = try #require(transport.latest)
+        socket.feed("[\"AUTH\",\"challenge-1\"]")
+        #expect(await eventually { await pool.authState(relayUrl: fakeRelayURL) == .unavailable })
+        #expect(socket.sentAuthEventId == nil && checks == checksBeforeTheSwitch + 1)
+    }
+
+    /// #294: the old connection may be logged in as the other account.
+    @Test func anotherAccount_getsItsOwnConnection() async throws {
+        let transport = FakeGroupTransport()
+        let pool = GroupRelayPool(transport: transport)
+        let first = try makeKeypair()
+        await pool.ensureRelay(fakeRelayURL, keypair: first)
+        await pool.ensureRelay(fakeRelayURL, keypair: first)
+        #expect(transport.opened.count == 1)
+        await pool.ensureRelay(fakeRelayURL, keypair: try makeKeypair())
+        #expect(transport.opened.count == 2)
+        let box = SubEventBox()
+        _ = box.record(await pool.subscribe(relayUrl: fakeRelayURL, filter: groupFilter(), subId: "mine"))
+        #expect(await eventually { transport.opened[1].reqCount(subId: "mine") == 1 })
+        #expect(transport.opened[0].reqCount(subId: "mine") == 0)
+        await pool.releaseRelay(fakeRelayURL)
+        #expect(await pool.authState(relayUrl: fakeRelayURL) == nil, "counted from one again")
+    }
+
     /// The relay's `OK true` for the retained AUTH event id — and nothing else
     /// — authenticates. Pre-fix failure: the OK for the kind-22242 event was
     /// never parsed at all.

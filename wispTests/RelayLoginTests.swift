@@ -1,0 +1,311 @@
+import Foundation
+import Network
+import Testing
+@testable import wisp
+
+/// Issue #294: a relay login is only ever signed by the account that started the
+/// request, and never once another account is active. The real pool and publish, against
+/// a relay on this machine.
+@Suite(.serialized)
+@MainActor
+struct RelayLoginTests {
+
+    // MARK: A relay that asks for logins
+
+    /// Keeps what each connection sent. `asks`: it wants a login as soon as it gets a
+    /// request, and again for every later one.
+    private nonisolated final class LoginRelay: @unchecked Sendable {
+        struct Frame {
+            let connection: Int
+            let type: String
+            /// The login's or event's author, or the request's id.
+            let value: String
+        }
+
+        private let listener: NWListener
+        private let queue = DispatchQueue(label: "login-relay")
+        private let lock = NSLock()
+        private var connections: [NWConnection] = []
+        private var received: [Frame] = []
+        private let asks: Bool
+
+        init(asks: Bool) throws {
+            self.asks = asks
+            let parameters = NWParameters.tcp
+            parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
+            parameters.defaultProtocolStack.applicationProtocols.insert(NWProtocolWebSocket.Options(), at: 0)
+            listener = try NWListener(using: parameters)
+            listener.newConnectionHandler = { [self] connection in
+                let number = lock.withLock { connections.append(connection); return connections.count - 1 }
+                connection.start(queue: queue)
+                receive(on: connection, number)
+            }
+        }
+
+        var frames: [Frame] { lock.withLock { received } }
+        func values(_ type: String) -> [String] { frames.filter { $0.type == type }.map(\.value) }
+
+        func start() async -> String {
+            await withCheckedContinuation { done in
+                listener.stateUpdateHandler = { [listener] state in
+                    if case .ready = state {
+                        listener.stateUpdateHandler = nil
+                        done.resume(returning: "ws://127.0.0.1:\(listener.port!.rawValue)")
+                    }
+                }
+                listener.start(queue: queue)
+            }
+        }
+
+        func stop() {
+            listener.cancel()
+            lock.withLock { connections }.forEach { $0.cancel() }
+        }
+
+        /// Asks every connection for a login.
+        func ask() { lock.withLock { connections }.forEach { send(#"["AUTH","challenge"]"#, on: $0) } }
+
+        private func receive(on connection: NWConnection, _ number: Int) {
+            connection.receiveMessage { [self] data, _, _, error in
+                guard error == nil, let data else { return }
+                if let frame = try? JSONSerialization.jsonObject(with: data) as? [Any], let type = frame.first as? String,
+                   frame.count > 1 {
+                    let value = (frame[1] as? [String: Any])?["pubkey"] as? String ?? frame[1] as? String ?? ""
+                    lock.withLock { received.append(Frame(connection: number, type: type, value: value)) }
+                    if asks, type == "REQ" || type == "EVENT" { send(#"["AUTH","challenge"]"#, on: connection) }
+                }
+                receive(on: connection, number)
+            }
+        }
+
+        private func send(_ text: String, on connection: NWConnection) {
+            let context = NWConnection.ContentContext(
+                identifier: "text", metadata: [NWProtocolWebSocket.Metadata(opcode: .text)]
+            )
+            connection.send(content: Data(text.utf8), contentContext: context, completion: .idempotent)
+        }
+    }
+
+    // MARK: Two accounts
+
+    private final class Accounts {
+        let a = Accounts.person(21), b = Accounts.person(22)
+        var active: String?
+        /// Runs while the signer is being asked.
+        var whileSigning: () async -> Void = {}
+        private(set) var asked = 0
+        private(set) lazy var logins = RelayLogins(activeAccount: { [unowned self] in active })
+
+        init() { open(a) }
+
+        static func person(_ seed: UInt8) -> Keypair {
+            let key = Data(repeating: seed, count: 32)
+            return Keypair(privkey: Hex.encode(key), pubkey: (try? Schnorr.xonlyPubkey(privkey32: key)).map(Hex.encode) ?? "")
+        }
+
+        /// What a switch does: the active account, then `MainView` setting its login.
+        func open(_ keypair: Keypair) {
+            active = keypair.pubkey
+            logins.login = RelayLogins.Login(pubkey: keypair.pubkey, isApproved: { _ in true }) { [unowned self] url, challenge in
+                asked += 1
+                await whileSigning()
+                return try await Nip42.buildAuthEvent(challenge: challenge, relayUrl: url, keypair: keypair)
+            }
+        }
+
+        func note(by keypair: Keypair) async throws -> NostrEvent {
+            try await Signer.sign(keypair: keypair, kind: 1, tags: [], content: "hello", createdAt: 100)
+        }
+    }
+
+    private func eventually(_ done: () -> Bool) async -> Bool {
+        for _ in 0..<200 {
+            if done() { return true }
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        return false
+    }
+
+    /// Long enough for an answer that shouldn't come.
+    private func settle() async { try? await Task.sleep(for: .milliseconds(400)) }
+
+    private func withRelay(asks: Bool, _ test: (LoginRelay, String) async throws -> Void) async throws {
+        let relay = try LoginRelay(asks: asks)
+        let url = await relay.start()
+        defer { relay.stop() }
+        try await test(relay, url)
+    }
+
+    // MARK: Saving
+
+    @Test func aSave_logsInAsItsAuthor_andIsSentAgain() async throws {
+        try await withRelay(asks: true) { relay, url in
+            let accounts = Accounts()
+            let note = try await accounts.note(by: accounts.a)
+            _ = await RelayPool.publish(event: note, to: [url], timeout: 1, logins: accounts.logins)
+            #expect(Set(relay.values("AUTH")) == [accounts.a.pubkey])
+            #expect(relay.values("EVENT").count == 2)
+        }
+    }
+
+    /// The relay asks late: the save is A's, and B is active by then.
+    @Test func aSaveThatFinishesAfterASwitch_neverLogsInAsTheOther() async throws {
+        try await withRelay(asks: false) { relay, url in
+            let accounts = Accounts()
+            let note = try await accounts.note(by: accounts.a)
+            let save = Task { await RelayPool.publish(event: note, to: [url], timeout: 3, logins: accounts.logins) }
+            #expect(await eventually { !relay.values("EVENT").isEmpty })
+            accounts.open(accounts.b)
+            relay.ask()
+            _ = await save.value
+            #expect(relay.values("AUTH").isEmpty && accounts.asked == 0)
+            #expect(relay.values("EVENT") == [accounts.a.pubkey])
+        }
+    }
+
+    @Test func aSaveThatStartsAfterASwitch_neverLogsInAsTheOther() async throws {
+        try await withRelay(asks: true) { relay, url in
+            let accounts = Accounts()
+            let note = try await accounts.note(by: accounts.a)
+            accounts.open(accounts.b)
+            _ = await RelayPool.publish(event: note, to: [url], timeout: 1, logins: accounts.logins)
+            #expect(relay.values("EVENT") == [accounts.a.pubkey])
+            #expect(relay.values("AUTH").isEmpty)
+        }
+    }
+
+    @Test func aSignerThatAnswersAfterTheSwitch_isIgnored() async throws {
+        try await withRelay(asks: true) { relay, url in
+            let accounts = Accounts()
+            let note = try await accounts.note(by: accounts.a)
+            accounts.whileSigning = { accounts.open(accounts.b) }
+            _ = await RelayPool.publish(event: note, to: [url], timeout: 1, logins: accounts.logins)
+            #expect(accounts.asked == 1)
+            #expect(relay.values("AUTH").isEmpty)
+        }
+    }
+
+    /// Between the switch and `MainView` opening, the old login is still set.
+    @Test func beforeTheNewAccountHasItsLogin_nobodyLogsIn() async throws {
+        try await withRelay(asks: true) { relay, url in
+            let accounts = Accounts()
+            let mine = try await accounts.note(by: accounts.a), theirs = try await accounts.note(by: accounts.b)
+            accounts.active = accounts.b.pubkey
+            for note in [mine, theirs] {
+                _ = await RelayPool.publish(event: note, to: [url], timeout: 0.5, logins: accounts.logins)
+            }
+            accounts.active = nil
+            _ = await RelayPool.publish(event: mine, to: [url], timeout: 0.5, logins: accounts.logins)
+            #expect(relay.values("EVENT").count == 3 && relay.values("AUTH").isEmpty)
+        }
+    }
+
+    /// Signed with a key made for it, so the relay is only told who sends it when that's
+    /// the active account.
+    @Test func aGiftWrap_logsInAsItsSender() async throws {
+        try await withRelay(asks: true) { relay, url in
+            let accounts = Accounts()
+            let wrap = try await accounts.note(by: Accounts.person(99))
+            func send(_ account: RelayPublishAccount) async {
+                _ = await RelayPool.publish(event: wrap, to: [url], timeout: 0.7, account: account, logins: accounts.logins)
+            }
+            await send(.sender(accounts.a.pubkey))
+            #expect(Set(relay.values("AUTH")) == [accounts.a.pubkey])
+            let before = relay.values("AUTH").count
+            await send(.nobody)
+            await send(.author)
+            accounts.open(accounts.b)
+            await send(.sender(accounts.a.pubkey))
+            #expect(relay.values("AUTH").count == before)
+        }
+    }
+
+    // MARK: Connections that stay open
+
+    private func request(_ id: String, on url: String, for account: String, _ pool: RelayConnectionPool) async throws {
+        await pool.register(
+            subId: id, relays: [(url: try #require(URL(string: url)), req: #"["REQ","\#(id)",{"kinds":[1]}]"#)],
+            account: account, sink: RelaySink(onEvent: { _, _ in })
+        )
+    }
+
+    @Test func accountsNeverShareAConnection() async throws {
+        try await withRelay(asks: true) { relay, url in
+            let accounts = Accounts(), pool = RelayConnectionPool(logins: accounts.logins)
+            try await request("a1", on: url, for: accounts.a.pubkey, pool)
+            try await request("a2", on: url, for: accounts.a.pubkey, pool)
+            #expect(await eventually { relay.values("AUTH") == [accounts.a.pubkey] && relay.values("REQ").count >= 4 })
+            accounts.open(accounts.b)
+            await pool.accountChanged(to: accounts.b.pubkey)
+            try await request("b1", on: url, for: accounts.b.pubkey, pool)
+            #expect(await eventually { relay.values("AUTH").contains(accounts.b.pubkey) })
+            await settle()
+
+            func connections(_ type: String, _ values: [String]) -> Set<Int> {
+                Set(relay.frames.filter { $0.type == type && values.contains($0.value) }.map(\.connection))
+            }
+            let ofA = connections("REQ", ["a1", "a2"]), ofB = connections("REQ", ["b1"])
+            #expect(ofA.count == 1 && ofB.count == 1 && ofA.isDisjoint(with: ofB))
+            #expect(connections("AUTH", [accounts.a.pubkey]) == ofA)
+            #expect(connections("AUTH", [accounts.b.pubkey]) == ofB)
+            for id in ["a1", "a2", "b1"] { await pool.deregister(subId: id) }
+        }
+    }
+
+    @Test func anOpenConnectionAskedAfterTheSwitch_staysLoggedOut() async throws {
+        try await withRelay(asks: false) { relay, url in
+            let accounts = Accounts(), pool = RelayConnectionPool(logins: accounts.logins)
+            try await request("a1", on: url, for: accounts.a.pubkey, pool)
+            #expect(await eventually { !relay.values("REQ").isEmpty })
+            accounts.open(accounts.b)
+            relay.ask()
+            await settle()
+            #expect(relay.values("AUTH").isEmpty && accounts.asked == 0)
+            await pool.deregister(subId: "a1")
+        }
+    }
+
+    @Test func aSwitch_closesWhatIsNotUsed_andTheRestWhenItEnds() async throws {
+        try await withRelay(asks: false) { relay, url in
+            let accounts = Accounts(), pool = RelayConnectionPool(logins: accounts.logins)
+            try await request("a1", on: url, for: accounts.a.pubkey, pool)
+            #expect(await eventually { !relay.values("REQ").isEmpty })
+            #expect(await pool.openRelays(subId: "a1") == [url])
+            await pool.accountChanged(to: accounts.b.pubkey)
+            #expect(await pool.openRelays(subId: "a1") == [url], "A's request may still finish")
+            await pool.deregister(subId: "a1")
+            #expect(await pool.connectionCount == 0)
+
+            await pool.accountChanged(to: accounts.a.pubkey)
+            try await request("a2", on: url, for: accounts.a.pubkey, pool)
+            await pool.deregister(subId: "a2")
+            #expect(await pool.connectionCount == 1, "kept for this account's next request")
+            await pool.accountChanged(to: accounts.b.pubkey)
+            #expect(await pool.connectionCount == 0)
+        }
+    }
+
+    // MARK: Who started it
+
+    @Test func work_keepsItsAccountAfterASwitch() async {
+        let accounts = Accounts(), logins = accounts.logins
+        #expect(logins.requestAccount == accounts.a.pubkey)
+        let work = RelayRequest.$account.withValue(accounts.a.pubkey) {
+            Task { () -> String? in
+                while accounts.active == accounts.a.pubkey { await Task.yield() }
+                return logins.requestAccount
+            }
+        }
+        accounts.open(accounts.b)
+        #expect(await work.value == accounts.a.pubkey)
+        #expect(logins.requestAccount == accounts.b.pubkey)
+    }
+
+    @Test func recovery_onlyLogsInWhileItsAccountIsActive() async throws {
+        let accounts = Accounts(), logins = accounts.logins
+        let signer = LazarusRelayClient.authSigner(for: accounts.a, isActive: { logins.isActive($0) })
+        #expect(await signer("wss://nos.lol", "c")?.pubkey == accounts.a.pubkey)
+        accounts.open(accounts.b)
+        #expect(await signer("wss://nos.lol", "c") == nil)
+    }
+}

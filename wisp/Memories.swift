@@ -294,7 +294,7 @@ enum MemoriesRelay {
         // A refused register (connection cap) is a connect miss — do not wait
         // for an EOSE that cannot arrive.
         let registered = await RelayConnectionPool.shared.register(
-            subId: request.subId, relays: relayReqs, sink: sink
+            subId: request.subId, relays: relayReqs, account: RelayLogins.shared.requestAccount, sink: sink
         )
         if registered == 0 {
             await RelayConnectionPool.shared.deregister(subId: request.subId)
