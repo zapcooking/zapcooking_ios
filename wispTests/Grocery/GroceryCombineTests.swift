@@ -96,12 +96,12 @@ struct GroceryCombineTests {
         #expect(!combine(list(item("Milk")), added, added).changed)
     }
 
-    /// Swift's `==` says these are the same name, which would drop the edit.
+    /// Swift's `==` says these are the same title, which would drop the edit.
     @Test func anAccentWrittenAnotherWayIsAChange() {
-        let was = item("caf\u{E9}", id: "1"), now = edited(was, name: "cafe\u{301}")
-        let result = combine(list(was), list(now), list(was))
+        let base = list(title: "caf\u{E9}")
+        let result = combine(base, list(title: "cafe\u{301}"), base)
         #expect(result.changed)
-        #expect(result.list.items[0].name.unicodeScalars.count == 5)
+        #expect(result.list.title.unicodeScalars.count == 5)
     }
 
     // MARK: - C4 to C7: removed on one, changed on the other
