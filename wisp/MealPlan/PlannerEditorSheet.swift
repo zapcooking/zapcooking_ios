@@ -70,7 +70,7 @@ struct PlannerEditorSheet: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
-                    if !canEdit { PlannerNoticeRow(text: cannotEditText, symbol: "lock.fill") }
+                    if !canEdit { PlannerNoticeRow(text: PlannerText.cannotEdit(store.weeks[target.weekId]), symbol: "lock.fill") }
                     if case .meal = target.part { mealFields } else { noteField }
                 }
                 .padding(16)
@@ -102,14 +102,6 @@ struct PlannerEditorSheet: View {
         .confirmationDialog("Discard your changes?", isPresented: $asksToDiscard, titleVisibility: .visible) {
             Button("Discard changes", role: .destructive) { dismiss() }
             Button("Keep editing", role: .cancel) {}
-        }
-    }
-
-    private var cannotEditText: String {
-        switch store.weeks[target.weekId] {
-        case .loaded: PlannerText.readOnly
-        case .decryptFailed: PlannerText.locked
-        default: PlannerText.notConfirmedWithPlan
         }
     }
 

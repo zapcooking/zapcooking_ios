@@ -117,7 +117,10 @@ struct wispApp: App {
                       ProcessInfo.processInfo.arguments.indices.contains(flag + 1),
                       let scenario = PlannerHarness.Scenario(
                           rawValue: ProcessInfo.processInfo.arguments[flag + 1]) {
-                PlannerHarness(scenario: scenario)
+                PlannerHarness(
+                    scenario: scenario,
+                    cheffy: Self.launchValue(of: "-CheffyHarness").flatMap(PlannerHarness.CheffyAnswer.init(rawValue:))
+                )
             } else if let flag = ProcessInfo.processInfo.arguments.firstIndex(of: "-InvoiceCardHarness"),
                       ProcessInfo.processInfo.arguments.indices.contains(flag + 1),
                       let scenario = InvoiceCardHarness.Scenario(rawValue: ProcessInfo.processInfo.arguments[flag + 1]) {

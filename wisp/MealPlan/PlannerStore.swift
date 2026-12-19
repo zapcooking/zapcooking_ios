@@ -82,6 +82,9 @@ final class PlannerStore {
     private(set) var droppedChange: Set<String> = []
     /// Weeks that are shown, but whose last refresh failed.
     private(set) var refreshFailed: Set<String> = []
+    /// Plan with Cheffy, while it's open. Kept here so a preview survives leaving the
+    /// tab to look at a recipe, and never outlives the account.
+    var cheffy: CheffyPlanModel?
 
     private struct Pending {
         let id: Int
@@ -303,6 +306,7 @@ final class PlannerStore {
     /// The account was signed out or removed. Nothing more is sent or stored.
     func end() {
         ended = true
+        cheffy?.close()
         timers.values.forEach { $0.cancel() }
         saves.values.forEach { $0.cancel() }
         timers.removeAll()

@@ -11,6 +11,9 @@ struct PlannerSection: View {
     var bookmarks: RecipeBookmarkRepository = .shared
     var onBrowseRecipes: () -> Void
     var onCreateRecipe: () -> Void
+    /// Something is open on top of My Kitchen.
+    var isCovered = false
+    var onOpenRecipe: (RecipeRoute) -> Void = { _ in }
 
     @State private var store: PlannerStore?
 
@@ -19,7 +22,8 @@ struct PlannerSection: View {
             if let store, store.pubkey == keypair.pubkey {
                 PlannerView(
                     store: store, recipes: recipes, bookmarks: bookmarks,
-                    onBrowseRecipes: onBrowseRecipes, onCreateRecipe: onCreateRecipe
+                    onBrowseRecipes: onBrowseRecipes, onCreateRecipe: onCreateRecipe,
+                    isCovered: isCovered, onOpenRecipe: onOpenRecipe
                 )
                 .id(ObjectIdentifier(store))
             } else {
@@ -44,7 +48,7 @@ struct PlannerEditTarget: Identifiable, Hashable {
 }
 
 /// One week: seven days with four meals each, day notes and a week note. Port of
-/// Android `PlannerSection.kt`, without its grocery and Cheffy buttons.
+/// Android `PlannerSection.kt`, without its grocery button.
 ///
 /// Unlike Android, a week that didn't fully load says so and can't be edited, and a
 /// failed save stays on screen until it's solved.
@@ -55,6 +59,9 @@ struct PlannerView: View {
     var currentDay: () -> MealPlanWeek.Day = { MealPlanWeek.Day(Date(), timeZone: .current) }
     var onBrowseRecipes: () -> Void = {}
     var onCreateRecipe: () -> Void = {}
+    var isCovered = false
+    var onOpenRecipe: (RecipeRoute) -> Void = { _ in }
+    var cheffy = CheffyPlanModel.Environment()
 
     @State private var today: MealPlanWeek.Day?
     @State private var target: PlannerEditTarget?
@@ -95,6 +102,14 @@ struct PlannerView: View {
                 onBrowseRecipes: onBrowseRecipes, onCreateRecipe: onCreateRecipe
             )
         }
+        // A recipe opened from the preview goes on the tab's own stack, where sharing and
+        // zapping work. The sheet comes back when that recipe is closed.
+        .sheet(item: cheffySheet, onDismiss: {
+            if let recipe = store.cheffy?.viewing { onOpenRecipe(recipe) }
+        }) { CheffyPlanSheet(model: $0) }
+        .onChange(of: isCovered, initial: true) { _, covered in
+            if !covered { store.cheffy?.viewing = nil }
+        }
         .onChange(of: scenePhase) { _, phase in if phase == .active { today = currentDay() } }
         // Midnight, a new time zone, or the clock being set. The week on screen stays.
         .onReceive(
@@ -109,6 +124,29 @@ struct PlannerView: View {
                 AccessibilityNotification.Announcement(text).post()
             }
         }
+    }
+
+    private var cheffySheet: Binding<CheffyPlanModel?> {
+        Binding(
+            get: { store.cheffy?.viewing == nil ? store.cheffy : nil },
+            set: { if $0 == nil, store.cheffy?.viewing == nil { store.cheffy?.close() } }
+        )
+    }
+
+    private var canPlanWithCheffy: Bool { state?.canMutate == true && cheffy.isVisible(store.keypair) }
+
+    private func cheffyButton(_ id: String) -> some View {
+        Button { store.cheffy = CheffyPlanModel(store: store, weekId: weekId, env: cheffy) } label: {
+            HStack(spacing: 6) {
+                CheffyIcon(size: 22, expression: .happy).accessibilityHidden(true)
+                Text(CheffyPlanText.title).font(PlannerFont.body.weight(.medium))
+            }
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(Color.wispPrimary)
+        .accessibilityIdentifier(id)
     }
 
     private struct Snapshot: Equatable {
@@ -133,7 +171,7 @@ struct PlannerView: View {
                     .accessibilityIdentifier("planner-week")
                 weekButton("chevron.right", "Next week", MealPlanWeek.next(after: weekId))
             }
-            HStack {
+            headerLayout {
                 if MealPlanWeek.weekId(for: day) != weekId {
                     Button {
                         scrollToToday = true
@@ -148,7 +186,7 @@ struct PlannerView: View {
                     .foregroundStyle(Color.wispPrimary)
                     .accessibilityIdentifier("planner-today")
                 }
-                Spacer(minLength: 0)
+                if !typeSize.isAccessibilitySize { Spacer(minLength: 0) }
                 if store.unsaved.values.contains(.saving) {
                     HStack(spacing: 4) {
                         ProgressView().controlSize(.mini)
@@ -158,10 +196,15 @@ struct PlannerView: View {
                     }
                     .accessibilityElement(children: .combine)
                 }
+                if canPlanWithCheffy { cheffyButton("planner-cheffy") }
             }
             .padding(.horizontal, 12)
         }
         .padding(.horizontal, 4)
+    }
+
+    private var headerLayout: AnyLayout {
+        typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 0)) : AnyLayout(HStackLayout(spacing: 12))
     }
 
     private func weekButton(_ symbol: String, _ label: String, _ week: String?) -> some View {
@@ -319,6 +362,7 @@ struct PlannerView: View {
             Text("Tap any slot below to plan a meal.")
                 .font(PlannerFont.body)
                 .foregroundStyle(Color.wispOnSurfaceVariant)
+            if canPlanWithCheffy { cheffyButton("planner-cheffy-empty") }
         }
         .multilineTextAlignment(.center)
         .padding(.vertical, 16)
