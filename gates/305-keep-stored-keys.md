@@ -55,5 +55,5 @@ the keychain. The signer was `nak bunker`.
 ## Not checked
 A phone that locks during a sign-in, tapping Cancel during the wait in the app, the "couldn't check
 the keys" message on screen, (in the simulator, the Log In screen's Cancel button sits above the top of the
-screen during a sign-in, on `main` too, so it couldn't be tapped there), a real iPhone, the camera, a real signer app, iCloud backups, a wallet, or an account deletion
+screen during a sign-in, so it couldn't be tapped there; this PR doesn't change its layout), a real iPhone, the camera, a real signer app, iCloud backups, a wallet, or an account deletion
 the server accepts: the steps used "Delete from this device anyway".
