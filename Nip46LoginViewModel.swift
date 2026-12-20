@@ -74,7 +74,7 @@ final class Nip46LoginViewModel {
     // MARK: - Bunker
 
     /// Submit the pasted bunker URI. Triggers `connect` + `get_public_key`
-    /// against the signer; on success, persists the session, marks the
+    /// against the signer; on success, saves the session, marks the
     /// active account as remote, and sets `status = .connected`.
     func submitBunker() {
         let trimmed = bunkerURIInput.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -129,9 +129,8 @@ final class Nip46LoginViewModel {
     private func runHandshake(pending: Nip46Manager.NostrConnectPending) async {
         do {
             let userPubkey = try await Nip46Manager.shared.awaitNostrConnectHandshake(pending)
-            // The handshake task may have been cancelled (e.g. user backed out).
-            if Task.isCancelled { return }
-            status = .connected(await AccountSignIn.remote(pubkey: userPubkey, acceptance: acceptance))
+            // Throws if the task was cancelled (e.g. user backed out).
+            status = .connected(try await AccountSignIn.remote(pubkey: userPubkey, acceptance: acceptance))
             pendingURI = nil
             pendingHandshake = nil
         } catch {
@@ -203,7 +202,7 @@ final class Nip46LoginViewModel {
     /// straight into their key field.
     static func logIn(bunkerURI: String, acceptance: TermsAcceptance) async throws -> Keypair {
         let pubkey = try await Nip46Manager.shared.connectBunker(uri: bunkerURI)
-        return await AccountSignIn.remote(pubkey: pubkey, acceptance: acceptance)
+        return try await AccountSignIn.remote(pubkey: pubkey, acceptance: acceptance)
     }
 
     static func message(for error: Error) -> String {

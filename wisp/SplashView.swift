@@ -580,11 +580,20 @@ struct NostrLoginSheet: View {
         }
         if let uriData = Nip19.decodeNostrUri(trimmed),
            case .profileRef(let pubkeyHex, _) = uriData {
-            isLoading = true
-            onLogin(AccountSignIn.watchOnly(pubkey: pubkeyHex, acceptance: acceptance))
+            signInWatchOnly(pubkeyHex)
             return
         }
         error = "Couldn't read that key. Paste an nsec (\"nsec1…\"), an ncryptsec (\"ncryptsec1…\"), an npub / nprofile to browse watch-only, or a 64-character hex private key."
+    }
+
+    private func signInWatchOnly(_ pubkey: String) {
+        do {
+            let keypair = try AccountSignIn.watchOnly(pubkey: pubkey, acceptance: acceptance)
+            isLoading = true
+            onLogin(keypair)
+        } catch let e {
+            error = e.localizedDescription
+        }
     }
 
     private func handleScanned(_ value: String) {
@@ -606,7 +615,7 @@ struct NostrLoginSheet: View {
         }
         if let uriData = Nip19.decodeNostrUri(trimmed),
            case .profileRef(let pubkeyHex, _) = uriData {
-            onLogin(AccountSignIn.watchOnly(pubkey: pubkeyHex, acceptance: acceptance))
+            signInWatchOnly(pubkeyHex)
             return
         }
         error = "Unrecognized format. Scan an nsec, ncryptsec, npub, nprofile, bunker link, or hex private key."
@@ -623,7 +632,6 @@ struct NostrLoginSheet: View {
         bunkerLoginTask = Task {
             do {
                 let keypair = try await Nip46LoginViewModel.logIn(bunkerURI: input, acceptance: acceptance)
-                guard !Task.isCancelled else { return }
                 isLoading = false
                 onLogin(keypair)
             } catch is CancellationError {

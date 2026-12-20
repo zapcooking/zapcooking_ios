@@ -87,6 +87,7 @@ struct Nip46LoginView: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") {
+                        vm.cancelBunkerLogin()
                         vm.cancelPendingHandshake()
                         dismiss()
                     }

@@ -1,4 +1,6 @@
 import Foundation
+import Network
+import Security
 import Testing
 @testable import wisp
 
@@ -45,7 +47,7 @@ struct KeepStoredKeysTests {
         NostrKey.registerInAccountList(pubkey)
     }
 
-    /// What `Nip46Manager` saves before the app saves the account.
+    /// A signer session saved earlier.
     private func connectSigner(for pubkey: String) {
         Nip46SessionStore.save(Nip46Session(
             userPubkey: pubkey,
@@ -225,7 +227,7 @@ struct KeepStoredKeysTests {
             NostrKey.save(stored, acceptance: acceptance)
             NostrKey.save(other, acceptance: acceptance)
 
-            let keypair = AccountSignIn.watchOnly(pubkey: stored.pubkey, acceptance: acceptance)
+            let keypair = try AccountSignIn.watchOnly(pubkey: stored.pubkey, acceptance: acceptance)
 
             #expect(keypair == stored)
             #expect(NostrKey.load() == stored)
@@ -241,7 +243,7 @@ struct KeepStoredKeysTests {
             NostrKey.save(stored, acceptance: acceptance)
             connectSigner(for: stored.pubkey)
 
-            let keypair = await AccountSignIn.remote(pubkey: stored.pubkey, acceptance: acceptance)
+            let keypair = try await AccountSignIn.remote(pubkey: stored.pubkey, acceptance: acceptance)
 
             #expect(keypair == stored)
             #expect(NostrKey.load() == stored)
@@ -254,9 +256,9 @@ struct KeepStoredKeysTests {
         try await isolated {
             let pubkey = try newKeypair().pubkey
             connectSigner(for: pubkey)
-            _ = await AccountSignIn.remote(pubkey: pubkey, acceptance: acceptance)
+            _ = try await AccountSignIn.remote(pubkey: pubkey, acceptance: acceptance)
 
-            let keypair = AccountSignIn.watchOnly(pubkey: pubkey, acceptance: acceptance)
+            let keypair = try AccountSignIn.watchOnly(pubkey: pubkey, acceptance: acceptance)
 
             #expect(keypair.isRemote)
             #expect(!NostrKey.isWatchOnly(pubkey: pubkey))
@@ -268,7 +270,7 @@ struct KeepStoredKeysTests {
     @Test func nsec_upgradesAWatchOnlyAccount() async throws {
         try await isolated {
             let keypair = try newKeypair()
-            _ = AccountSignIn.watchOnly(pubkey: keypair.pubkey, acceptance: acceptance)
+            _ = try AccountSignIn.watchOnly(pubkey: keypair.pubkey, acceptance: acceptance)
             NostrKey.save(keypair, acceptance: acceptance)
 
             #expect(NostrKey.load() == keypair)
@@ -282,7 +284,7 @@ struct KeepStoredKeysTests {
     @Test func newNpub_isWatchOnly() async throws {
         try await isolated {
             let pubkey = try newKeypair().pubkey
-            let keypair = AccountSignIn.watchOnly(pubkey: pubkey, acceptance: acceptance)
+            let keypair = try AccountSignIn.watchOnly(pubkey: pubkey, acceptance: acceptance)
 
             #expect(keypair == Keypair(privkey: "", pubkey: pubkey))
             #expect(NostrKey.load() == keypair)
@@ -294,14 +296,328 @@ struct KeepStoredKeysTests {
     @Test func newRemoteSigner_works_alsoAfterBrowsingTheNpub() async throws {
         try await isolated {
             let pubkey = try newKeypair().pubkey
-            _ = AccountSignIn.watchOnly(pubkey: pubkey, acceptance: acceptance)
+            _ = try AccountSignIn.watchOnly(pubkey: pubkey, acceptance: acceptance)
             connectSigner(for: pubkey)
-            let keypair = await AccountSignIn.remote(pubkey: pubkey, acceptance: acceptance)
+            let keypair = try await AccountSignIn.remote(pubkey: pubkey, acceptance: acceptance)
 
             #expect(keypair.isRemote)
             #expect(NostrKey.load() == keypair)
             #expect(!NostrKey.isWatchOnly(pubkey: pubkey))
             #expect(Nip46SessionStore.load(pubkey: pubkey) != nil)
         }
+    }
+
+    // MARK: - A signer that connects for an account whose key is here
+
+    /// The account list, active account and message, which an unfinished sign-in leaves alone.
+    private func expectNothingChanged(active: Keypair, accounts: [String]) {
+        #expect(NostrKey.load() == active)
+        #expect(NostrKey.accounts() == accounts)
+        #expect(SuccessToast.shared.content == nil)
+    }
+
+    private func signIn(_ signer: FakeSigner, on url: String) -> Task<Keypair, Error> {
+        Task { try await Nip46LoginViewModel.logIn(bunkerURI: signer.bunkerURI(relay: url), acceptance: acceptance) }
+    }
+
+    private func withSigners(_ signers: [FakeSigner], _ body: (SignerRelay, String) async throws -> Void) async throws {
+        let relay = try SignerRelay(signers: signers)
+        let url = await relay.start()
+        SuccessToast.shared.dismiss()
+        let result: Result<Void, Error>
+        do { result = .success(try await body(relay, url)) } catch { result = .failure(error) }
+        await Nip46Manager.shared.clearActive()
+        SuccessToast.shared.dismiss()
+        for signer in signers { Nip46SessionStore.delete(pubkey: signer.user.pubkey) }
+        relay.stop()
+        try result.get()
+    }
+
+    @Test func silentSigner_accountIsActiveOnlyOnceSignInFinishes() async throws {
+        try await isolated {
+            let stored = try newKeypair(), current = try newKeypair()
+            NostrKey.save(stored, acceptance: acceptance)
+            NostrKey.save(current, acceptance: acceptance)
+            let signer = FakeSigner(user: stored, key: try newKeypair(), answersLogout: false)
+            try await withSigners([signer]) { relay, url in
+                let task = signIn(signer, on: url)
+                try await relay.waitForLogout(from: signer)
+                expectNothingChanged(active: current, accounts: [stored.pubkey, current.pubkey])
+
+                #expect(try await task.value == stored)
+                #expect(NostrKey.load() == stored)
+                #expect(NostrKey.loadAccount(pubkey: stored.pubkey) == stored)
+                #expect(!Nip46SessionStore.isRemoteAccount(pubkey: stored.pubkey))
+                #expect(SuccessToast.shared.content?.message == "Signed in with the key already on this phone.")
+            }
+        }
+    }
+
+    @Test func silentSigner_cancelled_changesNothing_andEndsTheNewSession() async throws {
+        try await isolated {
+            let stored = try newKeypair(), current = try newKeypair()
+            NostrKey.save(stored, acceptance: acceptance)
+            NostrKey.save(current, acceptance: acceptance)
+            let signer = FakeSigner(user: stored, key: try newKeypair(), answersLogout: false)
+            try await withSigners([signer]) { relay, url in
+                let task = signIn(signer, on: url)
+                try await relay.waitForLogout(from: signer)
+                task.cancel()
+
+                await #expect(throws: CancellationError.self) { try await task.value }
+                expectNothingChanged(active: current, accounts: [stored.pubkey, current.pubkey])
+                #expect(NostrKey.loadAccount(pubkey: stored.pubkey) == stored)
+                #expect(!Nip46SessionStore.isRemoteAccount(pubkey: stored.pubkey))
+                #expect(Nip46Manager.shared.activeSession == nil)
+            }
+        }
+    }
+
+    /// The account on screen has a signer too. It signs during the wait and after the cancel.
+    @Test func silentSigner_cancelled_leavesTheCurrentAccountsSignerWorking() async throws {
+        try await isolated {
+            let stored = try newKeypair(), current = try newKeypair()
+            NostrKey.save(stored, acceptance: acceptance)
+            let silent = FakeSigner(user: stored, key: try newKeypair(), answersLogout: false)
+            let working = FakeSigner(user: current, key: try newKeypair(), answersLogout: true)
+            try await withSigners([silent, working]) { relay, url in
+                let remote = try await signIn(working, on: url).value
+                #expect(remote.isRemote)
+                let session = Nip46SessionStore.load(pubkey: current.pubkey)
+
+                let task = signIn(silent, on: url)
+                try await relay.waitForLogout(from: silent)
+                let during = try await Signer.sign(keypair: remote, kind: 1, tags: [], content: "during")
+                #expect(during.pubkey == current.pubkey)
+                task.cancel()
+                await #expect(throws: CancellationError.self) { try await task.value }
+
+                expectNothingChanged(active: remote, accounts: [stored.pubkey, current.pubkey])
+                #expect(Nip46SessionStore.load(pubkey: current.pubkey) == session)
+                #expect(!Nip46SessionStore.isRemoteAccount(pubkey: stored.pubkey))
+                // The client that signed during the wait is still the one in use.
+                #expect(Nip46Manager.shared.activeSession == session)
+                let after = try await Signer.sign(keypair: remote, kind: 1, tags: [], content: "after")
+                #expect(after.pubkey == current.pubkey)
+                #expect(!relay.loggedOut(working))
+            }
+        }
+    }
+
+    /// Cancelled before the account is saved, with no key here and an earlier signer to keep.
+    @Test func cancelledReconnect_keepsTheEarlierSession() async throws {
+        try await isolated {
+            let account = try newKeypair(), current = try newKeypair()
+            NostrKey.save(Keypair(privkey: "", pubkey: account.pubkey), acceptance: acceptance)
+            connectSigner(for: account.pubkey)
+            let earlier = Nip46SessionStore.load(pubkey: account.pubkey)
+            NostrKey.save(current, acceptance: acceptance)
+            let signer = FakeSigner(user: account, key: try newKeypair(), answersLogout: true)
+            try await withSigners([signer]) { relay, url in
+                let task = signIn(signer, on: url)
+                task.cancel()
+
+                await #expect(throws: CancellationError.self) { try await task.value }
+                expectNothingChanged(active: current, accounts: [account.pubkey, current.pubkey])
+                #expect(Nip46SessionStore.load(pubkey: account.pubkey) == earlier)
+                #expect(relay.loggedOut(signer))
+            }
+        }
+    }
+
+    // MARK: - A key that can't be read
+
+    private static let unreadable =
+        "We couldn\u{2019}t check the keys on this phone, so nothing was changed. Unlock your phone and try again."
+
+    @Test func onlyAMissingItemCountsAsNoKey() throws {
+        let keypair = try newKeypair()
+        let data = Data("\(keypair.privkey):\(keypair.pubkey)".utf8)
+        #expect(try NostrKey.keypair(status: errSecItemNotFound, data: nil) == nil)
+        #expect(try NostrKey.keypair(status: errSecSuccess, data: data) == keypair)
+        for status in [errSecInteractionNotAllowed, errSecAuthFailed, errSecNotAvailable] {
+            #expect(throws: NostrKey.KeyUnreadable()) { try NostrKey.keypair(status: status, data: nil) }
+        }
+        #expect(throws: NostrKey.KeyUnreadable()) { try NostrKey.keypair(status: errSecSuccess, data: nil) }
+    }
+
+    private func item(_ pubkey: String) -> [String: Any] {
+        [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: "com.wisp.nostr",
+         kSecAttrAccount as String: "account_\(pubkey)"]
+    }
+
+    private func storedData(_ pubkey: String) -> Data? {
+        var result: AnyObject?
+        SecItemCopyMatching(item(pubkey).merging([kSecReturnData as String: true]) { $1 } as CFDictionary, &result)
+        return result as? Data
+    }
+
+    /// A test can't lock the phone, so the stored item is one the app can't make sense of.
+    @Test func unreadableKey_stopsNpubAndSignerSignIns_andChangesNothing() async throws {
+        try await isolated {
+            let account = try newKeypair(), current = try newKeypair()
+            let damaged = Data("damaged".utf8)
+            listWithoutKey(account.pubkey)
+            SecItemDelete(item(account.pubkey) as CFDictionary)
+            let added = SecItemAdd(item(account.pubkey).merging([kSecValueData as String: damaged]) { $1 } as CFDictionary, nil)
+            #expect(added == errSecSuccess)
+            UserDefaults.standard.set(true, forKey: "watch_only_\(account.pubkey)")
+            defer { UserDefaults.standard.removeObject(forKey: "watch_only_\(account.pubkey)") }
+            NostrKey.save(current, acceptance: acceptance)
+            let signer = FakeSigner(user: account, key: try newKeypair(), answersLogout: true)
+
+            @MainActor func expectUntouched() {
+                expectNothingChanged(active: current, accounts: [account.pubkey, current.pubkey])
+                #expect(storedData(account.pubkey) == damaged)
+                #expect(NostrKey.isWatchOnly(pubkey: account.pubkey))
+                #expect(TermsAcceptance.load(pubkey: account.pubkey) == nil)
+                #expect(!Nip46SessionStore.isRemoteAccount(pubkey: account.pubkey))
+            }
+            try await withSigners([signer]) { relay, url in
+                let npub = #expect(throws: NostrKey.KeyUnreadable.self) {
+                    try AccountSignIn.watchOnly(pubkey: account.pubkey, acceptance: acceptance)
+                }
+                #expect(npub?.localizedDescription == Self.unreadable)
+                expectUntouched()
+
+                let remote = await #expect(throws: NostrKey.KeyUnreadable.self) { try await signIn(signer, on: url).value }
+                #expect(remote.map(Nip46LoginViewModel.message(for:)) == Self.unreadable)
+                expectUntouched()
+                #expect(relay.loggedOut(signer))
+                #expect(Nip46Manager.shared.activeSession == nil)
+            }
+        }
+    }
+}
+
+/// A signer app for `user`, reached at its own `key`.
+private nonisolated struct FakeSigner: Sendable {
+    let user: Keypair
+    let key: Keypair
+    let answersLogout: Bool
+
+    func bunkerURI(relay: String) -> String {
+        Nip46.buildBunkerURI(signerPubkey: key.pubkey, relays: [relay])
+    }
+
+    /// The reply to a request, or nil to stay silent.
+    func reply(to method: String, params: [String]) -> Any? {
+        switch method {
+        case Nip46.Method.connect: return "ack"
+        case Nip46.Method.getPublicKey: return user.pubkey
+        case Nip46.Method.signEvent:
+            guard let template = params.first.flatMap({ try? JSONSerialization.jsonObject(with: Data($0.utf8)) }) as? [String: Any],
+                  let privkey = Hex.decode(user.privkey) else { return nil }
+            return try? NostrEvent.sign(
+                privkey32: privkey, pubkey: user.pubkey, kind: template["kind"] as? Int ?? -1,
+                createdAt: template["created_at"] as? Int ?? 0, tags: template["tags"] as? [[String]] ?? [],
+                content: template["content"] as? String ?? ""
+            ).toJSON()
+        case Nip46.Method.logout: return answersLogout ? "ack" : nil
+        default: return NSNull()
+        }
+    }
+}
+
+/// A relay on this computer with the signers behind it.
+private nonisolated final class SignerRelay: @unchecked Sendable {
+    struct NoLogout: Error {}
+
+    private let signers: [FakeSigner]
+    private let listener: NWListener
+    private let queue = DispatchQueue(label: "signer-relay")
+    private var connections: [NWConnection] = []
+    private var subscriptions: [(id: String, app: String, connection: NWConnection)] = []
+    private var logouts: Set<String> = []
+
+    init(signers: [FakeSigner]) throws {
+        self.signers = signers
+        let parameters = NWParameters.tcp
+        parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
+        parameters.defaultProtocolStack.applicationProtocols.insert(NWProtocolWebSocket.Options(), at: 0)
+        listener = try NWListener(using: parameters)
+        listener.newConnectionHandler = { [self] connection in
+            connections.append(connection)
+            connection.start(queue: queue)
+            receive(on: connection)
+        }
+    }
+
+    func start() async -> String {
+        await withCheckedContinuation { done in
+            listener.stateUpdateHandler = { [listener] state in
+                if case .ready = state {
+                    listener.stateUpdateHandler = nil
+                    done.resume(returning: "ws://127.0.0.1:\(listener.port!.rawValue)")
+                }
+            }
+            listener.start(queue: queue)
+        }
+    }
+
+    func stop() {
+        queue.async { [self] in
+            listener.cancel()
+            connections.forEach { $0.cancel() }
+        }
+    }
+
+    func loggedOut(_ signer: FakeSigner) -> Bool { queue.sync { logouts.contains(signer.key.pubkey) } }
+
+    func waitForLogout(from signer: FakeSigner) async throws {
+        for _ in 0..<1000 {
+            if loggedOut(signer) { return }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        throw NoLogout()
+    }
+
+    private func receive(on connection: NWConnection) {
+        connection.receiveMessage { [self] data, _, _, error in
+            guard error == nil, let data else { return }
+            if let frame = try? JSONSerialization.jsonObject(with: data) as? [Any] { handle(frame, on: connection) }
+            receive(on: connection)
+        }
+    }
+
+    private func handle(_ frame: [Any], on connection: NWConnection) {
+        if frame.first as? String == "REQ", frame.count >= 3, let id = frame[1] as? String {
+            if let app = ((frame[2] as? [String: Any])?["#p"] as? [String])?.first {
+                subscriptions.append((id, app, connection))
+            }
+            send("[\"EOSE\",\"\(id)\"]", on: connection)
+        } else if frame.first as? String == "EVENT", frame.count >= 2,
+                  let json = frame[1] as? [String: Any], let event = NostrEvent(json: json) {
+            send("[\"OK\",\"\(event.id)\",true,\"\"]", on: connection)
+            try? answer(event)
+        }
+    }
+
+    private func answer(_ event: NostrEvent) throws {
+        guard let signer = signers.first(where: { event.tags.contains(["p", $0.key.pubkey]) }),
+              let privkey = Hex.decode(signer.key.privkey) else { return }
+        let text = try Nip46.decryptFromSigner(payload: event.content, appPriv32: privkey, signerPubkeyHex: event.pubkey)
+        guard let request = try JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any],
+              let id = request["id"] as? String, let method = request["method"] as? String else { return }
+        if method == Nip46.Method.logout { logouts.insert(signer.key.pubkey) }
+        guard let result = signer.reply(to: method, params: request["params"] as? [String] ?? []) else { return }
+        let response = try JSONSerialization.data(withJSONObject: ["id": id, "result": result])
+        let reply = try NostrEvent.sign(
+            privkey32: privkey, pubkey: signer.key.pubkey, kind: Nip46.kind,
+            createdAt: Int(Date().timeIntervalSince1970), tags: [["p", event.pubkey]],
+            content: try Nip46.encryptToSigner(
+                plaintext: String(decoding: response, as: UTF8.self), appPriv32: privkey, signerPubkeyHex: event.pubkey
+            )
+        )
+        for subscription in subscriptions where subscription.app == event.pubkey {
+            send("[\"EVENT\",\"\(subscription.id)\",\(reply.toJSON())]", on: subscription.connection)
+        }
+    }
+
+    private func send(_ text: String, on connection: NWConnection) {
+        let context = NWConnection.ContentContext(
+            identifier: "text", metadata: [NWProtocolWebSocket.Metadata(opcode: .text)]
+        )
+        connection.send(content: Data(text.utf8), contentContext: context, completion: .idempotent)
     }
 }

@@ -56,7 +56,7 @@ nonisolated enum FreshScreenshotHarness {
                 NostrKey.save(Keypair(privkey: Hex.encode(priv), pubkey: pubkey), acceptance: .now())
             } else {
                 pubkey = Hex.encode(Data((0..<32).map { _ in UInt8.random(in: 0...255) }))
-                NostrKey.saveWatchOnly(pubkey: pubkey, acceptance: .now())
+                _ = try? NostrKey.saveWatchOnly(pubkey: pubkey, acceptance: .now())
             }
             NostrKey.markOnboardingComplete(pubkey: pubkey)
             created = NostrKey.load()
