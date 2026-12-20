@@ -14,8 +14,10 @@ struct KeepStoredKeysTests {
     )
 
     final class RecordingWipe: DeviceWipe {
-        var calls = 0
-        func wipeEverything() async { calls += 1 }
+        var wipes = 0
+        var stops = 0
+        func wipeEverything() async { wipes += 1 }
+        func stopLiveState() async { stops += 1 }
     }
 
     private func newKeypair() throws -> Keypair {
@@ -60,9 +62,8 @@ struct KeepStoredKeysTests {
 
     private func logOut(_ pubkey: String) async -> (next: Keypair?, wipes: Int, stops: Int) {
         let wipe = RecordingWipe()
-        var stops = 0
-        let next = await AccountLogout.run(pubkey: pubkey, deviceWipe: wipe, stopLiveState: { stops += 1 })
-        return (next, wipe.calls, stops)
+        let next = await AccountLogout.run(pubkey: pubkey, deviceWipe: wipe)
+        return (next, wipe.wipes, wipe.stops)
     }
 
     @Test func logout_skipsAnAccountThatDoesNotLoad_andKeepsTheRest() async throws {
@@ -109,6 +110,110 @@ struct KeepStoredKeysTests {
 
             #expect(result.next == nil)
             #expect(result.wipes == 1)
+        }
+    }
+
+    // MARK: - Deleting an account
+
+    private struct NoBackups: ICloudBackupStore {
+        func listBackups() async throws -> [KeychainBackupService.BackupFile] { [] }
+        func deleteBackup(backupID: String) async throws {}
+    }
+
+    /// What an account leaves behind besides its key. `saveSparkMnemonic` gets a made-up phrase.
+    private func addWallet(to pubkey: String) {
+        WalletKeychain.saveSparkMnemonic("made up phrase for \(pubkey)", for: pubkey)
+        WalletKeychain.saveNwcUri("nostr+walletconnect://\(pubkey)", for: pubkey)
+        UserDefaults.standard.set(true, forKey: "wallet_mode_\(pubkey)")
+    }
+
+    private func hasWallet(_ pubkey: String) -> Bool {
+        WalletKeychain.loadSparkMnemonic(for: pubkey) == "made up phrase for \(pubkey)"
+            && WalletKeychain.loadNwcUri(for: pubkey) != nil
+            && UserDefaults.standard.bool(forKey: "wallet_mode_\(pubkey)")
+    }
+
+    private func hasAnyWallet(_ pubkey: String) -> Bool {
+        WalletKeychain.loadSparkMnemonic(for: pubkey) != nil
+            || WalletKeychain.loadNwcUri(for: pubkey) != nil
+            || UserDefaults.standard.object(forKey: "wallet_mode_\(pubkey)") != nil
+    }
+
+    private func removeWallet(of pubkey: String) {
+        WalletKeychain.deleteSparkMnemonic(for: pubkey)
+        WalletKeychain.deleteNwcUri(for: pubkey)
+        UserDefaults.standard.removeObject(forKey: "wallet_mode_\(pubkey)")
+    }
+
+    /// Picks the next account the way the Delete Account screen does.
+    private func deleteAccount(_ pubkey: String, wipe: RecordingWipe) async throws -> Keypair? {
+        try await AccountDeletion.delete(
+            pubkey: pubkey,
+            backupIDs: [],
+            handOffTo: NostrKey.accounts().first { $0 != pubkey && NostrKey.loadAccount(pubkey: $0) != nil },
+            backups: NoBackups(),
+            deviceWipe: wipe
+        )
+    }
+
+    @Test func deletion_whenNoOtherAccountLoads_keepsEverythingOfTheirs() async throws {
+        try await isolated {
+            let unloadable = try newKeypair(), doomed = try newKeypair()
+            listWithoutKey(unloadable.pubkey)
+            addWallet(to: unloadable.pubkey)
+            defer { removeWallet(of: unloadable.pubkey) }
+            NostrKey.save(doomed, acceptance: acceptance)
+            addWallet(to: doomed.pubkey)
+
+            let wipe = RecordingWipe()
+            let next = try await deleteAccount(doomed.pubkey, wipe: wipe)
+
+            #expect(next == nil)
+            #expect(wipe.wipes == 0)
+            #expect(wipe.stops == 1)
+            #expect(NostrKey.accounts() == [unloadable.pubkey])
+            #expect(hasWallet(unloadable.pubkey))
+            #expect(NostrKey.load() == nil)
+            #expect(NostrKey.loadAccount(pubkey: doomed.pubkey) == nil)
+            #expect(!hasAnyWallet(doomed.pubkey))
+        }
+    }
+
+    @Test func deletion_skipsAnAccountThatDoesNotLoad_andKeepsTheRest() async throws {
+        try await isolated {
+            let unloadable = try newKeypair(), keeper = try newKeypair(), doomed = try newKeypair()
+            listWithoutKey(unloadable.pubkey)
+            addWallet(to: unloadable.pubkey)
+            NostrKey.save(keeper, acceptance: acceptance)
+            addWallet(to: keeper.pubkey)
+            defer { removeWallet(of: unloadable.pubkey); removeWallet(of: keeper.pubkey) }
+            NostrKey.save(doomed, acceptance: acceptance)
+            addWallet(to: doomed.pubkey)
+
+            let wipe = RecordingWipe()
+            let next = try await deleteAccount(doomed.pubkey, wipe: wipe)
+
+            #expect(next == keeper)
+            #expect(wipe.wipes == 0)
+            #expect(NostrKey.load() == keeper)
+            #expect(NostrKey.accounts() == [unloadable.pubkey, keeper.pubkey])
+            #expect(hasWallet(unloadable.pubkey) && hasWallet(keeper.pubkey))
+            #expect(NostrKey.loadAccount(pubkey: doomed.pubkey) == nil)
+            #expect(!hasAnyWallet(doomed.pubkey))
+        }
+    }
+
+    @Test func deletion_ofTheOnlyAccount_wipesThePhone() async throws {
+        try await isolated {
+            let only = try newKeypair()
+            NostrKey.save(only, acceptance: acceptance)
+
+            let wipe = RecordingWipe()
+            let next = try await deleteAccount(only.pubkey, wipe: wipe)
+
+            #expect(next == nil)
+            #expect(wipe.wipes == 1)
+            #expect(NostrKey.loadAccount(pubkey: only.pubkey) == nil)
         }
     }
 

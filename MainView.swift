@@ -711,12 +711,7 @@ struct MainView: View {
                     if keypair.isRemote {
                         await Nip46Manager.shared.endSession(pubkey: currentPubkey)
                     }
-                    let next = await AccountLogout.run(
-                        pubkey: currentPubkey,
-                        deviceWipe: AppDataDeviceWipe(),
-                        stopLiveState: { await AppDataWipe.stopLiveState() }
-                    )
-                    if let next {
+                    if let next = await AccountLogout.run(pubkey: currentPubkey, deviceWipe: AppDataDeviceWipe()) {
                         onSwitchAccount(next)
                     } else {
                         onLogout()

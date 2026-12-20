@@ -9,11 +9,7 @@ enum AccountLogout {
     ///
     /// The whole phone is wiped only when no other account is listed. A listed account whose
     /// key doesn't load is kept, because the key may only be unreadable right now.
-    static func run(
-        pubkey: String,
-        deviceWipe: DeviceWipe,
-        stopLiveState: @MainActor () async -> Void
-    ) async -> Keypair? {
+    static func run(pubkey: String, deviceWipe: DeviceWipe) async -> Keypair? {
         let others = NostrKey.accounts().filter { $0 != pubkey }
         guard !others.isEmpty else {
             await deviceWipe.wipeEverything()
@@ -27,7 +23,7 @@ enum AccountLogout {
         }
         NostrKey.deleteAccount(pubkey: pubkey)
         NostrKey.delete()
-        await stopLiveState()
+        await deviceWipe.stopLiveState()
         return nil
     }
 }

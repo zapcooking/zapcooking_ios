@@ -47,7 +47,8 @@ enum AppDataWipe {
     }
 
     /// Steps 1 and 2: stops live work and clears what's in memory, plus two saved caches that
-    /// refill. No account is deleted, so `AccountLogout` also uses it to keep the others.
+    /// refill. No account is deleted, so `AccountLogout` and `AccountDeletion` also use
+    /// it when other accounts stay.
     static func stopLiveState() async {
         // 1. Quiesce live workers so they stop touching state we're about to delete.
         RelayLogins.shared.login = nil
