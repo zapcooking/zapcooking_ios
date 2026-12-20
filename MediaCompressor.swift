@@ -126,6 +126,9 @@ enum MediaCompressor {
     /// when the encoder happens to produce a slightly larger file than the source —
     /// because format compatibility (universal mp4) is worth more than a few percent of
     /// bandwidth. `.mov` from iPhone is the primary case the user cares about here.
+    ///
+    /// The export copies the location across, so it's removed from the result. Throws
+    /// `VideoLocationCleaner.Uncleanable` if it can't be.
     static func compressVideo(sourceURL: URL) async throws -> VideoCompressionResult {
         let outputURL = URL(fileURLWithPath: NSTemporaryDirectory())
             .appendingPathComponent("wisp-out-\(UUID().uuidString).mp4")
@@ -154,12 +157,13 @@ enum MediaCompressor {
             }
         }
 
-        let outputData: Data
+        let exported: Data
         do {
-            outputData = try Data(contentsOf: outputURL)
+            exported = try Data(contentsOf: outputURL)
         } catch {
             throw VideoCompressionError.exportFailed("read output failed: \(error)")
         }
+        let outputData = try await VideoLocationCleaner.cleanInBackground(exported)
 
         // Pull final dim and duration from the encoded file.
         let outAsset = AVURLAsset(url: outputURL)

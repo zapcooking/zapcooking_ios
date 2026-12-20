@@ -331,7 +331,11 @@ final class DmConversationViewModel: EmojiComposing {
             guard let url = picked.sourceURL, let data = try? Data(contentsOf: url) else {
                 fail(tempId: tempId, "Could not read video"); return
             }
-            plain = data
+            // The person receiving it can read the whole file, so the location goes first.
+            guard let clean = try? await VideoLocationCleaner.cleanInBackground(data) else {
+                fail(tempId: tempId, VideoLocationCleaner.Uncleanable.message); return
+            }
+            plain = clean
         } else {
             plain = picked.data
         }
