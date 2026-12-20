@@ -296,18 +296,19 @@ struct AltTextImetaTests {
         #expect(AltTextService.map(status: 403, body: Data("{}".utf8)) != .notMember)
     }
 
-    @Test func altServicePrepareCapsWireSize() {
+    @Test func altServicePrepareCapsWireSize() throws {
         #expect(AltTextService.prepare(imageData: Data()) == .failure(.imageUnreadable))
 
-        let small = Data([0xFF, 0xD8, 0xFF, 0xE0]) + Data(repeating: 0x01, count: 1024)
+        // The photo leaves the phone here too, so its location goes first.
+        let small = try PhotoLocationTests.photo("gps.jpg")
         if case .success(let bytes) = AltTextService.prepare(imageData: small) {
-            #expect(bytes == small)
+            #expect(try !PhotoLocationTests.hasLocation(bytes))
         } else {
-            Issue.record("small image should pass through unchanged")
+            Issue.record("a small photo should be sent")
         }
+        #expect(AltTextService.prepare(imageData: Data("not a photo".utf8)) == .failure(.imageUnreadable))
 
-        // 10 MiB + 1 of undecodable bytes survives compression unchanged and
-        // must be refused at the wire cap.
+        // Over the cap and unreadable: the size is what we say.
         let huge = Data(repeating: 0x00, count: AltTextService.maxImageBytes + 1)
         #expect(AltTextService.prepare(imageData: huge) == .failure(.tooLarge))
     }

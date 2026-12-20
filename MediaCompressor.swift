@@ -43,37 +43,32 @@ enum MediaCompressor {
     /// container regardless of MIME. The cost is that a multi-MB animated source
     /// uploads at its full size — per-frame resize would be the right fix but
     /// requires reconstructing the container, deferred until users complain.
-    static func compressImage(data: Data, mime: String) -> Result {
-        if isAnimated(data) {
-            let dim = imageDimensions(data) ?? .zero
-            return Result(data: data, mime: mime, dim: dim)
+    ///
+    /// Redrawing drops the location. Every photo that isn't redrawn here goes through
+    /// `PhotoLocationCleaner`, which throws `Uncleanable` if it can't take it out.
+    static func compressImage(data: Data, mime: String) throws -> Result {
+        func cleaned() throws -> Result {
+            let photo = try PhotoLocationCleaner.clean(data)
+            return Result(data: photo.data, mime: photo.mime, dim: photo.dim)
         }
-        if data.count < skipBelowBytes, let dim = imageDimensions(data) {
-            return Result(data: data, mime: mime, dim: dim)
-        }
-        guard let image = UIImage(data: data) else {
-            let fallback = imageDimensions(data) ?? .zero
-            return Result(data: data, mime: mime, dim: fallback)
-        }
+        if isAnimated(data) || data.count < skipBelowBytes { return try cleaned() }
+        guard let image = UIImage(data: data) else { return try cleaned() }
         let resized = resize(image: image, maxLongEdge: maxLongEdge)
         let isHeic = mime.contains("heic") || mime.contains("heif")
         let isPng = mime == "image/png"
         let preserveAlpha = isPng && hasAlpha(resized)
         let outMime = (preserveAlpha ? "image/png" : "image/jpeg")
-        let outData: Data
-        if preserveAlpha {
-            outData = resized.pngData() ?? data
-        } else {
-            outData = resized.jpegData(compressionQuality: jpegQuality) ?? data
-        }
+        guard let outData = preserveAlpha
+            ? resized.pngData() : resized.jpegData(compressionQuality: jpegQuality)
+        else { return try cleaned() }
         let outDim = CGSize(width: resized.size.width * resized.scale,
                             height: resized.size.height * resized.scale)
         if isHeic {
             return Result(data: outData, mime: outMime, dim: outDim)
         }
         // If our compressed output is somehow larger than the source, keep the source.
-        if outData.count >= data.count, let srcDim = imageDimensions(data) {
-            return Result(data: data, mime: mime, dim: srcDim)
+        if outData.count >= data.count, let source = try? cleaned(), source.data.count <= outData.count {
+            return source
         }
         return Result(data: outData, mime: outMime, dim: outDim)
     }
