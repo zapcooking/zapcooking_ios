@@ -736,6 +736,10 @@ final class ComposeViewModel {
                         let r = try await MediaCompressor.compressVideo(sourceURL: sourceURL)
                         prepared = (r.data, r.mime, r.dim != .zero ? r.dim : pendingDim)
                         if let d = r.durationSec { pendingDuration = d }
+                    } catch is VideoLocationCleaner.Uncleanable {
+                        attachments.removeAll { $0.id == pendingId }
+                        lastError = VideoLocationCleaner.Uncleanable.message
+                        continue
                     } catch {
                         attachments.removeAll { $0.id == pendingId }
                         lastError = "Video compression failed: \(error)"
