@@ -736,6 +736,10 @@ final class ComposeViewModel {
                         let r = try await MediaCompressor.compressVideo(sourceURL: sourceURL)
                         prepared = (r.data, r.mime, r.dim != .zero ? r.dim : pendingDim)
                         if let d = r.durationSec { pendingDuration = d }
+                    } catch is VideoLocationCleaner.Uncleanable {
+                        attachments.removeAll { $0.id == pendingId }
+                        lastError = VideoLocationCleaner.Uncleanable.message
+                        continue
                     } catch {
                         attachments.removeAll { $0.id == pendingId }
                         lastError = "Video compression failed: \(error)"
@@ -744,7 +748,7 @@ final class ComposeViewModel {
                     uploadProgress = total > 1 ? "Uploading \(uploaded + 1)/\(total)…" : "Uploading…"
                 } else {
                     uploadProgress = total > 1 ? "Uploading \(uploaded + 1)/\(total)…" : "Uploading…"
-                    let r = MediaCompressor.compressImage(data: picked.data, mime: pendingMime)
+                    let r = try MediaCompressor.compressImage(data: picked.data, mime: pendingMime)
                     prepared = (r.data, r.mime, r.dim)
                 }
                 let result = try await BlossomClient.upload(
@@ -775,6 +779,9 @@ final class ComposeViewModel {
                     )
                 }
                 uploaded += 1
+            } catch is PhotoLocationCleaner.Uncleanable {
+                attachments.removeAll { $0.id == pendingId }
+                lastError = PhotoLocationCleaner.Uncleanable.message
             } catch {
                 attachments.removeAll { $0.id == pendingId }
                 lastError = "Upload failed: \(error)"
@@ -1137,7 +1144,10 @@ final class ComposeViewModel {
 
     private func uploadImageBytes(data: Data, mime: String, progressIndex: Int, total: Int) async {
         let pendingId = UUID()
-        let compressed = MediaCompressor.compressImage(data: data, mime: mime)
+        guard let compressed = try? MediaCompressor.compressImage(data: data, mime: mime) else {
+            lastError = PhotoLocationCleaner.Uncleanable.message
+            return
+        }
         let pending = ComposeAttachment(
             id: pendingId,
             url: nil,
