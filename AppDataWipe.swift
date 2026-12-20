@@ -18,31 +18,7 @@ import Security
 enum AppDataWipe {
 
     static func wipeEverything() async {
-        // 1. Quiesce live workers so they stop touching state we're about to delete.
-        RelayLogins.shared.login = nil
-        await RelayConnectionPool.shared.accountChanged(to: nil)
-        await GroupRelayPool.shared.shutdownAll()
-        // Tear down the active NIP-46 client. Without this its three per-relay
-        // sockets stay alive in the background, hammer the same relays with
-        // exponential-backoff reconnects, and starve the next login attempt
-        // of relay connections (the `get_public_key` response never lands).
-        await Nip46Manager.shared.clearActive()
-
-        // 2. In-memory singletons — match the existing logout flow plus the wallet store.
-        EngagementRepository.shared.clear()
-        PollTallyRepository.shared.clear()
-        EmojiRepository.shared.clear()
-        DeletionTracker.shared.clear()
-        QuoteGraph.shared.clear()
-        NoteSourceTracker.shared.clear()
-        LiveStreamRepository.shared.clear()
-        LivePlayerStore.shared.releaseAll()
-        MuteRepository.shared.unbind()
-        ReportedContent.shared.unbind()
-        FreshLastVisit.shared.resetSession()
-        SafetyPreferences.shared.unbind()
-        ZapAnimationStore.shared.cancelAll()
-        MissingProfileWatcher.shared.stop()
+        await stopLiveState()
 
         // 3. Empty the ObjectBox boxes. Both stores are actors; awaits serialise
         //    against any in-flight persists from the same isolation domain.
@@ -68,6 +44,36 @@ enum AppDataWipe {
 
         // 7. URLCache for any image/data fetches that bypassed our own caches.
         URLCache.shared.removeAllCachedResponses()
+    }
+
+    /// Steps 1 and 2: stops live work and clears what's in memory, plus two saved caches that
+    /// refill. No account is deleted, so `AccountLogout` also uses it to keep the others.
+    static func stopLiveState() async {
+        // 1. Quiesce live workers so they stop touching state we're about to delete.
+        RelayLogins.shared.login = nil
+        await RelayConnectionPool.shared.accountChanged(to: nil)
+        await GroupRelayPool.shared.shutdownAll()
+        // Tear down the active NIP-46 client. Without this its three per-relay
+        // sockets stay alive in the background, hammer the same relays with
+        // exponential-backoff reconnects, and starve the next login attempt
+        // of relay connections (the `get_public_key` response never lands).
+        await Nip46Manager.shared.clearActive()
+
+        // 2. In-memory singletons — match the existing logout flow plus the wallet store.
+        EngagementRepository.shared.clear()
+        PollTallyRepository.shared.clear()
+        EmojiRepository.shared.clear()
+        DeletionTracker.shared.clear()
+        QuoteGraph.shared.clear()
+        NoteSourceTracker.shared.clear()
+        LiveStreamRepository.shared.clear()
+        LivePlayerStore.shared.releaseAll()
+        MuteRepository.shared.unbind()
+        ReportedContent.shared.unbind()
+        FreshLastVisit.shared.resetSession()
+        SafetyPreferences.shared.unbind()
+        ZapAnimationStore.shared.cancelAll()
+        MissingProfileWatcher.shared.stop()
     }
 
     // MARK: - Filesystem

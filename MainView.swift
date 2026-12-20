@@ -705,24 +705,20 @@ struct MainView: View {
             onLogout: {
                 closeDrawer()
                 Task {
-                    // Multi-account branch: when another saved account exists, only
-                    // delete the current account's keychain + per-pubkey UserDefaults
-                    // and hand off to the next account. The full `AppDataWipe` path
-                    // was throwing every saved account out of the app, forcing a
-                    // multi-account user back through the splash login / signup flow
-                    // on every logout.
                     let currentPubkey = keypair.pubkey
                     // Remote signer: tell it the session is over and drop the
                     // app key (NIP-46 "Ending a session").
                     if keypair.isRemote {
                         await Nip46Manager.shared.endSession(pubkey: currentPubkey)
                     }
-                    let nextPubkey = NostrKey.accounts().first { $0 != currentPubkey }
-                    if let nextPubkey, let nextKp = NostrKey.switchAccount(pubkey: nextPubkey) {
-                        NostrKey.deleteAccount(pubkey: currentPubkey)
-                        onSwitchAccount(nextKp)
+                    let next = await AccountLogout.run(
+                        pubkey: currentPubkey,
+                        deviceWipe: AppDataDeviceWipe(),
+                        stopLiveState: { await AppDataWipe.stopLiveState() }
+                    )
+                    if let next {
+                        onSwitchAccount(next)
                     } else {
-                        await AppDataWipe.wipeEverything()
                         onLogout()
                     }
                 }

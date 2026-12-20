@@ -581,8 +581,7 @@ struct NostrLoginSheet: View {
         if let uriData = Nip19.decodeNostrUri(trimmed),
            case .profileRef(let pubkeyHex, _) = uriData {
             isLoading = true
-            NostrKey.saveWatchOnly(pubkey: pubkeyHex, acceptance: acceptance)
-            onLogin(Keypair(privkey: "", pubkey: pubkeyHex))
+            onLogin(AccountSignIn.watchOnly(pubkey: pubkeyHex, acceptance: acceptance))
             return
         }
         error = "Couldn't read that key. Paste an nsec (\"nsec1…\"), an ncryptsec (\"ncryptsec1…\"), an npub / nprofile to browse watch-only, or a 64-character hex private key."
@@ -607,8 +606,7 @@ struct NostrLoginSheet: View {
         }
         if let uriData = Nip19.decodeNostrUri(trimmed),
            case .profileRef(let pubkeyHex, _) = uriData {
-            NostrKey.saveWatchOnly(pubkey: pubkeyHex, acceptance: acceptance)
-            onLogin(Keypair(privkey: "", pubkey: pubkeyHex))
+            onLogin(AccountSignIn.watchOnly(pubkey: pubkeyHex, acceptance: acceptance))
             return
         }
         error = "Unrecognized format. Scan an nsec, ncryptsec, npub, nprofile, bunker link, or hex private key."

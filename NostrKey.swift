@@ -71,23 +71,49 @@ enum NostrKey {
         saveToKeychain(keypair, account: "account_\(keypair.pubkey)")
         addToAccountList(keypair.pubkey)
         setCachedActive(keypair)
+        // Adding the private key turns a watch-only account into a full one.
+        if !keypair.privkey.isEmpty {
+            UserDefaults.standard.removeObject(forKey: "watch_only_\(keypair.pubkey)")
+        }
     }
 
     /// Save a watch-only account (npub/nprofile scan). Uses an empty privkey sentinel
     /// distinguishable via `isWatchOnly(pubkey:)`.
-    static func saveWatchOnly(pubkey: String, acceptance: TermsAcceptance) {
+    ///
+    /// An account already here with its private key or a remote signer is kept and made
+    /// active instead. Use the returned keypair, which is the one now active.
+    @discardableResult
+    static func saveWatchOnly(pubkey: String, acceptance: TermsAcceptance) -> Keypair {
+        if let stored = storedWithPrivkey(pubkey: pubkey) {
+            save(stored, acceptance: acceptance)
+            return stored
+        }
         let kp = Keypair(privkey: "", pubkey: pubkey)
         save(kp, acceptance: acceptance)
-        UserDefaults.standard.set(true, forKey: "watch_only_\(pubkey)")
+        if !Nip46SessionStore.isRemoteAccount(pubkey: pubkey) {
+            UserDefaults.standard.set(true, forKey: "watch_only_\(pubkey)")
+        }
+        return kp
     }
 
     /// Save a remote-signer (NIP-46) account. Same empty-privkey sentinel as
     /// watch-only; `Keypair.isRemote` tells them apart by the saved signer
     /// session in `Nip46SessionStore`, which the caller has already written.
     /// Clears any watch-only flag left from browsing this npub earlier.
-    static func saveRemote(pubkey: String, acceptance: TermsAcceptance) {
-        save(Keypair(privkey: "", pubkey: pubkey), acceptance: acceptance)
+    ///
+    /// An account already here with its private key is kept and made active instead. Use the
+    /// returned keypair, and end the new signer session if it has a private key.
+    @discardableResult
+    static func saveRemote(pubkey: String, acceptance: TermsAcceptance) -> Keypair {
+        let kp = storedWithPrivkey(pubkey: pubkey) ?? Keypair(privkey: "", pubkey: pubkey)
+        save(kp, acceptance: acceptance)
         UserDefaults.standard.removeObject(forKey: "watch_only_\(pubkey)")
+        return kp
+    }
+
+    private static func storedWithPrivkey(pubkey: String) -> Keypair? {
+        guard let stored = loadAccount(pubkey: pubkey), !stored.privkey.isEmpty else { return nil }
+        return stored
     }
 
     static func isWatchOnly(pubkey: String) -> Bool {

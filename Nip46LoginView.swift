@@ -94,8 +94,8 @@ struct Nip46LoginView: View {
                 }
             }
             .onChange(of: vm.status) { _, status in
-                if case .connected(let pubkey) = status {
-                    onLogin(Keypair(privkey: "", pubkey: pubkey))
+                if case .connected(let keypair) = status {
+                    onLogin(keypair)
                 }
             }
             .onChange(of: vm.mode) { _, _ in

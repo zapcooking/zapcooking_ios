@@ -244,8 +244,7 @@ struct LoginView: View {
         // gets ingested and the relay scoreboard is built — otherwise the feed is empty.
         if let uriData = Nip19.decodeNostrUri(trimmed),
            case .profileRef(let pubkeyHex, _) = uriData {
-            NostrKey.saveWatchOnly(pubkey: pubkeyHex, acceptance: acceptance)
-            onLogin(Keypair(privkey: "", pubkey: pubkeyHex))
+            onLogin(AccountSignIn.watchOnly(pubkey: pubkeyHex, acceptance: acceptance))
             return
         }
 

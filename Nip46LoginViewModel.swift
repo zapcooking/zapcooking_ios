@@ -34,7 +34,7 @@ final class Nip46LoginViewModel {
         case connecting(String)         // human-readable progress
         case awaitingApproval           // nostrconnect URI shown
         case error(String)
-        case connected(pubkey: String)
+        case connected(Keypair)
     }
 
     /// Recorded with the account this screen saves (the tap that opened it
@@ -75,7 +75,7 @@ final class Nip46LoginViewModel {
 
     /// Submit the pasted bunker URI. Triggers `connect` + `get_public_key`
     /// against the signer; on success, persists the session, marks the
-    /// active account as remote, and sets `status = .connected(pubkey:)`.
+    /// active account as remote, and sets `status = .connected`.
     func submitBunker() {
         let trimmed = bunkerURIInput.trimmingCharacters(in: .whitespacesAndNewlines)
         if let problem = Self.bunkerInputProblem(trimmed) {
@@ -89,7 +89,7 @@ final class Nip46LoginViewModel {
         status = .connecting("Approve the connection in your signer app…")
         do {
             let keypair = try await Self.logIn(bunkerURI: trimmed, acceptance: acceptance)
-            status = .connected(pubkey: keypair.pubkey)
+            status = .connected(keypair)
         } catch is CancellationError {
             // The sheet was dismissed mid-handshake; nothing to report.
             status = .idle
@@ -131,8 +131,7 @@ final class Nip46LoginViewModel {
             let userPubkey = try await Nip46Manager.shared.awaitNostrConnectHandshake(pending)
             // The handshake task may have been cancelled (e.g. user backed out).
             if Task.isCancelled { return }
-            NostrKey.saveRemote(pubkey: userPubkey, acceptance: acceptance)
-            status = .connected(pubkey: userPubkey)
+            status = .connected(await AccountSignIn.remote(pubkey: userPubkey, acceptance: acceptance))
             pendingURI = nil
             pendingHandshake = nil
         } catch {
@@ -204,8 +203,7 @@ final class Nip46LoginViewModel {
     /// straight into their key field.
     static func logIn(bunkerURI: String, acceptance: TermsAcceptance) async throws -> Keypair {
         let pubkey = try await Nip46Manager.shared.connectBunker(uri: bunkerURI)
-        NostrKey.saveRemote(pubkey: pubkey, acceptance: acceptance)
-        return Keypair(privkey: "", pubkey: pubkey)
+        return await AccountSignIn.remote(pubkey: pubkey, acceptance: acceptance)
     }
 
     static func message(for error: Error) -> String {
