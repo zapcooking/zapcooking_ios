@@ -56,7 +56,7 @@ struct wispApp: App {
     /// exists — a real login is never overwritten.
     private static func seedWatchOnlyLoginIfRequested() {
         guard let pk = launchValue(of: "-WatchOnlyLogin"), NostrKey.load() == nil else { return }
-        NostrKey.saveWatchOnly(pubkey: pk, acceptance: .now())
+        _ = try? NostrKey.saveWatchOnly(pubkey: pk, acceptance: .now())
         UserDefaults.standard.set(true, forKey: "onboarding_done_\(pk)")
     }
 
