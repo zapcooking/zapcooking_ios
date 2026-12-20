@@ -51,15 +51,19 @@ nonisolated enum PhotoLocationCleaner {
     private static func redraw(_ data: Data, _ bytes: [UInt8], frames: Int) throws -> Photo {
         // A HEIC can hold several pictures without moving (a spatial photo does).
         let isStill = frames == 1 || bytes.starts(with: [0xFF, 0xD8]) || isStillHeif(bytes)
-        // Cut short, a moving picture can look like a still one.
-        let isMeantToMove = bytes.starts(with: Array("GIF8".utf8))
-            || text(bytes, 12, 4) == "VP8X" && bytes.count > 20 && bytes[20] & 2 != 0
-            || isAnimatedPng(bytes)
-        guard isStill, !isMeantToMove, let image = UIImage(data: data), let cg = image.cgImage else { throw Uncleanable() }
+        guard isStill, !isMeantToMove(bytes), let image = UIImage(data: data), let cg = image.cgImage else { throw Uncleanable() }
         let hasAlpha = ![.none, .noneSkipFirst, .noneSkipLast].contains(cg.alphaInfo)
         guard let out = hasAlpha ? image.pngData() : image.jpegData(compressionQuality: 0.9),
               let after = Facts(out), !after.hasLocation else { throw Uncleanable() }
         return Photo(data: out, mime: hasAlpha ? "image/png" : "image/jpeg", dim: after.dim)
+    }
+
+    /// What the file says about itself. Cut short, a moving picture can look like a
+    /// still one. Every GIF counts, since a GIF doesn't say.
+    static func isMeantToMove(_ bytes: [UInt8]) -> Bool {
+        bytes.starts(with: Array("GIF8".utf8))
+            || text(bytes, 12, 4) == "VP8X" && bytes.count > 20 && bytes[20] & 2 != 0
+            || isAnimatedPng(bytes)
     }
 
     private static func isAnimatedPng(_ b: [UInt8]) -> Bool {

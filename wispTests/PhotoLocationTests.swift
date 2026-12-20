@@ -155,6 +155,29 @@ struct PhotoLocationTests {
         }
     }
 
+    /// Cut short after its first frame, a moving picture reads as a still one.
+    @Test func aLargeMovingPngIsWholeOrRefused() throws {
+        let frame = try #require(CGImageSourceCreateImageAtIndex(
+            try Self.source(try Self.made(.png, side: 400, quality: 1, noise: true)), 0, nil))
+        let out = NSMutableData()
+        let file = try #require(CGImageDestinationCreateWithData(out, UTType.png.identifier as CFString, 3, nil))
+        for _ in 0..<3 {
+            CGImageDestinationAddImage(file, frame, [
+                kCGImagePropertyPNGDictionary: [kCGImagePropertyAPNGDelayTime: 0.1]
+            ] as CFDictionary)
+        }
+        try #require(CGImageDestinationFinalize(file))
+        let moving = out as Data
+
+        #expect(try Self.pixels(MediaCompressor.compressImage(data: moving, mime: "image/png").data).count == 3)
+        for percent in stride(from: 4, through: 96, by: 4) {
+            let cut = Data(moving.prefix(moving.count * percent / 100))
+            #expect(throws: PhotoLocationCleaner.Uncleanable.self, "cut at \(percent)%, \(cut.count) bytes") {
+                try MediaCompressor.compressImage(data: cut, mime: "image/png")
+            }
+        }
+    }
+
     /// Swift stops the app on a bad read, so damage must end in an error or a clean photo.
     @Test func neverCrashesOnRandomDamage() throws {
         var seed = 1

@@ -51,7 +51,9 @@ enum MediaCompressor {
             let photo = try PhotoLocationCleaner.clean(data)
             return Result(data: photo.data, mime: photo.mime, dim: photo.dim)
         }
-        if isAnimated(data) || data.count < skipBelowBytes { return try cleaned() }
+        if isAnimated(data) || data.count < skipBelowBytes || PhotoLocationCleaner.isMeantToMove([UInt8](data)) {
+            return try cleaned()
+        }
         guard let image = UIImage(data: data) else { return try cleaned() }
         let resized = resize(image: image, maxLongEdge: maxLongEdge)
         let isHeic = mime.contains("heic") || mime.contains("heif")

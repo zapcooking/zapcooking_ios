@@ -348,6 +348,12 @@ struct RecipeComposeView: View {
                     }
                 }
             }
+            ForEach(store.photoErrors, id: \.self) { message in
+                Text(message)
+                    .font(AppFont.bodyMedium)
+                    .foregroundStyle(Color.red)
+                    .accessibilityIdentifier("recipe-photo-error")
+            }
             Button {
                 PhotoPickerService.present(
                     maxCount: 8,

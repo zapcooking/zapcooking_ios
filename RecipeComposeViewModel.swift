@@ -315,6 +315,13 @@ final class RecipeComposeViewModel {
         images.removeAll { $0.id == id }
     }
 
+    /// Why photos failed, each reason once. Shown until those photos are removed.
+    var photoErrors: [String] {
+        images.reduce(into: []) { errors, image in
+            if case .failed(let message) = image.status, !errors.contains(message) { errors.append(message) }
+        }
+    }
+
     private func isQueued(_ id: Int) -> Bool {
         images.contains { $0.id == id }
     }
