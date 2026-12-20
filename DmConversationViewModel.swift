@@ -29,7 +29,7 @@ final class DmConversationViewModel: EmojiComposing {
         allParticipantRelays.values.reduce(0) { $0 + $1.urls.count } + userDmRelays.count
     }
 
-    @ObservationIgnored private let repo = DmRepository.shared
+    @ObservationIgnored private let repo: DmRepository
     /// Per-conversation scoped kind-1059 subscription, open only while this view is on
     /// screen. Bounded + temporary (see `openScopedSubscription`) so it can't reintroduce
     /// the global-fan-out lag regression.
@@ -39,7 +39,7 @@ final class DmConversationViewModel: EmojiComposing {
     @ObservationIgnored private let instanceId = String(UUID().uuidString.prefix(8)).lowercased()
     /// In-flight outgoing messages keyed by their temporary `pending:` id, kept so a
     /// `.failed` send can be retried without re-typing / re-picking.
-    @ObservationIgnored private var outgoing: [String: Outgoing] = [:]
+    @ObservationIgnored private(set) var outgoing: [String: Outgoing] = [:]
     /// Local media previews keyed by temp id, shown in the bubble until the Blossom
     /// upload finishes and the real (decryptable) media metadata is reconciled in.
     @ObservationIgnored private var localOutgoingMedia: [String: LocalOutgoingMedia] = [:]
@@ -53,7 +53,7 @@ final class DmConversationViewModel: EmojiComposing {
 
     /// Everything needed to (re)deliver an outgoing message. `rumor` is nil for a media
     /// message until its Blossom upload completes and the kind-15 rumor can be built.
-    private struct Outgoing {
+    struct Outgoing {
         var rumor: Rumor?
         let rumorCreatedAt: Int
         var content: String
@@ -70,9 +70,10 @@ final class DmConversationViewModel: EmojiComposing {
         let dim: CGSize
     }
 
-    init(keypair: Keypair, participants: [String]) {
+    init(keypair: Keypair, participants: [String], repo: DmRepository = .shared) {
         self.keypair = keypair
         self.participants = participants
+        self.repo = repo
     }
 
     var conversationKey: String {
@@ -325,19 +326,26 @@ final class DmConversationViewModel: EmojiComposing {
     private func uploadAndDeliver(tempId: String) async {
         guard let draft = outgoing[tempId], let picked = draft.pickedMedia else { return }
 
-        // Resolve plaintext bytes (images carry their bytes inline; videos live on disk).
+        // Images carry their bytes inline; videos live on disk. The person receiving the
+        // file can read all of it, so the location goes before it's encrypted.
         let plain: Data
+        var mime = picked.mime
+        var size = picked.dim
         if picked.isVideo {
             guard let url = picked.sourceURL, let data = try? Data(contentsOf: url) else {
                 fail(tempId: tempId, "Could not read video"); return
             }
-            // The person receiving it can read the whole file, so the location goes first.
             guard let clean = try? await VideoLocationCleaner.cleanInBackground(data) else {
                 fail(tempId: tempId, VideoLocationCleaner.Uncleanable.message); return
             }
             plain = clean
         } else {
-            plain = picked.data
+            guard let photo = try? await PhotoLocationCleaner.cleanInBackground(picked.data) else {
+                fail(tempId: tempId, PhotoLocationCleaner.Uncleanable.message); return
+            }
+            plain = photo.data
+            mime = photo.mime
+            size = photo.dim
         }
         guard !plain.isEmpty else { fail(tempId: tempId, "Empty file"); return }
 
@@ -361,16 +369,16 @@ final class DmConversationViewModel: EmojiComposing {
             fail(tempId: tempId, "Upload failed"); return
         }
 
-        let dim = (picked.dim.width > 0 && picked.dim.height > 0)
-            ? "\(Int(picked.dim.width))x\(Int(picked.dim.height))"
+        let dim = (size.width > 0 && size.height > 0)
+            ? "\(Int(size.width))x\(Int(size.height))"
             : nil
         let fileTags = EncryptedMedia.buildKind15Tags(
-            mimeType: picked.mime, keyHex: enc.keyHex, nonceHex: enc.nonceHex,
+            mimeType: mime, keyHex: enc.keyHex, nonceHex: enc.nonceHex,
             encryptedHash: enc.encryptedSha256Hex, originalHash: enc.originalSha256Hex,
             size: plain.count, dimensions: dim
         )
         let fileMeta = EncryptedFileMetadata(
-            fileUrl: uploadURL, mimeType: picked.mime, algorithm: EncryptedMedia.algorithm,
+            fileUrl: uploadURL, mimeType: mime, algorithm: EncryptedMedia.algorithm,
             keyHex: enc.keyHex, nonceHex: enc.nonceHex,
             encryptedHash: enc.encryptedSha256Hex, originalHash: enc.originalSha256Hex,
             size: plain.count, dimensions: dim, blurhash: nil
