@@ -13,6 +13,8 @@ struct RecipeFeedCoverageTests {
         var relays: [[NostrEvent]]
         /// Relays that don't answer, by position in `relays`.
         var silent: Set<Int> = []
+        /// Relays that send their newest whatever page is asked for.
+        var ignoresUntil: Set<Int> = []
         var stored: [String: NostrEvent] = [:]
         let defaults: UserDefaults
         private let suite = "recipe-coverage-\(UUID().uuidString)"
@@ -73,7 +75,8 @@ struct RecipeFeedCoverageTests {
             await Task.yield()
             var found: [String: NostrEvent] = [:]
             for (index, relay) in relays.enumerated() where !silent.contains(index) {
-                let older = relay.filter { $0.createdAt <= filter.until ?? .max }.sorted { $0.createdAt > $1.createdAt }
+                let until = ignoresUntil.contains(index) ? nil : filter.until
+                let older = relay.filter { $0.createdAt <= until ?? .max }.sorted { $0.createdAt > $1.createdAt }
                 for event in older.prefix(filter.limit ?? 50) { found[event.id] = event }
             }
             return Array(found.values)
@@ -300,6 +303,34 @@ struct RecipeFeedCoverageTests {
         let (later, laterRepo) = await open(phone)
         await scrollThrough(later, laterRepo)
         #expect(indexes(phone.stored.values) == Set(0..<400))
+    }
+
+    /// Opened offline, so no page says how many relays usually answer.
+    @Test func shortOlderPageAfterOpeningOffline_isLookedAtAgainAfterAnHour() async {
+        let phone = Phone([(0..<400).map { recipe($0) }, [120, 399].map { recipe($0) }])
+        phone.stored["old"] = recipe(50)
+        phone.failFrom = 1
+        phone.silent = [0, 1]
+        let (vm, repo) = await open(phone)
+        phone.failFrom = .max
+        phone.silent = [0]
+        await scrollThrough(vm, repo)
+        #expect(indexes(phone.stored.values) == [50, 120, 399])
+        phone.silent = []
+        phone.clock += RecipeFeedCoverage.doubtedFor + 1
+        let (later, laterRepo) = await open(phone)
+        await scrollThrough(later, laterRepo)
+        #expect(indexes(phone.stored.values) == Set(0..<400))
+    }
+
+    /// It sends its newest 100 for every page.
+    @Test func relayThatIgnoresUntil_doesNotHoldPagingBack() async {
+        let phone = Phone([(0..<500).map { recipe($0) }, (0..<100).map { recipe($0) }])
+        phone.ignoresUntil = [1]
+        let (vm, repo) = await open(phone)
+        await scrollThrough(vm, repo)
+        #expect(indexes(vm.events) == Set(0..<500))
+        #expect(phone.untils.count < 12)
     }
 
     @Test func relayThatIsAlwaysSilent_doesNotBringTheCatalogBackEveryHour() async throws {

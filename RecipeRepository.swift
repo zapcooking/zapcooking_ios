@@ -544,11 +544,13 @@ final class RecipeRepository {
         }
         // Logging out meanwhile deleted them and cleared the coverage.
         guard !Task.isCancelled else { return .failed }
-        guard let answer else { return .failed }
+        guard var answer else { return .failed }
+        // Some relays ignore `until` and send their newest again. Those say nothing about this page.
+        if let until { answer.removeAll { $0.createdAt > until } }
         // A short page reaches down to its last recipe. If the relay with most of them
         // was silent, that jumps over them. One that is always silent doesn't count:
         // other pages come back without it.
-        let expected = until == nil ? relays.count : mostAnswered
+        let expected = until == nil || mostAnswered == 0 ? relays.count : mostAnswered
         mostAnswered = max(mostAnswered, answered)
         guard let reach = Self.reach(of: answer, until: until, limit: limit) else { return .nothingOlder }
         // A recipe dated in the future would make later ones look fetched already.
