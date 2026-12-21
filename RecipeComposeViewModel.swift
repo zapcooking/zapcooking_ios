@@ -68,7 +68,7 @@ final class RecipeComposeViewModel {
     /// hang/fail/success so the suite stays hermetic.
     struct Environment {
         var uploadImage: (Data, String, Keypair) async throws -> String
-        var compressImage: (Data, String) -> (Data, String)
+        var compressImage: (Data, String) throws -> (Data, String)
     }
 
     var title: String = ""
@@ -315,6 +315,13 @@ final class RecipeComposeViewModel {
         images.removeAll { $0.id == id }
     }
 
+    /// Why photos failed, each reason once. Shown until those photos are removed.
+    var photoErrors: [String] {
+        images.reduce(into: []) { errors, image in
+            if case .failed(let message) = image.status, !errors.contains(message) { errors.append(message) }
+        }
+    }
+
     private func isQueued(_ id: Int) -> Bool {
         images.contains { $0.id == id }
     }
@@ -323,7 +330,7 @@ final class RecipeComposeViewModel {
         guard isQueued(id) else { return }
         let status: ImageItem.Status
         do {
-            let (bytes, outMime) = env.compressImage(data, mime)
+            let (bytes, outMime) = try env.compressImage(data, mime)
             guard isQueued(id) else { return }
             let url = try await env.uploadImage(bytes, outMime, keypair)
             status = .done(url: url)
@@ -568,7 +575,7 @@ extension RecipeComposeViewModel.Environment {
                 ).url
             },
             compressImage: { data, mime in
-                let r = MediaCompressor.compressImage(data: data, mime: mime)
+                let r = try MediaCompressor.compressImage(data: data, mime: mime)
                 return (r.data, r.mime)
             }
         )

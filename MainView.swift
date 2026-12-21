@@ -302,18 +302,14 @@ struct MainView: View {
         .task {
             GroupListViewModelRegistry.register(groupListVM)
 
-            // NIP-42 AUTH wiring. Set the static hooks before any RelayPool call so
-            // pre-approved relays auto-sign their challenges. The approval check reads
-            // UserDefaults directly (thread-safe, callable from socket task contexts);
-            // the signer captures the active keypair via closure.
+            // Relay logins (NIP-42). Before any relay call, so the first one can log in.
             let activeKeypair = keypair
-            let activePubkey = keypair.pubkey
-            RelayPool.authApprovalCheck = { url in
-                RelaySettingsRepository.isAuthApproved(url, pubkey: activePubkey)
-            }
-            RelayPool.authSigner = { url, challenge in
-                try await Nip42.buildAuthEvent(challenge: challenge, relayUrl: url, keypair: activeKeypair)
-            }
+            RelayLogins.shared.login = RelayLogins.Login(
+                pubkey: activeKeypair.pubkey,
+                isApproved: { RelaySettingsRepository.isAuthApproved($0, pubkey: activeKeypair.pubkey) },
+                sign: { try await Nip42.buildAuthEvent(challenge: $1, relayUrl: $0, keypair: activeKeypair) }
+            )
+            await RelayConnectionPool.shared.accountChanged(to: activeKeypair.pubkey)
 
             // Drain pending AUTH challenges into the approval sheet state.
             Task { @MainActor in
@@ -375,20 +371,24 @@ struct MainView: View {
             // Run all VM startups concurrently — sequential awaits made notifications wait
             // ~5-8s for feed + messages to finish their relay round trips before even opening
             // a single websocket of their own.
-            async let feed: Void = viewModel.start()
-            async let messages: Void = messagesVM.start()
-            async let notifications: Void = notificationsVM.start()
-            async let groups: Void = groupListVM.start()
-            async let emoji: Void = EmojiRepository.shared.refresh(for: keypair.pubkey)
-            async let hashtagSets: Void = HashtagSetRepository.shared.bootstrap(keypair: keypair)
-            async let peopleLists: Void = PeopleListRepository.shared.bootstrap(keypair: keypair)
-            async let noteLists: Void = NoteListRepository.shared.bootstrap(keypair: keypair)
-            async let relaySettings: Void = RelaySettingsRepository.shared.bootstrap(keypair: keypair)
-            // Pre-warm the wallet at app start so the wallet tab opens with live data
-            // instead of waiting for the user to land on it before kicking off the
-            // 3-8s Spark SDK init or NWC relay handshake.
-            async let wallet: Void = walletStore.startIfConfigured()
-            _ = await (feed, messages, notifications, groups, emoji, hashtagSets, peopleLists, noteLists, relaySettings, wallet)
+            //
+            // What they ask relays for stays this account's, also after a switch.
+            await RelayRequest.$account.withValue(keypair.pubkey) {
+                async let feed: Void = viewModel.start()
+                async let messages: Void = messagesVM.start()
+                async let notifications: Void = notificationsVM.start()
+                async let groups: Void = groupListVM.start()
+                async let emoji: Void = EmojiRepository.shared.refresh(for: keypair.pubkey)
+                async let hashtagSets: Void = HashtagSetRepository.shared.bootstrap(keypair: keypair)
+                async let peopleLists: Void = PeopleListRepository.shared.bootstrap(keypair: keypair)
+                async let noteLists: Void = NoteListRepository.shared.bootstrap(keypair: keypair)
+                async let relaySettings: Void = RelaySettingsRepository.shared.bootstrap(keypair: keypair)
+                // Pre-warm the wallet at app start so the wallet tab opens with live data
+                // instead of waiting for the user to land on it before kicking off the
+                // 3-8s Spark SDK init or NWC relay handshake.
+                async let wallet: Void = walletStore.startIfConfigured()
+                _ = await (feed, messages, notifications, groups, emoji, hashtagSets, peopleLists, noteLists, relaySettings, wallet)
+            }
         }
         .onDisappear {
             viewModel.stop()
@@ -705,24 +705,15 @@ struct MainView: View {
             onLogout: {
                 closeDrawer()
                 Task {
-                    // Multi-account branch: when another saved account exists, only
-                    // delete the current account's keychain + per-pubkey UserDefaults
-                    // and hand off to the next account. The full `AppDataWipe` path
-                    // was throwing every saved account out of the app, forcing a
-                    // multi-account user back through the splash login / signup flow
-                    // on every logout.
                     let currentPubkey = keypair.pubkey
                     // Remote signer: tell it the session is over and drop the
                     // app key (NIP-46 "Ending a session").
                     if keypair.isRemote {
                         await Nip46Manager.shared.endSession(pubkey: currentPubkey)
                     }
-                    let nextPubkey = NostrKey.accounts().first { $0 != currentPubkey }
-                    if let nextPubkey, let nextKp = NostrKey.switchAccount(pubkey: nextPubkey) {
-                        NostrKey.deleteAccount(pubkey: currentPubkey)
-                        onSwitchAccount(nextKp)
+                    if let next = await AccountLogout.run(pubkey: currentPubkey, deviceWipe: AppDataDeviceWipe()) {
+                        onSwitchAccount(next)
                     } else {
-                        await AppDataWipe.wipeEverything()
                         onLogout()
                     }
                 }

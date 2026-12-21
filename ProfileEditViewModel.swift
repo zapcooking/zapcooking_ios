@@ -131,7 +131,7 @@ final class ProfileEditViewModel {
             uploadStatus = slot == .picture ? "Uploading photo…" : "Uploading banner…"
             defer { uploadStatus = nil }
 
-            let compressed = MediaCompressor.compressImage(data: picked.data, mime: picked.mime)
+            let compressed = try MediaCompressor.compressImage(data: picked.data, mime: picked.mime)
             let result = try await BlossomClient.upload(
                 bytes: compressed.data,
                 mime: compressed.mime,
@@ -147,7 +147,9 @@ final class ProfileEditViewModel {
                 bannerPreview = nil
             }
         } catch {
-            lastError = "Upload failed: \(error.localizedDescription)"
+            lastError = error is PhotoLocationCleaner.Uncleanable
+                ? PhotoLocationCleaner.Uncleanable.message
+                : "Upload failed: \(error.localizedDescription)"
             switch slot {
             case .picture: picturePreview = nil
             case .banner: bannerPreview = nil

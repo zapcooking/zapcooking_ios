@@ -48,6 +48,7 @@ struct AccountDeletionTests {
             log?.entries.append("wipe")
             calls += 1
         }
+        func stopLiveState() async {}
     }
 
     final class FakeRequester: DeletionRequestSender {

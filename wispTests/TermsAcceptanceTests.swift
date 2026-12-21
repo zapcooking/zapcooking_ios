@@ -86,7 +86,7 @@ struct TermsAcceptanceTests {
         let pk = try newKeypair().pubkey
         isolated { cleanup in
             cleanup.append(pk)
-            NostrKey.saveWatchOnly(pubkey: pk, acceptance: acceptance)
+            #expect(throws: Never.self) { try NostrKey.saveWatchOnly(pubkey: pk, acceptance: acceptance) }
 
             #expect(NostrKey.loadAccount(pubkey: pk) != nil)
             #expect(TermsAcceptance.load(pubkey: pk) == acceptance)

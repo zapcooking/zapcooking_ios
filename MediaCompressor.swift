@@ -43,37 +43,34 @@ enum MediaCompressor {
     /// container regardless of MIME. The cost is that a multi-MB animated source
     /// uploads at its full size — per-frame resize would be the right fix but
     /// requires reconstructing the container, deferred until users complain.
-    static func compressImage(data: Data, mime: String) -> Result {
-        if isAnimated(data) {
-            let dim = imageDimensions(data) ?? .zero
-            return Result(data: data, mime: mime, dim: dim)
+    ///
+    /// Redrawing drops the location. Every photo that isn't redrawn here goes through
+    /// `PhotoLocationCleaner`, which throws `Uncleanable` if it can't take it out.
+    static func compressImage(data: Data, mime: String) throws -> Result {
+        func cleaned() throws -> Result {
+            let photo = try PhotoLocationCleaner.clean(data)
+            return Result(data: photo.data, mime: photo.mime, dim: photo.dim)
         }
-        if data.count < skipBelowBytes, let dim = imageDimensions(data) {
-            return Result(data: data, mime: mime, dim: dim)
+        if isAnimated(data) || data.count < skipBelowBytes || PhotoLocationCleaner.isMeantToMove([UInt8](data)) {
+            return try cleaned()
         }
-        guard let image = UIImage(data: data) else {
-            let fallback = imageDimensions(data) ?? .zero
-            return Result(data: data, mime: mime, dim: fallback)
-        }
+        guard let image = UIImage(data: data) else { return try cleaned() }
         let resized = resize(image: image, maxLongEdge: maxLongEdge)
         let isHeic = mime.contains("heic") || mime.contains("heif")
         let isPng = mime == "image/png"
         let preserveAlpha = isPng && hasAlpha(resized)
         let outMime = (preserveAlpha ? "image/png" : "image/jpeg")
-        let outData: Data
-        if preserveAlpha {
-            outData = resized.pngData() ?? data
-        } else {
-            outData = resized.jpegData(compressionQuality: jpegQuality) ?? data
-        }
+        guard let outData = preserveAlpha
+            ? resized.pngData() : resized.jpegData(compressionQuality: jpegQuality)
+        else { return try cleaned() }
         let outDim = CGSize(width: resized.size.width * resized.scale,
                             height: resized.size.height * resized.scale)
         if isHeic {
             return Result(data: outData, mime: outMime, dim: outDim)
         }
         // If our compressed output is somehow larger than the source, keep the source.
-        if outData.count >= data.count, let srcDim = imageDimensions(data) {
-            return Result(data: data, mime: mime, dim: srcDim)
+        if outData.count >= data.count, let source = try? cleaned(), source.data.count <= outData.count {
+            return source
         }
         return Result(data: outData, mime: outMime, dim: outDim)
     }
@@ -126,6 +123,9 @@ enum MediaCompressor {
     /// when the encoder happens to produce a slightly larger file than the source —
     /// because format compatibility (universal mp4) is worth more than a few percent of
     /// bandwidth. `.mov` from iPhone is the primary case the user cares about here.
+    ///
+    /// The export copies the location across, so it's removed from the result. Throws
+    /// `VideoLocationCleaner.Uncleanable` if it can't be.
     static func compressVideo(sourceURL: URL) async throws -> VideoCompressionResult {
         let outputURL = URL(fileURLWithPath: NSTemporaryDirectory())
             .appendingPathComponent("wisp-out-\(UUID().uuidString).mp4")
@@ -154,12 +154,13 @@ enum MediaCompressor {
             }
         }
 
-        let outputData: Data
+        let exported: Data
         do {
-            outputData = try Data(contentsOf: outputURL)
+            exported = try Data(contentsOf: outputURL)
         } catch {
             throw VideoCompressionError.exportFailed("read output failed: \(error)")
         }
+        let outputData = try await VideoLocationCleaner.cleanInBackground(exported)
 
         // Pull final dim and duration from the encoded file.
         let outAsset = AVURLAsset(url: outputURL)
