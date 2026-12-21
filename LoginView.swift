@@ -12,6 +12,7 @@ struct LoginView: View {
     @State private var isSecure = true
     @State private var isLoading = false
     @State private var decryptTask: Task<Void, Never>?
+    @State private var signerTask: Task<Void, Never>?
     /// The QR scanner and Create a new account, each presented on the
     /// agreement its tap gave (Log In takes its own at the tap). This screen
     /// is the account switcher's entry point, so it gates like the splash
@@ -151,7 +152,10 @@ struct LoginView: View {
             // 120pt inset it overlapped the action buttons, and
             // white-on-15%-white read as scenery rather than a button.
             .overlay(alignment: .topLeading) {
-                Button(action: { dismiss() }) {
+                Button(action: {
+                    signerTask?.cancel()
+                    dismiss()
+                }) {
                     Text("Cancel")
                         .font(.callout.weight(.medium))
                         .foregroundStyle(.black)
@@ -195,6 +199,7 @@ struct LoginView: View {
         .onDisappear {
             nsecPasteAllowed = false
             decryptTask?.cancel()
+            signerTask?.cancel()
         }
     }
 
@@ -207,11 +212,14 @@ struct LoginView: View {
             return
         }
         isLoading = true
-        Task {
+        signerTask?.cancel()
+        signerTask = Task {
             do {
                 let keypair = try await Nip46LoginViewModel.logIn(bunkerURI: input, acceptance: acceptance)
                 isLoading = false
                 onLogin(keypair)
+            } catch is CancellationError {
+                isLoading = false
             } catch let e {
                 isLoading = false
                 error = Nip46LoginViewModel.message(for: e)
@@ -244,8 +252,11 @@ struct LoginView: View {
         // gets ingested and the relay scoreboard is built — otherwise the feed is empty.
         if let uriData = Nip19.decodeNostrUri(trimmed),
            case .profileRef(let pubkeyHex, _) = uriData {
-            NostrKey.saveWatchOnly(pubkey: pubkeyHex, acceptance: acceptance)
-            onLogin(Keypair(privkey: "", pubkey: pubkeyHex))
+            do {
+                onLogin(try AccountSignIn.watchOnly(pubkey: pubkeyHex, acceptance: acceptance))
+            } catch let e {
+                error = e.localizedDescription
+            }
             return
         }
 

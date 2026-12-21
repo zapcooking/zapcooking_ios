@@ -298,6 +298,28 @@ struct RecipeComposeViewModelTests {
         #expect(vm.blockReason(canSign: true) == "Add at least one photo.")
     }
 
+    /// The real cleaner, so this is the message a person would read.
+    @Test func aPhotoThatCannotBeCleanedSaysWhyUntilRemoved() async throws {
+        var uploads = 0
+        let env = RecipeComposeViewModel.Environment(
+            uploadImage: { _, _, _ in uploads += 1; return "https://blossom.example/ok.jpg" },
+            compressImage: { data, mime in
+                let photo = try MediaCompressor.compressImage(data: data, mime: mime)
+                return (photo.data, photo.mime)
+            }
+        )
+        let vm = RecipeComposeViewModel(env: env)
+        let bad = (Data("not a photo".utf8), "image/jpeg")
+        vm.addImageBytes([bad, (try PhotoLocationTests.photo("gps.jpg"), "image/jpeg"), bad], keypair: try makeKeypair())
+        try await waitUntil { !vm.images.contains { $0.status == .uploading } }
+        #expect(uploads == 1)
+        #expect(vm.photoErrors == [PhotoLocationCleaner.Uncleanable.message])
+        vm.removeImage(id: vm.images[2].id)
+        #expect(vm.photoErrors == [PhotoLocationCleaner.Uncleanable.message])
+        vm.removeImage(id: vm.images[0].id)
+        #expect(vm.photoErrors.isEmpty)
+    }
+
     @Test func addImageBytes_removedWhileQueued_doesNotUpload() async throws {
         let gate = AsyncStream.makeStream(of: Bool.self)
         var uploaded: [Data] = []

@@ -13,8 +13,7 @@ import Testing
 /// refusal lives there; the tripwire at the bottom keeps it the only place
 /// a kind-22242 event can be built.
 ///
-/// Not covered here: `RelayPool.respondToAuthChallenge` itself, which takes
-/// a real `URLSessionWebSocketTask`. What is covered is the signer it calls.
+/// `RelayLoginTests` covers the shared pool's side, over a real socket.
 @Suite @MainActor struct FeedRelayNoAuthTests {
 
     private func makeKeypair() throws -> Keypair {
@@ -143,7 +142,7 @@ import Testing
     /// Lazarus's signer (the user's key, built the way the recovery screen
     /// builds it) declines the feed relay whatever the approval setting says.
     @Test func lazarusSigner_declinesTheFeedRelay() async throws {
-        let signer = LazarusRelayClient.authSigner(for: try makeKeypair())
+        let signer = LazarusRelayClient.authSigner(for: try makeKeypair(), isActive: { _ in true })
         for url in Self.feedSpellings {
             #expect(try await signer(url, "c") == nil, "\(url)")
         }

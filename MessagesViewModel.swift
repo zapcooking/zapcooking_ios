@@ -16,7 +16,10 @@ final class MessagesViewModel {
     @ObservationIgnored private var subscription: RelaySubscription?
     @ObservationIgnored private var listenerTask: Task<Void, Never>?
     @ObservationIgnored private var refreshTask: Task<Void, Never>?
-    @ObservationIgnored private let repo = DmRepository.shared
+    @ObservationIgnored private let repo: DmRepository
+    @ObservationIgnored private let requests: AccountRequests
+    /// Goes up with every start and stop, so a start that was waiting can tell it's over.
+    @ObservationIgnored private var run = 0
     @ObservationIgnored private let profileRepo = ProfileRepository.shared
 
     /// How often to re-issue the gift-wrap REQ on every live socket. Mirrors Android
@@ -25,12 +28,16 @@ final class MessagesViewModel {
     /// re-arms them and pulls anything that landed since.
     private static let refreshIntervalSeconds: UInt64 = 180
 
-    init(keypair: Keypair) {
+    init(keypair: Keypair, repo: DmRepository = .shared, requests: AccountRequests? = nil) {
         self.keypair = keypair
+        self.repo = repo
+        self.requests = requests ?? AccountRequests()
     }
 
     func start() async {
         guard subscription == nil else { return }
+        run += 1
+        let run = run
         repo.bind(activePubkey: keypair.pubkey)
         PrivateInteractionStore.shared.bind(activePubkey: keypair.pubkey)
         isLoading = true
@@ -44,6 +51,8 @@ final class MessagesViewModel {
         //    user's NIP-65 read+write relays. No hardcoded defaults — every URL here came
         //    from the user's own published relay lists.
         let relays = await resolveDmSubscriptionRelays()
+        // Another account can be active by now, with its own "dms" open.
+        guard run == self.run, requests.isActive(keypair.pubkey) else { return }
 
         // 2. Open persistent subscription. NO `since`, no `limit`, no `until` — wraps have
         //    randomized timestamps (NIP-17 spec allows up to 2 days in the past), so any
@@ -53,8 +62,7 @@ final class MessagesViewModel {
         let filter = NostrFilter(kinds: [Nip17.Kind.giftWrap], pTags: [keypair.pubkey])
         // Post-yield dedupe: budget/cooldown-skipped wraps must redeliver on
         // later REQs; DmRepository's seen/refused sets own the retry decision.
-        let sub = RelayPool.subscribe(relays: relays, filter: filter, id: "dms",
-                                      dedupeBeforeYield: false)
+        let sub = requests.subscribe(relays, filter, "dms", false)
         subscription = sub
 
         listenerTask = Task { [weak self] in
@@ -81,6 +89,7 @@ final class MessagesViewModel {
     }
 
     func stop() {
+        run += 1
         refreshTask?.cancel()
         refreshTask = nil
         listenerTask?.cancel()
@@ -126,7 +135,7 @@ final class MessagesViewModel {
         RelaySettingsRepository.shared.ensureLoaded(pubkey: keypair.pubkey)
 
         let dm = RelaySettingsRepository.shared.dmRelays
-        let read = await RelayListRepository.shared.getReadRelays(keypair.pubkey)
+        let read = await requests.readRelays(keypair.pubkey)
 
         var seen = Set<String>()
         var canonical: [String] = []
