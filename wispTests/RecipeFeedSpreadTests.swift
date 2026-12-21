@@ -226,6 +226,22 @@ struct RecipeFeedSpreadTests {
         #expect(vm.heldCount == 0)
     }
 
+    /// The list changes with nothing loading. The grid has to hear about it even when
+    /// the order was already up to date the last time it was drawn.
+    @Test func changeWhileIdle_redrawsTheGrid() async {
+        let catalog = Catalog((0..<30).map { recipe($0, by: cook($0)) })
+        let (vm, repo) = tab(catalog)
+        vm.start()
+        await idle(vm, repo)
+        #expect(vm.events.count == 30)
+
+        var redraws = 0
+        withObservationTracking { _ = vm.events } onChange: { redraws += 1 }
+        repo.ingest([recipe(500, by: cook(3))])
+        #expect(redraws == 1)
+        #expect(vm.events.count == 31)
+    }
+
     @Test func smallCatalog_showsEverything() async {
         let catalog = Catalog((0..<9).map { recipe($0, by: $0 < 7 ? Self.archive : cook($0)) })
         let (vm, repo) = tab(catalog)
