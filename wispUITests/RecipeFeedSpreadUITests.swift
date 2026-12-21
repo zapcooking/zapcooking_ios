@@ -61,7 +61,8 @@ final class RecipeFeedSpreadUITests: XCTestCase {
     func testFillWhileScrolledDown_keepsTheCardInPlace() {
         let app = launch("gap")
         XCTAssertTrue(waitForCards(app, atLeast: 100), order(app))
-        for _ in 0..<3 { app.swipeUp() }
+        // Past the first block, which is the same with or without the fill.
+        for _ in 0..<7 { app.swipeUp() }
         let recipes = app.buttons.matching(NSPredicate(format: "label CONTAINS ' recipe '"))
         let middle = app.windows.firstMatch.frame.midY
         // The nearest one: the middle itself can fall between two rows.
