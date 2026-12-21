@@ -55,49 +55,18 @@ final class RelaySettingsRepository {
         loadedFor = pubkey
     }
 
-    /// Force-refresh all relay lists from the network, ignoring local timestamps.
+    /// Force-refresh all relay lists from the network, ignoring local timestamps, except that
+    /// an older inbox list never replaces the one here.
     /// Use when the user updated their lists in another client and wants to pull them in.
     func syncFromNetwork(keypair: Keypair) async {
-        generalUpdatedAt = 0
-        dmUpdatedAt = 0
-        searchUpdatedAt = 0
-        blockedUpdatedAt = 0
-        await bootstrap(keypair: keypair)
+        await bootstrap(keypair: keypair, sync: true)
     }
 
     /// Hydrate from UserDefaults for the given pubkey, then async-merge from relays.
-    func bootstrap(keypair: Keypair) async {
-        let pubkey = keypair.pubkey
-        if loadedFor != pubkey {
-            loadFromDefaults(pubkey: pubkey)
-            loadedFor = pubkey
-        }
-
-        let relays = topWriteRelays(pubkey: pubkey) + Self.indexerRelays
-        let events = await RelayPool.query(
-            relays: relays,
-            filter: NostrFilter(
-                kinds: [
-                    Nip51Lists.kindRelayList,
-                    Nip51Lists.kindDmRelays,
-                    Nip51Lists.kindSearchRelays,
-                    Nip51Lists.kindBlockedRelays
-                ],
-                authors: [pubkey],
-                limit: 16
-            ),
-            timeout: 8
-        )
-
-        for event in events {
-            switch event.kind {
-            case Nip51Lists.kindRelayList:    ingestGeneralEvent(event, persist: true)
-            case Nip51Lists.kindDmRelays:     ingestDmEvent(event, persist: true)
-            case Nip51Lists.kindSearchRelays: ingestSearchEvent(event, persist: true)
-            case Nip51Lists.kindBlockedRelays: ingestBlockedEvent(event, persist: true)
-            default: break
-            }
-        }
+    func bootstrap(keypair: Keypair, sync: Bool = false) async {
+        // The settings are shared, so an account that isn't active any more must not load its own.
+        guard RelayLogins.shared.isActive(keypair.pubkey),
+              await fetchLists(pubkey: keypair.pubkey, sync: sync) else { return }
 
         // Give the account a private message inbox if it has none, or move it off the one
         // that shut down.
@@ -108,6 +77,47 @@ final class RelaySettingsRepository {
         // after the merge above so it acts on the freshest list we know of;
         // does its own connectivity-gated fetch before touching anything.
         await RelayListRepair.shared.runIfNeeded(keypair: keypair)
+    }
+
+    /// False when another account's settings were loaded meanwhile. Nothing is changed then.
+    func fetchLists(
+        pubkey: String, sync: Bool,
+        query: (_ relays: [String], NostrFilter) async -> [NostrEvent] = {
+            await RelayPool.query(relays: $0, filter: $1, timeout: 8)
+        }
+    ) async -> Bool {
+        ensureLoaded(pubkey: pubkey)
+        if sync {
+            generalUpdatedAt = 0
+            searchUpdatedAt = 0
+            blockedUpdatedAt = 0
+        }
+
+        let events = await query(
+            topWriteRelays(pubkey: pubkey) + Self.indexerRelays,
+            NostrFilter(
+                kinds: [
+                    Nip51Lists.kindRelayList,
+                    Nip51Lists.kindDmRelays,
+                    Nip51Lists.kindSearchRelays,
+                    Nip51Lists.kindBlockedRelays
+                ],
+                authors: [pubkey],
+                limit: 16
+            )
+        )
+        guard loadedFor == pubkey else { return false }
+
+        for event in events {
+            switch event.kind {
+            case Nip51Lists.kindRelayList:    ingestGeneralEvent(event, persist: true)
+            case Nip51Lists.kindDmRelays:     ingestDmEvent(event, persist: true, again: sync)
+            case Nip51Lists.kindSearchRelays: ingestSearchEvent(event, persist: true)
+            case Nip51Lists.kindBlockedRelays: ingestBlockedEvent(event, persist: true)
+            default: break
+            }
+        }
+        return true
     }
 
     // MARK: - General relays (kind 10002)
@@ -257,6 +267,7 @@ final class RelaySettingsRepository {
 
     func addDmRelay(_ url: String, keypair: Keypair) {
         guard let n = Nip51Lists.normalize(url) else { return }
+        ensureLoaded(pubkey: keypair.pubkey)
         guard !dmRelays.contains(n) else { return }
         dmRelays.append(n)
         saveDm(pubkey: keypair.pubkey)
@@ -265,13 +276,17 @@ final class RelaySettingsRepository {
 
     func removeDmRelay(_ url: String, keypair: Keypair) {
         guard let n = Nip51Lists.normalize(url) else { return }
+        ensureLoaded(pubkey: keypair.pubkey)
         guard let idx = dmRelays.firstIndex(of: n) else { return }
         dmRelays.remove(at: idx)
         saveDm(pubkey: keypair.pubkey)
         publishDm(keypair: keypair)
     }
 
-    func broadcastDm(keypair: Keypair) { publishDm(keypair: keypair) }
+    func broadcastDm(keypair: Keypair) {
+        ensureLoaded(pubkey: keypair.pubkey)
+        publishDm(keypair: keypair)
+    }
 
     // MARK: - Search relays (kind 10007)
 
@@ -331,9 +346,11 @@ final class RelaySettingsRepository {
         RelayListRepository.shared.ingest(event)
     }
 
-    private func ingestDmEvent(_ event: NostrEvent, persist: Bool) {
+    /// `again`: also take the list this app already has. Never an older one: `InboxMover` goes
+    /// by this date to see that relays only have an old list.
+    private func ingestDmEvent(_ event: NostrEvent, persist: Bool, again: Bool = false) {
         guard event.kind == Nip51Lists.kindDmRelays else { return }
-        if event.createdAt <= dmUpdatedAt { return }
+        if event.createdAt < dmUpdatedAt || (event.createdAt == dmUpdatedAt && !again) { return }
         dmRelays = RelayDecommission.prune(urls: Nip51Lists.parseRelaySetList(event))
         dmUpdatedAt = event.createdAt
         if persist { saveDm(pubkey: event.pubkey) }

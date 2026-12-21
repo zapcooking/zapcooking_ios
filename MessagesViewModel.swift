@@ -84,7 +84,7 @@ final class MessagesViewModel {
     /// Also read relays that joined the inbox list since `start`, for example after a move to
     /// another inbox. Without this they'd only be read after the next start.
     func followInboxList() async {
-        guard subscription != nil else { return }
+        guard subscription != nil, requests.isActive(keypair.pubkey) else { return }
         let run = run
         let relays = await resolveDmSubscriptionRelays()
         guard run == self.run, requests.isActive(keypair.pubkey) else { return }
@@ -157,12 +157,13 @@ final class MessagesViewModel {
     /// connection pool (one persistent socket per relay, capped). Broader per-conversation
     /// coverage comes from the temporary scoped subscription in `DmConversationViewModel`.
     private func resolveDmSubscriptionRelays() async -> [String] {
-        // Hydrate from disk (instant) for the case where MessagesViewModel.start runs before
-        // RelaySettingsRepository.bootstrap completes its async merge.
-        RelaySettingsRepository.shared.ensureLoaded(pubkey: keypair.pubkey)
-
         let read = await requests.readRelays(keypair.pubkey)
-        // After the wait, so a list that changed meanwhile counts.
+        // The settings are shared: loading this account's would replace the active one's.
+        guard requests.isActive(keypair.pubkey) else { return [] }
+        // Hydrate from disk (instant) for the case where MessagesViewModel.start runs before
+        // RelaySettingsRepository.bootstrap completes its async merge. After the wait, so a
+        // list that changed meanwhile counts.
+        RelaySettingsRepository.shared.ensureLoaded(pubkey: keypair.pubkey)
         let dm = RelaySettingsRepository.shared.ownListSnapshot(kind: Nip51Lists.kindDmRelays, pubkey: keypair.pubkey)
             .map { $0.tags.compactMap { $0.count > 1 ? $0[1] : nil } } ?? []
 

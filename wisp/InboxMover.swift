@@ -39,6 +39,7 @@ final class InboxMover {
         /// A signer app may ask the person to approve each request.
         var isRemote: (Keypair) -> Bool
         /// The list this app is using now. It may never have been published. `createdAt` 0: no date known.
+        /// Only for the active account, so check `isActive` after every wait first. Nil is no list.
         var localList: (_ pubkey: String) -> List?
         var writeRelays: (_ pubkey: String) async -> RelayListRepository.WriteRelayLookup
         /// Where this app has published lists before.
@@ -63,6 +64,8 @@ final class InboxMover {
                 canSign: { Signer.canSign($0) },
                 isRemote: { $0.isRemote },
                 localList: { pubkey in
+                    // Loading it would put this account's lists in the place of the active one's.
+                    guard NostrKey.load()?.pubkey == pubkey else { return nil }
                     RelaySettingsRepository.shared.ensureLoaded(pubkey: pubkey)
                     return RelaySettingsRepository.shared.ownListSnapshot(kind: Nip51Lists.kindDmRelays, pubkey: pubkey)
                 },
@@ -112,6 +115,8 @@ final class InboxMover {
     /// Give the account an inbox, move it, or offer to. In the background: it asks several
     /// relays, and tries again a few times, since on a cold start too few may have answered.
     func start(_ keypair: Keypair) {
+        // Too late: this would end the active account's check.
+        guard env.isActive(keypair.pubkey) else { return }
         if account == keypair.pubkey, checking != nil { return }
         checking?.cancel()
         account = keypair.pubkey
@@ -222,7 +227,7 @@ final class InboxMover {
     }
 
     /// Their newest list, or none. Nil when that isn't certain: too few relays answered, or
-    /// this app has a newer list than they have.
+    /// this app has a newer list than they have. Also nil when another account is active by now.
     private func readList(_ pubkey: String) async -> Read? {
         let written: [String]
         switch await env.writeRelays(pubkey) {
@@ -238,7 +243,7 @@ final class InboxMover {
             relays: PlannerRelays(own: own, extra: extra),
             item: { $0.kind == Nip51Lists.kindDmRelays && $0.pubkey == pubkey ? pubkey : nil }
         )[pubkey]
-        guard let read, read.complete else { return nil }
+        guard let read, read.complete, env.isActive(pubkey) else { return nil }
         let event: NostrEvent? = read.events.reduce(nil) { PlannerLogic.isNewer($1, than: $0) ? $1 : $0 }
         if let event, event.createdAt < env.localList(pubkey)?.createdAt ?? 0 { return nil }
         return Read(event: event, relays: own)
@@ -262,9 +267,9 @@ final class InboxMover {
     /// using the old list, and the next check here would see nothing to do.
     private func save(_ keypair: Keypair, _ read: Read, tags: [[String]], declined: () -> Void = {}) async -> Problem? {
         let pubkey = keypair.pubkey
+        guard env.isActive(pubkey) else { return .notSigned }
         // Newer than the one it replaces, even if that one is dated ahead.
         let replaced = max(read.event?.createdAt ?? 0, env.localList(pubkey)?.createdAt ?? 0)
-        guard env.isActive(pubkey) else { return .notSigned }
         let event: NostrEvent
         do {
             event = try await env.sign(keypair, tags, read.event?.content ?? "", max(env.now(), replaced + 1))

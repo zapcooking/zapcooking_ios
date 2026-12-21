@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 import Testing
 @testable import wisp
 
@@ -30,6 +31,9 @@ struct InboxMoverTests {
         var asked = 0
         var whileSigning: () -> Void = {}
         var onTest: () -> Void = {}
+        var onRead: () -> Void = {}
+        /// Times the list was asked for while another account was active.
+        var foreignReads = 0
         private var time: TimeInterval = 0
 
         init() throws {
@@ -55,12 +59,16 @@ struct InboxMoverTests {
             isActive: { [unowned self] in active == $0 },
             canSign: { [unowned self] _ in canSign },
             isRemote: { [unowned self] _ in remote },
-            localList: { [unowned self] _ in local },
+            localList: { [unowned self] pubkey in
+                if active != pubkey { foreignReads += 1 }
+                return local
+            },
             writeRelays: { [unowned self] _ in writeRelays },
             listRelays: { _ in ["wss://relay.nos.social"] },
             reader: RelayReader(
                 transport: RelayReadTransport(
                     subscribe: { [unowned self] _, relays, _, sink in
+                        onRead()
                         for relay in relays {
                             switch mode(relay) {
                             case .answers:
@@ -360,6 +368,193 @@ struct InboxMoverTests {
         await world.mover.check(world.me)
         #expect(world.asked == 1)
         #expect(world.lists.isEmpty && world.adopted.isEmpty)
+    }
+
+    /// Reading the list loads that account's settings in the place of the active one's.
+    @Test(arguments: [true, false], [true, false])
+    func accountChangedDuringTheCheck_isNotReadAnyMore(whileReading: Bool, button: Bool) async throws {
+        let world = try World()
+        try await world.has([relay(Self.closed)])
+        world.uses(Self.closed, at: 1_700_000_000)
+        if button {
+            world.modes[Self.ours] = .down
+            await world.mover.check(world.me)
+            world.modes[Self.ours] = nil
+        }
+        let leave = { [unowned world] in world.active = "someone else" }
+        if whileReading { world.onRead = leave } else { world.onTest = leave }
+        if button { await world.mover.moveNow(world.me) } else { await world.mover.check(world.me) }
+        #expect(world.active != world.me.pubkey)
+        #expect(world.foreignReads == 0)
+        #expect(world.asked == 0 && world.lists.isEmpty && world.adopted.isEmpty)
+    }
+
+    @Test func aLateStart_leavesTheNewAccountsCheckAlone() async throws {
+        let world = try World(), late = try World()
+        world.mover.start(world.me)
+        world.mover.start(late.me)
+        #expect(world.mover.account == world.me.pubkey)
+    }
+
+    @Test func settingsOfAnAccountThatIsNotActive_areNotLoaded() async throws {
+        let a = try World(), b = try World(), settings = RelaySettingsRepository.shared
+        defer { [a, b].forEach { forget($0.me.pubkey) } }
+        /// The app on this simulator can load its own account's settings during a wait, so this
+        /// looks for A's and not for B's.
+        func loadedA() -> Bool { settings.ownListSnapshot(kind: 10050, pubkey: a.me.pubkey) != nil }
+        keep([Self.closed], for: a.me.pubkey)
+        settings.ensureLoaded(pubkey: a.me.pubkey)
+        #expect(loadedA())
+        settings.ensureLoaded(pubkey: b.me.pubkey)
+        // Neither is signed in on this simulator.
+        #expect(InboxMover.Environment.live.localList(a.me.pubkey) == nil && !loadedA())
+        // Its search takes seconds, so look for any change meanwhile.
+        var changed = false
+        withObservationTracking { _ = settings.dmRelays } onChange: { MainActor.assumeIsolated { changed = true } }
+        await settings.bootstrap(keypair: a.me)
+        #expect(!changed && !loadedA())
+        // Messages of A, with the switch to B while it looks up A's relays.
+        var active = a.me.pubkey
+        let messages = MessagesViewModel(keypair: a.me, repo: DmRepository(), requests: AccountRequests(
+            isActive: { $0 == active },
+            readRelays: { _ in active = b.me.pubkey; return [] },
+            subscribe: { _, _, id, _ in RelaySubscription(id: id) }
+        ))
+        await messages.start()
+        #expect(!loadedA())
+        messages.stop()
+    }
+
+    @Test func messages_followAnInboxList_onlyForTheActiveAccount() async throws {
+        let a = try World(), b = try World(), settings = RelaySettingsRepository.shared
+        defer { [a, b].forEach { forget($0.me.pubkey) } }
+        keep([Self.closed], for: a.me.pubkey)
+        var active = a.me.pubkey, leaves = false, opened = 0
+        let messages = MessagesViewModel(keypair: a.me, repo: DmRepository(), requests: AccountRequests(
+            isActive: { $0 == active },
+            readRelays: { _ in
+                if leaves {
+                    active = b.me.pubkey
+                    settings.ensureLoaded(pubkey: b.me.pubkey)
+                }
+                return []
+            },
+            subscribe: { _, _, id, _ in opened += 1; return RelaySubscription(id: id) }
+        ))
+        settings.ensureLoaded(pubkey: a.me.pubkey)
+        await messages.start()
+        #expect(opened == 1)
+        leaves = true
+        await messages.followInboxList()
+        #expect(settings.ownListSnapshot(kind: 10050, pubkey: a.me.pubkey) == nil, "A's weren't loaded again")
+        #expect(opened == 1)
+        messages.stop()
+    }
+
+    /// Even if A's settings are the loaded ones, B's changes go to B's own list.
+    @Test func addingAnInbox_neverMixesAccounts() async throws {
+        let a = try World(), b = try World(), settings = RelaySettingsRepository.shared
+        // A key that can't sign, so nothing is published.
+        let watching = Keypair(privkey: "", pubkey: b.me.pubkey)
+        try #require(!Signer.canSign(watching))
+        defer { [a, b].forEach { forget($0.me.pubkey) } }
+        let ofA = try await a.has([relay(Self.closed)])
+        // No waits from here on: the app on this simulator could load its own settings.
+        settings.ensureLoaded(pubkey: a.me.pubkey)
+        settings.adoptDmList(ofA)
+        settings.addDmRelay(Self.other, keypair: watching)
+        #expect(settings.dmRelays == [Self.other])
+        settings.ensureLoaded(pubkey: a.me.pubkey)
+        settings.removeDmRelay(Self.other, keypair: watching)
+        settings.ensureLoaded(pubkey: a.me.pubkey)
+        #expect(settings.dmRelays == [Self.closed])
+        settings.ensureLoaded(pubkey: b.me.pubkey)
+        #expect(settings.dmRelays.isEmpty)
+    }
+
+    // MARK: - After "Sync Relay List"
+
+    /// As if the app had this list from before. Without one, "nothing loaded" looks the same.
+    private func keep(_ relays: [String], for pubkey: String) {
+        UserDefaults.standard.set(relays, forKey: "relay_settings_dm_\(pubkey)")
+        UserDefaults.standard.set(1_700_000_000, forKey: "relay_settings_dm_ts_\(pubkey)")
+    }
+
+    private func forget(_ pubkey: String) {
+        for key in ["general", "dm", "search", "blocked"] {
+            UserDefaults.standard.removeObject(forKey: "relay_settings_\(key)_\(pubkey)")
+            UserDefaults.standard.removeObject(forKey: "relay_settings_\(key)_ts_\(pubkey)")
+        }
+    }
+
+    /// The app has `here`, dated 100 seconds after the list the relays that answer have.
+    private func sync(_ world: World, here: [String], relays: [String]?) async throws -> RelaySettingsRepository {
+        let settings = RelaySettingsRepository()
+        settings.ensureLoaded(pubkey: world.me.pubkey)
+        settings.adoptDmList(try await Signer.sign(
+            keypair: world.me, kind: 10050, tags: here.map(relay), content: "", createdAt: 1_700_000_100
+        ))
+        if let relays { try await world.has(relays.map(relay)) }
+        #expect(await settings.fetchLists(pubkey: world.me.pubkey, sync: true) { _, _ in world.events.map(\.event) })
+        world.local = settings.ownListSnapshot(kind: 10050, pubkey: world.me.pubkey)
+        return settings
+    }
+
+    @Test func afterASync_anOlderListStillReplacesNothing() async throws {
+        let world = try World()
+        defer { forget(world.me.pubkey) }
+        let settings = try await sync(world, here: [Self.other, Self.closed], relays: [Self.closed])
+        #expect(settings.dmRelays == [Self.other, Self.closed])
+        await world.mover.check(world.me)
+        await world.mover.moveNow(world.me)
+        #expect(world.lists.isEmpty && world.adopted.isEmpty)
+    }
+
+    @Test(arguments: [true, false]) func afterASync_removedInboxesStayRemoved(relaysHaveTheOldList: Bool) async throws {
+        let world = try World()
+        defer { forget(world.me.pubkey) }
+        let settings = try await sync(world, here: [], relays: relaysHaveTheOldList ? [Self.closed] : nil)
+        #expect(settings.dmRelays.isEmpty)
+        await world.mover.check(world.me)
+        await world.mover.moveNow(world.me)
+        #expect(world.lists.isEmpty && world.adopted.isEmpty)
+    }
+
+    @Test func sync_takesNewerLists_andTheSameOneAgain() async throws {
+        let world = try World(), pubkey = world.me.pubkey, dmKey = "relay_settings_dm_\(world.me.pubkey)"
+        defer { forget(pubkey) }
+        let list = try await world.has([relay(Self.other)])
+        let settings = RelaySettingsRepository()
+        #expect(await settings.fetchLists(pubkey: pubkey, sync: true) { _, _ in [list] })
+        #expect(settings.dmRelays == [Self.other])
+        // Changed on this phone only, with the list's date.
+        UserDefaults.standard.set([Self.ours], forKey: dmKey)
+        let again = RelaySettingsRepository()
+        #expect(await again.fetchLists(pubkey: pubkey, sync: false) { _, _ in [list] })
+        #expect(again.dmRelays == [Self.ours])
+        #expect(await again.fetchLists(pubkey: pubkey, sync: true) { _, _ in [list] })
+        #expect(again.dmRelays == [Self.other])
+        // The other lists still come back whatever their date, as before.
+        let search = try await Signer.sign(
+            keypair: world.me, kind: 10007, tags: [relay(Self.other)], content: "", createdAt: 1_600_000_000
+        )
+        UserDefaults.standard.set(1_700_000_000, forKey: "relay_settings_search_ts_\(pubkey)")
+        let third = RelaySettingsRepository()
+        #expect(await third.fetchLists(pubkey: pubkey, sync: false) { _, _ in [search] })
+        #expect(third.searchRelays.isEmpty)
+        #expect(await third.fetchLists(pubkey: pubkey, sync: true) { _, _ in [search] })
+        #expect(third.searchRelays == [Self.other])
+    }
+
+    @Test func listsThatArriveAfterASwitch_areDropped() async throws {
+        let a = try World(), b = try World(), settings = RelaySettingsRepository()
+        defer { [a, b].forEach { forget($0.me.pubkey) } }
+        let list = try await a.has([relay(Self.closed)])
+        let used = await settings.fetchLists(pubkey: a.me.pubkey, sync: true) { _, _ in
+            settings.ensureLoaded(pubkey: b.me.pubkey)
+            return [list]
+        }
+        #expect(!used && settings.dmRelays.isEmpty)
     }
 
     // MARK: - The list itself

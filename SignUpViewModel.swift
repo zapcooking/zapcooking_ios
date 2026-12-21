@@ -357,9 +357,9 @@ final class SignUpViewModel {
         }
     }
 
-    /// Persist kind-10002 (relay list) and kind-0 (profile metadata) locally
-    /// and seed the DM relay (kind-10050). The relay fan-out is fire-and-forget
-    /// — we don't block the UI on a 6 s × N-relay timeout, matching the pattern
+    /// Persist kind-10002 (relay list) and kind-0 (profile metadata) locally.
+    /// The relay fan-out is fire-and-forget — we don't block the UI on a
+    /// 6 s × N-relay timeout, matching the pattern
     /// used by `RelaySettingsRepository.publish` and `finishFollowsStep`.
     func finishProfileStep() async {
         guard !publishingProfile else { return }
@@ -382,10 +382,8 @@ final class SignUpViewModel {
             ProfileRepository.shared.updateFromEvent(e)
         }
 
-        // Give the new account our private message inbox (kind 10050).
-        // `addDmRelay` already fires the publish via Task.detached internally.
-        RelaySettingsRepository.shared.ensureLoaded(pubkey: keypair.pubkey)
-        RelaySettingsRepository.shared.addDmRelay(RelayDefaults.inbox, keypair: keypair)
+        // The private message inbox (kind 10050) comes from `InboxMover` once the app opens,
+        // which tests our relay first.
 
         // Background fan-out for kind-10002 and kind-0. Local state is already
         // durable above, so the UI can advance immediately.
