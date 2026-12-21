@@ -40,7 +40,10 @@ actor EventStore {
 
     // MARK: - Write
 
-    func persist(_ events: [NostrEvent]) {
+    /// False when they couldn't be written (a full disk, or the store didn't open).
+    /// Events this store doesn't keep don't count as a failure.
+    @discardableResult
+    func persist(_ events: [NostrEvent]) -> Bool {
         // Record quote edges before the kind filter: a quote chain is only
         // discoverable one link at a time, and the link from a note to the one
         // it quotes lives inside that note. Losing it — retracted, or on no
@@ -64,9 +67,9 @@ actor EventStore {
             }
         }
 
-        guard let box = ensureBox() else { return }
+        guard let box = ensureBox() else { return false }
         let eligible = events.filter { Self.persistedKinds.contains($0.kind) }
-        guard !eligible.isEmpty else { return }
+        guard !eligible.isEmpty else { return true }
 
         // Dedupe within the batch — multiple sources (live subscription, profile
         // backfill, thread hydrator) often hand us the same event in the same
@@ -101,7 +104,7 @@ actor EventStore {
         }
 
         let deduped = existingIds.isEmpty ? unique : unique.filter { !existingIds.contains($0.id) }
-        guard !deduped.isEmpty else { return }
+        guard !deduped.isEmpty else { return true }
 
         // Block at the source: a blocked author's content must never reach disk,
         // no matter which read path later reseeds it (feed, thread cache, quoted
@@ -110,9 +113,14 @@ actor EventStore {
         // than load-bearing. Exempt kinds (profile / relay / emoji / lists) are
         // retained so block-list UI and name resolution still work.
         let toPut = deduped.filter { Self.survivesBlock($0) }
-        guard !toPut.isEmpty else { return }
+        guard !toPut.isEmpty else { return true }
         let entities = toPut.map { EventEntity(from: $0) }
-        try? box.put(entities)
+        do {
+            try box.put(entities)
+            return true
+        } catch {
+            return false
+        }
     }
 
     // MARK: - Read
@@ -646,6 +654,8 @@ actor EventStore {
             guard count > maxEvents else { return }
 
             let cutoff = Int(Date().timeIntervalSince1970) - maxAgeDays * 86400
+            // Recipes go too, so the Recipes tab has to fetch the older ones again.
+            UserDefaults.standard.set(cutoff, forKey: RecipeFeedCoverage.prunedKey)
             if let pk = protectedPubkey {
                 let query = try box.query {
                     EventEntity.createdAt < cutoff && EventEntity.pubkey.isNotEqual(to: pk)

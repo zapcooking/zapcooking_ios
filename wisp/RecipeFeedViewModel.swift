@@ -19,9 +19,13 @@ import Observation
 /// - older pages keep loading, one at a time, when the end of the grid is on
 ///   screen or fewer than one block of cards is showing. No card appears for a
 ///   page that adds only held recipes, so scrolling alone would never ask again.
-/// - they are released, in ranking order, when a finished page adds nothing, or
-///   when ``openingPageLimit`` pages haven't filled the first block. Scrolling
-///   can still ask for more after that.
+/// - they are released, in ranking order, when there is nothing older, when no
+///   relay answered, or when ``openingPageLimit`` pages haven't filled the first
+///   block. Scrolling can still ask for more after that.
+///
+/// When the repository fills a gap above older recipes, they go in ranking order
+/// from the top. If the reader has scrolled down, they go in below what is on
+/// screen instead, so nothing moves under them. Older pages wait for the fill.
 @Observable
 @MainActor
 final class RecipeFeedViewModel {
@@ -54,6 +58,10 @@ final class RecipeFeedViewModel {
     @ObservationIgnored private var openingPages = 0
     /// Event ids of the cards on screen.
     @ObservationIgnored private var onScreen: Set<String> = []
+    /// Cards that have left the screen since one last appeared. When a recipe is
+    /// opened over the grid they all leave, and this is where the reader was.
+    @ObservationIgnored private var leftScreen: Set<String> = []
+    @ObservationIgnored private var syncedFills = 0
     /// Waits for the repository's current job. Internal so tests can await it.
     @ObservationIgnored private(set) var settling: Task<Void, Never>?
 
@@ -112,7 +120,7 @@ final class RecipeFeedViewModel {
     }
 
     func loadMore() {
-        guard !repository.isLoading, let cursor = repository.oldestHeldCreatedAt else { return }
+        guard !repository.isLoading, !repository.isFilling, let cursor = repository.pageCursor else { return }
         sync()
         if order.cards.count < RecipeFeedSpread.block { openingPages += 1 }
         pageCursor = cursor
@@ -125,11 +133,20 @@ final class RecipeFeedViewModel {
     /// repository is single-flight and no-ops while a job is running.
     func tileAppeared(_ event: NostrEvent) {
         onScreen.insert(event.id)
+        leftScreen = []
         if isEndOnScreen { loadMore() }
     }
 
     func tileDisappeared(_ event: NostrEvent) {
         onScreen.remove(event.id)
+        leftScreen.insert(event.id)
+    }
+
+    /// The last card the reader can see, or nil at the top of the grid.
+    private var readingAt: Int? {
+        let seen = onScreen.isEmpty ? leftScreen : onScreen
+        guard let first = order.cards.first, !seen.contains(first.id) else { return nil }
+        return order.cards.lastIndex { seen.contains($0.id) }
     }
 
     private var isEndOnScreen: Bool {
@@ -149,7 +166,11 @@ final class RecipeFeedViewModel {
         // from somewhere else (a refresh, the member publishing) and belongs at
         // the top, as it always has.
         let newAtTop = changed.contains { event in pageCursor.map { event.createdAt > $0 } ?? true }
-        if arrangeFromTop || newAtTop {
+        let filled = repository.fills != syncedFills
+        syncedFills = repository.fills
+        if filled, !arrangeFromTop, let last = readingAt {
+            order.arrangeBelow(last, ranked)
+        } else if arrangeFromTop || newAtTop {
             order.arrangeFromTop(ranked)
         } else {
             order.keepShown(ranked)
@@ -169,7 +190,8 @@ final class RecipeFeedViewModel {
     private func settleWhenIdle(pagesBefore: Int? = nil) {
         settling?.cancel()
         settling = Task { [weak self] in
-            while let self, self.repository.isLoading, let job = self.repository.inFlight {
+            while let self, self.repository.isLoading || self.repository.isFilling,
+                  let job = self.repository.isLoading ? self.repository.inFlight : self.repository.filling {
                 await job.value
             }
             guard let self, !Task.isCancelled else { return }
@@ -180,14 +202,15 @@ final class RecipeFeedViewModel {
     private func settle(pagesBefore: Int?) {
         sync()
         pageCursor = nil
-        if let pagesBefore, repository.finishedPages > pagesBefore, !repository.lastPageAddedRecipes {
-            releaseHeld()
+        if let pagesBefore, repository.finishedPages > pagesBefore, repository.lastPageEnd != .moved {
+            return releaseHeld()
         }
-        guard !order.held.isEmpty else { return }
         let openingShort = order.cards.count < RecipeFeedSpread.block
         if openingShort, openingPages >= Self.openingPageLimit {
             releaseHeld()
-        } else if openingShort || isEndOnScreen {
+        } else if (openingShort && !order.held.isEmpty) || isEndOnScreen {
+            // Even with nothing held: a page of recipes we had adds no card, so
+            // nothing would appear to ask for the next one.
             loadMore()
         }
     }

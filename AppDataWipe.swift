@@ -19,6 +19,9 @@ enum AppDataWipe {
 
     static func wipeEverything() async {
         await stopLiveState()
+        // The stored recipes are deleted next, so the ranges saved for them go too. Not in
+        // stopLiveState: when other accounts stay, the recipes stay as well.
+        RecipeRepository.shared.forgetCoverage()
 
         // 3. Empty the ObjectBox boxes. Both stores are actors; awaits serialise
         //    against any in-flight persists from the same isolation domain.
