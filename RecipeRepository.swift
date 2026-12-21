@@ -66,7 +66,8 @@ final class RecipeRepository {
 
     /// Bumped whenever ``recipes`` is set, so the Recipes tab can tell whether
     /// the order it worked out is still current without comparing the lists.
-    @ObservationIgnored private(set) var recipesVersion = 0
+    /// Observed: when the order is current, this is all the tab reads.
+    private(set) var recipesVersion = 0
 
     /// How many load-more pages have finished (a cancelled one hasn't), and
     /// whether the last added any recipe, shown or not. A relay that never
