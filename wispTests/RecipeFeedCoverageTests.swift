@@ -11,6 +11,8 @@ struct RecipeFeedCoverageTests {
     @MainActor
     private final class Phone {
         var relays: [[NostrEvent]]
+        /// Relays that don't answer, by position in `relays`.
+        var silent: Set<Int> = []
         var stored: [String: NostrEvent] = [:]
         let defaults: UserDefaults
         private let suite = "recipe-coverage-\(UUID().uuidString)"
@@ -42,7 +44,8 @@ struct RecipeFeedCoverageTests {
             self.hangAfter = hangAfter
             answered = 0
             let repo = RecipeRepository(
-                relays: [], isMuted: { _ in false }, isReported: { _ in false },
+                relays: relays.indices.map { "wss://relay\($0).test" },
+                isMuted: { _ in false }, isReported: { _ in false },
                 seedCache: { Array(self.stored.values) },
                 persist: { events in
                     self.isSaving = true
@@ -52,6 +55,7 @@ struct RecipeFeedCoverageTests {
                     for event in events { self.stored[event.id] = event }
                 },
                 fetchFeed: { await self.page($0) },
+                fetchFeedAnswered: { self.relays.count - self.silent.count },
                 coverageDefaults: defaults, fillTime: fillTime, now: { self.clock }
             )
             return (RecipeFeedViewModel(repository: repo), repo)
@@ -68,7 +72,7 @@ struct RecipeFeedCoverageTests {
             answered += 1
             await Task.yield()
             var found: [String: NostrEvent] = [:]
-            for relay in relays {
+            for (index, relay) in relays.enumerated() where !silent.contains(index) {
                 let older = relay.filter { $0.createdAt <= filter.until ?? .max }.sorted { $0.createdAt > $1.createdAt }
                 for event in older.prefix(filter.limit ?? 50) { found[event.id] = event }
             }
@@ -266,6 +270,46 @@ struct RecipeFeedCoverageTests {
         phone.clock += RecipeFeedCoverage.trustedFor + 1
         _ = await open(phone)
         #expect(phone.stored.count == 401)
+    }
+
+    /// The relay with most recipes was silent, and the other's few are spread over the whole catalog.
+    @Test func shortNewestPageWithASilentRelay_isLookedAtAgainAfterAnHour() async {
+        let phone = Phone([(0..<400).map { recipe($0) }, [3, 90, 180, 270, 399].map { recipe($0) }])
+        phone.silent = [0]
+        _ = await open(phone)
+        #expect(phone.stored.count == 5)
+        phone.silent = []
+        // Not at every launch.
+        _ = await open(phone)
+        #expect(phone.stored.count < 400)
+        phone.clock += RecipeFeedCoverage.doubtedFor + 1
+        let (vm, repo) = await open(phone)
+        await scrollThrough(vm, repo)
+        #expect(indexes(phone.stored.values) == Set(0..<400))
+    }
+
+    /// The same, further down: it answered the newest page and then went quiet.
+    @Test func shortOlderPageWithARelayGoneSilent_isLookedAtAgainAfterAnHour() async {
+        let phone = Phone([(0..<400).map { recipe($0) }, [120, 399].map { recipe($0) }])
+        let (vm, repo) = await open(phone)
+        phone.silent = [0]
+        await scrollThrough(vm, repo)
+        #expect(phone.stored.count < 400)
+        phone.silent = []
+        phone.clock += RecipeFeedCoverage.doubtedFor + 1
+        let (later, laterRepo) = await open(phone)
+        await scrollThrough(later, laterRepo)
+        #expect(indexes(phone.stored.values) == Set(0..<400))
+    }
+
+    @Test func relayThatIsAlwaysSilent_doesNotBringTheCatalogBackEveryHour() async throws {
+        let phone = Phone([(0..<250).map { recipe($0) }, []])
+        phone.silent = [1]
+        let (vm, repo) = await open(phone)
+        await scrollThrough(vm, repo)
+        #expect(phone.stored.count == 250)
+        let saved = try #require(phone.defaults.data(forKey: RecipeFeedCoverage.key))
+        #expect(try JSONDecoder().decode(RecipeFeedCoverage.self, from: saved).doubtedAt == nil)
     }
 
     @Test func forgetCoverage_stopsTheFill() async {

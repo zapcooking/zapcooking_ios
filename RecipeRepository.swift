@@ -104,6 +104,8 @@ final class RecipeRepository {
     @ObservationIgnored private var found: [NostrEvent] = []
     /// A page couldn't be stored (a full disk), so ``covered`` mustn't be saved any more.
     @ObservationIgnored private var storeFailed = false
+    /// The most relays that answered one page since launch.
+    @ObservationIgnored private var mostAnswered = 0
     @ObservationIgnored private var painted = false
     @ObservationIgnored private(set) var filling: Task<Void, Never>?
     /// Where ``covered`` is saved. Nil in tests that don't need it.
@@ -217,6 +219,8 @@ final class RecipeRepository {
 
     /// The main feed's relay query: nil when no relay answered. Tests inject pages.
     @ObservationIgnored private let fetchFeed: ((NostrFilter) async -> [NostrEvent]?)?
+    /// How many of ``relays`` answered the last ``fetchFeed``.
+    @ObservationIgnored private let fetchFeedAnswered: () -> Int
 
     static let shared = RecipeRepository(
         seedCache: { await EventStore.shared.seedRecipes() },
@@ -244,6 +248,7 @@ final class RecipeRepository {
         seedCache: (() async -> [NostrEvent])? = nil,
         persist: (([NostrEvent]) async throws -> Void)? = nil,
         fetchFeed: ((NostrFilter) async -> [NostrEvent]?)? = nil,
+        fetchFeedAnswered: @escaping () -> Int = { 0 },
         coverageDefaults: UserDefaults? = nil,
         fillTime: Duration = .seconds(20),
         now: (() -> Int)? = nil
@@ -255,6 +260,7 @@ final class RecipeRepository {
         self.seedCache = seedCache ?? { [] }
         self.persist = persist ?? { _ in }
         self.fetchFeed = fetchFeed
+        self.fetchFeedAnswered = fetchFeedAnswered
         self.coverageDefaults = coverageDefaults
         self.fillTime = fillTime
         self.now = now ?? { Int(Date().timeIntervalSince1970) }
@@ -506,16 +512,20 @@ final class RecipeRepository {
         // on a union whose coverage is uneven by design turns "one fast relay
         // answered" into the entire feed.
         let answer: [NostrEvent]?
+        let answered: Int
         if let fetchFeed {
             answer = await fetchFeed(filter)
+            answered = fetchFeedAnswered()
         } else {
             let (events, responded) = await RelayPool.queryDetailed(
                 relays: relays,
                 filter: filter,
                 timeout: 12,
-                waitForAllRelays: true
+                waitForAllRelays: true,
+                eachRelayOnce: true
             )
             answer = events.isEmpty && responded == 0 ? nil : events
+            answered = responded
         }
 
         // A cancelled job must not publish its results over a newer one.
@@ -534,11 +544,17 @@ final class RecipeRepository {
         // Logging out meanwhile deleted them and cleared the coverage.
         guard !Task.isCancelled else { return .failed }
         guard let answer else { return .failed }
+        // A short page reaches down to its last recipe. If the relay with most of them
+        // was silent, that jumps over them. One that is always silent doesn't count:
+        // other pages come back without it.
+        let expected = until == nil ? relays.count : mostAnswered
+        mostAnswered = max(mostAnswered, answered)
         guard let reach = Self.reach(of: answer, until: until, limit: limit) else { return .nothingOlder }
         // A recipe dated in the future would make later ones look fetched already.
         let today = now()
         let newest = answer.map(\.createdAt).filter { $0 <= today }.max() ?? reach
         covered.add(top: until ?? newest, bottom: reach)
+        if Set(answer.map(\.id)).count < limit, answered < expected { covered.doubted(at: today) }
         saveCoverage()
         return .moved
     }

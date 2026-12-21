@@ -16,11 +16,15 @@ nonisolated struct RecipeFeedCoverage: Codable, Equatable {
     /// How long a finished catalog is trusted. Looking again finds recipes from a
     /// relay that didn't answer, or that reached a relay late.
     static let trustedFor = 7 * 86_400
+    /// The same after a page that may have missed some. Not every launch: a relay can stay down.
+    static let doubtedFor = 3_600
 
     /// Newest first. Two spans never touch: between them is a gap.
     private(set) var spans: [Span] = []
     /// When the whole catalog was first covered. Nil until then.
     private(set) var completedAt: Int?
+    /// When a page first came back short while a relay was silent, so it may have missed some.
+    private(set) var doubtedAt: Int?
 
     /// Where the next older page starts. Below it is a gap, or nothing fetched yet.
     var reached: Int? { spans.first?.bottom }
@@ -55,6 +59,11 @@ nonisolated struct RecipeFeedCoverage: Codable, Equatable {
         completedAt = completedAt ?? now
     }
 
+    /// Some of what this covers may have been missed.
+    mutating func doubted(at now: Int) {
+        doubtedAt = doubtedAt ?? now
+    }
+
     // MARK: - Saving
 
     static let key = "recipe_feed_coverage"
@@ -68,6 +77,7 @@ nonisolated struct RecipeFeedCoverage: Codable, Equatable {
               var saved = try? JSONDecoder().decode(RecipeFeedCoverage.self, from: data)
         else { return RecipeFeedCoverage() }
         if let completedAt = saved.completedAt, now - completedAt > trustedFor { return RecipeFeedCoverage() }
+        if let doubtedAt = saved.doubtedAt, now - doubtedAt > doubtedFor { return RecipeFeedCoverage() }
         saved.forget(olderThan: floor(in: defaults, oldestStored: oldestStored))
         return saved
     }
