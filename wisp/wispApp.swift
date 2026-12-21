@@ -85,6 +85,9 @@ struct wispApp: App {
                 WalletAddressHarness()
             } else if ProcessInfo.processInfo.arguments.contains("-RecipeGridHarness") {
                 RecipeGridHarness()
+            } else if let scenario = Self.launchValue(of: "-RecipeFeedSpreadHarness")
+                .flatMap(RecipeFeedSpreadHarness.Scenario.init(rawValue:)) {
+                RecipeFeedSpreadHarness(scenario: scenario)
             } else if ProcessInfo.processInfo.arguments.contains("-NotificationRowHarness") {
                 NotificationRowHarness()
                     .environment(settings)
