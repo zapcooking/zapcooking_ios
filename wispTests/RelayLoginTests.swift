@@ -95,6 +95,7 @@ struct RelayLoginTests {
         /// Runs while the signer is being asked.
         var whileSigning: () async -> Void = {}
         private(set) var asked = 0
+        var declines = false
         private(set) lazy var logins = RelayLogins(activeAccount: { [unowned self] in active })
 
         init() { open(a) }
@@ -110,6 +111,7 @@ struct RelayLoginTests {
             logins.login = RelayLogins.Login(pubkey: keypair.pubkey, isApproved: { _ in true }) { [unowned self] url, challenge in
                 asked += 1
                 await whileSigning()
+                if declines { throw CancellationError() }
                 return try await Nip42.buildAuthEvent(challenge: challenge, relayUrl: url, keypair: keypair)
             }
         }
@@ -135,6 +137,23 @@ struct RelayLoginTests {
         let url = await relay.start()
         defer { relay.stop() }
         try await test(relay, url)
+    }
+
+    /// The relay repeats one challenge per connection. A new request after a declined login
+    /// asks again, but not within 10 seconds of the last time.
+    @Test func aDeclinedLogin_isAskedForAgain() async throws {
+        try await withRelay(asks: true) { relay, url in
+            let accounts = Accounts()
+            let pool = RelayConnectionPool(logins: accounts.logins)
+            accounts.declines = true
+            try await request("first", on: url, for: accounts.a.pubkey, pool)
+            #expect(await eventually { accounts.asked == 1 })
+            accounts.declines = false
+            try await Task.sleep(for: .seconds(10.2))
+            try await request("second", on: url, for: accounts.a.pubkey, pool)
+            #expect(await eventually { relay.values("AUTH") == [accounts.a.pubkey] })
+            #expect(accounts.asked == 2)
+        }
     }
 
     // MARK: Saving

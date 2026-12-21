@@ -2,12 +2,13 @@ import SwiftUI
 
 struct DmListView: View {
     let viewModel: MessagesViewModel
+    var inboxMover: InboxMover = .shared
     let onTap: (DmConversation) -> Void
     let onCompose: () -> Void
 
     var body: some View {
         ZStack {
-            if viewModel.conversations.isEmpty {
+            if viewModel.conversations.isEmpty, notice == .hidden {
                 empty
             } else {
                 list
@@ -25,8 +26,17 @@ struct DmListView: View {
         }
     }
 
+    private var notice: InboxMover.Notice { inboxMover.notice(for: viewModel.keypair.pubkey) }
+
     private var list: some View {
         ScrollView {
+            // Scrolls with the rest: with large text it can be taller than the screen.
+            InboxNotice(
+                notice: notice,
+                onMove: { Task { await inboxMover.moveNow(viewModel.keypair) } },
+                onHide: { inboxMover.dismiss() }
+            )
+            if viewModel.conversations.isEmpty { empty.padding(.top, 40) }
             LazyVStack(spacing: 0) {
                 ForEach(viewModel.conversations) { conv in
                     Button { onTap(conv) } label: {
@@ -37,6 +47,8 @@ struct DmListView: View {
                 }
             }
         }
+        // Room to scroll the notice's buttons clear of the compose button.
+        .contentMargins(.bottom, notice == .hidden ? 0 : 96, for: .scrollContent)
     }
 
     private var empty: some View {

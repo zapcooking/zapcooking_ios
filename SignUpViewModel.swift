@@ -132,10 +132,6 @@ final class SignUpViewModel {
     private static let indexerRelays = RelayDefaults.onboarding
     private static let onlyFoodRelays = FoodSeedRepository.onlyFoodRelays
 
-    /// Shared with the login-time auto-seed in `RelaySettingsRepository` so new accounts and
-    /// existing accounts that lack a kind-10050 converge on the same DM inbox relay.
-    private static let wispDmRelay = RelaySettingsRepository.defaultDmRelay
-
     // MARK: - Init
 
     /// Generate a fresh keypair, or use an injected one (when the caller has
@@ -386,10 +382,10 @@ final class SignUpViewModel {
             ProfileRepository.shared.updateFromEvent(e)
         }
 
-        // Seed the DM relay so kind-10050 is published with auth.nostr1.com.
+        // Give the new account our private message inbox (kind 10050).
         // `addDmRelay` already fires the publish via Task.detached internally.
         RelaySettingsRepository.shared.ensureLoaded(pubkey: keypair.pubkey)
-        RelaySettingsRepository.shared.addDmRelay(Self.wispDmRelay, keypair: keypair)
+        RelaySettingsRepository.shared.addDmRelay(RelayDefaults.inbox, keypair: keypair)
 
         // Background fan-out for kind-10002 and kind-0. Local state is already
         // durable above, so the UI can advance immediately.

@@ -390,6 +390,10 @@ struct MainView: View {
                 _ = await (feed, messages, notifications, groups, emoji, hashtagSets, peopleLists, noteLists, relaySettings, wallet)
             }
         }
+        // A list from another device, or a move to another inbox, arrives after the start.
+        .onChange(of: RelaySettingsRepository.shared.dmRelays) {
+            Task { await messagesVM.followInboxList() }
+        }
         .onDisappear {
             viewModel.stop()
             messagesVM.stop()
