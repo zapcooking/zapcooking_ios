@@ -47,7 +47,8 @@ final class RecipeFeedSpreadUITests: XCTestCase {
         // To the end of what's loaded, several times over: it never stalls.
         for _ in 0..<3 {
             let before = order(app)
-            for _ in 0..<12 where order(app).count == before.count { app.swipeUp(velocity: .fast) }
+            // A swipe passes about 6 cards. Enough of them to get past every card there is.
+            for _ in 0..<(before.count / 4) where order(app).count == before.count { app.swipeUp(velocity: .fast) }
             XCTAssertTrue(waitForCards(app, atLeast: before.count + 1), "stalled at \(before.count) cards")
             XCTAssertTrue(order(app).hasPrefix(before), "cards moved")
         }
@@ -63,8 +64,9 @@ final class RecipeFeedSpreadUITests: XCTestCase {
         for _ in 0..<3 { app.swipeUp() }
         let recipes = app.buttons.matching(NSPredicate(format: "label CONTAINS ' recipe '"))
         let middle = app.windows.firstMatch.frame.midY
-        guard let card = recipes.allElementsBoundByIndex.first(where: { $0.frame.contains(CGPoint(x: $0.frame.midX, y: middle)) })
-        else { return XCTFail("no card in the middle of the screen") }
+        // The nearest one: the middle itself can fall between two rows.
+        guard let card = recipes.allElementsBoundByIndex.min(by: { abs($0.frame.midY - middle) < abs($1.frame.midY - middle) })
+        else { return XCTFail("no card on screen") }
         let label = card.label, frame = card.frame, before = order(app).count
         shot("recipe-feed-fill-before")
 
