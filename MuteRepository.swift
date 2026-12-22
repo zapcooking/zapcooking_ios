@@ -70,8 +70,11 @@ final class MuteRepository {
         // only *newly*-blocked authors — neither covers content stored before an
         // author was blocked (or before this source-level filter shipped).
         // Idempotent; a no-op when nothing matches.
-        let blockedSnapshot = blockedPubkeys.union(Self.appBlockedPubkeys)
-        Task.detached { await EventStore.shared.removeBlockedAuthors(blockedSnapshot) }
+        // Only the member's own list: what the app blocks is hidden, never deleted.
+        let blockedSnapshot = blockedPubkeys
+        if !blockedSnapshot.isEmpty {
+            Task.detached { await EventStore.shared.removeBlockedAuthors(blockedSnapshot) }
+        }
     }
 
     func unbind() {

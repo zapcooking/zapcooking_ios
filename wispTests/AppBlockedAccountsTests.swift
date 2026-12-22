@@ -1,5 +1,6 @@
 import Foundation
 import Network
+import ObjectBox
 import Testing
 @testable import wisp
 
@@ -92,19 +93,92 @@ struct AppBlockedAccountsTests {
         #expect(photos(cook).count == 1)
     }
 
-    @Test func whatThePhoneSavedOfTheirsIsRemovedAtSignIn() async {
-        // A profile is the one kind the store still takes from a blocked author.
-        let theirs = note(by: spam, kind: 0, tags: [], content: "{}")
-        let other = note(by: cook, kind: 0, tags: [], content: "{}")
-        _ = await EventStore.shared.persist([theirs, other])
-        #expect(await EventStore.shared.eventsByIds([theirs.id, other.id]).count == 2)
+    /// Hidden, not deleted: the row stays on the phone, and nothing reads it back.
+    @Test func whatThePhoneSavedOfTheirsStaysButIsHidden() async throws {
+        let theirs = note(by: spam), reposted = repost(of: note(by: spam)), other = note(by: cook)
+        let ids = [theirs.id, reposted.id, other.id]
+        // Written as before the block: `persist` no longer takes them.
+        let box = ObjectBoxSetup.store.box(for: EventEntity.self)
+        try box.put([theirs, reposted, other].map(EventEntity.init(from:)))
+        defer { for id in ids { _ = try? box.query { EventEntity.eventId == id }.build().remove() } }
         let pk = "app-block-\(UUID().uuidString)"
         let mutes = MuteRepository()
         mutes.bind(activePubkey: pk, privkey32: nil)
         defer { mutes.unbind(); forget(pk) }
-        #expect(await eventually { await EventStore.shared.eventsByIds([theirs.id]).isEmpty })
-        #expect(await EventStore.shared.eventsByIds([other.id]).count == 1)
-        _ = await EventStore.shared.removeByAuthor(cook)
+        // Any clean-up at sign-in runs in the background: give it time to have happened.
+        try await Task.sleep(for: .milliseconds(500))
+        #expect(await EventStore.shared.eventsByIds(ids).map(\.id) == [other.id])
+        for id in ids { #expect(try box.query { EventEntity.eventId == id }.build().count() == 1) }
+    }
+
+    // MARK: - Private messages saved before the block
+
+    private func message(_ id: String, from sender: String, with participants: [String],
+                         reactions: [DmReaction] = []) -> DmMessage {
+        DmMessage(id: id, senderPubkey: sender, content: "made-up message", createdAt: 1_000, giftWrapId: "wrap-\(id)",
+                  rumorId: "rumor-\(id)", replyToId: nil, participants: participants, reactions: reactions)
+    }
+
+    @Test func savedPrivateMessagesSkipThem() {
+        let me = String(repeating: "a", count: 64)
+        func like(_ who: String) -> DmReaction { DmReaction(authorPubkey: who, emoji: "+", timestamp: 1, emojiUrl: nil) }
+        let dms = DmRepository()
+        dms.applyHydration([
+            ("theirs", message("1", from: spam, with: [spam])),
+            ("group", message("2", from: cook, with: [cook, spam])),
+            ("friend", message("3", from: cook, with: [cook], reactions: [like(spam), like(cook)])),
+        ])
+        #expect(dms.conversationList().map(\.conversationKey) == ["friend"])
+        let shown = dms.conversations["friend"]![0]
+        #expect(shown.reactions.map(\.authorPubkey) == [cook])
+        // Saving the message again keeps what was on the phone.
+        #expect(Set(dms.forSaving(shown).reactions.map(\.authorPubkey)) == [spam, cook])
+        #expect(dms.isGiftWrapSeen("wrap-1"))
+        #expect(!dms.addReaction(conversationKey: "friend", targetRumorId: "rumor-3", reaction: like(spam.uppercased())))
+        #expect(dms.addReaction(conversationKey: "friend", targetRumorId: "rumor-3", reaction: like(me)))
+    }
+
+    @Test func aHiddenSavedMessageLeavesNoUnreadMark() {
+        func unread(_ from: String) -> Bool {
+            let dms = DmRepository()
+            dms.bind(activePubkey: "app-block-unread-\(UUID().uuidString)")
+            dms.applyHydration([("c", message("1", from: from, with: [from]))])
+            return dms.hasUnread
+        }
+        #expect(!unread(spam))
+        #expect(unread(cook))
+    }
+
+    // MARK: - Recipe pages
+
+    /// The relays count a blocked recipe in the page they send. Left out of the count, a full
+    /// page looks one short, and a much older recipe from another relay makes everything
+    /// between them look fetched.
+    @Test func aBlockedRecipeInAFullPageDoesntSkipOlderOnes() async throws {
+        func recipe(_ n: Int, by author: String) -> NostrEvent {
+            NostrEvent(id: String(format: "%064x", n + 1), pubkey: author, kind: 30023, createdAt: 1_000_000 - n,
+                       tags: [["d", "made-up-\(n)"], ["title", "Made-up \(n)"], ["t", "zapcooking"]],
+                       content: "## Ingredients\n\n- 1 egg\n\n## Directions\n\n1. Cook.\n",
+                       sig: String(repeating: "0", count: 128))
+        }
+        let catalog = (0..<30).map { recipe($0, by: $0 == 4 ? spam : cook) }
+        let old = recipe(500_000, by: cook)
+        let big = try TestRelay(answers: [], pages: catalog.map { ($0.createdAt, json($0)) })
+        let small = try TestRelay(answers: [], pages: [(old.createdAt, json(old))])
+        defer { big.stop(); small.stop() }
+        var saved: [NostrEvent] = []
+        let repo = RecipeRepository(relays: [await big.start(), await small.start()],
+                                    isMuted: { _ in false }, isReported: { _ in false },
+                                    persist: { saved += $0 }, now: { 2_000_000 })
+        repo.load(limit: 10)
+        #expect(await eventually { repo.hasLoaded && !repo.isLoading })
+        for _ in 0..<5 {
+            repo.loadMore(limit: 10)
+            #expect(await eventually { !repo.isLoading })
+        }
+        let genuine = Set((catalog + [old]).filter { $0.pubkey == cook }.map(\.id))
+        #expect(Set(repo.recipes.map(\.id)) == genuine)
+        #expect(Set(saved.map(\.id)) == genuine)
     }
 
     @Test func letterCaseInAKeyDoesntMatter() {
@@ -254,9 +328,12 @@ private nonisolated final class TestRelay: @unchecked Sendable {
     private var connections: [NWConnection] = []
     private var events: [NostrEvent] = []
     private let answers: [String]
+    private let pages: [(createdAt: Int, json: String)]
 
-    init(answers: [String]) throws {
+    /// With `pages`, newest first, each request also gets what its `until` and `limit` allow.
+    init(answers: [String], pages: [(createdAt: Int, json: String)] = []) throws {
         self.answers = answers
+        self.pages = pages
         let parameters = NWParameters.tcp
         parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
         parameters.defaultProtocolStack.applicationProtocols.insert(NWProtocolWebSocket.Options(), at: 0)
@@ -292,7 +369,10 @@ private nonisolated final class TestRelay: @unchecked Sendable {
             guard error == nil, let data else { return }
             if let frame = try? JSONSerialization.jsonObject(with: data) as? [Any], frame.count > 1 {
                 if frame[0] as? String == "REQ", let id = frame[1] as? String {
-                    for event in answers { send("[\"EVENT\",\"\(id)\",\(event)]", on: connection) }
+                    let filter = frame.count > 2 ? frame[2] as? [String: Any] : nil
+                    let until = filter?["until"] as? Int ?? .max, limit = filter?["limit"] as? Int ?? .max
+                    let page = pages.filter { $0.createdAt <= until }.prefix(limit).map(\.json)
+                    for event in answers + page { send("[\"EVENT\",\"\(id)\",\(event)]", on: connection) }
                     send("[\"EOSE\",\"\(id)\"]", on: connection)
                 } else if frame[0] as? String == "EVENT", let raw = frame[1] as? [String: Any],
                           let event = NostrEvent(json: raw) {

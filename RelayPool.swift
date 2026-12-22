@@ -117,7 +117,8 @@ enum RelayPool {
         let sink = RelaySink(
             onEvent: { event, _ in collector.add(event) },
             onEose: { relay in collector.markEose(relay) },
-            onAuth: { _ in collector.markAuth() }
+            onAuth: { _ in collector.markAuth() },
+            onBlocked: { id, createdAt in collector.addBlocked(id, createdAt) }
         )
         await RelayConnectionPool.shared.register(
             subId: subId, relays: relayReqs, account: RelayLogins.shared.requestAccount, sink: sink
@@ -143,7 +144,8 @@ enum RelayPool {
         return RelayQueryOutcome(
             events: collector.events,
             relaysResponded: collector.eoseCount,
-            authChallenged: collector.authChallenged
+            authChallenged: collector.authChallenged,
+            blocked: collector.blocked
         )
     }
 
@@ -367,6 +369,9 @@ nonisolated struct RelayQueryOutcome: Sendable {
     var events: [NostrEvent]
     var relaysResponded: Int
     var authChallenged: Bool
+    /// Dates by id of events the relays sent that the app blocks. A caller that counts a
+    /// page needs them: the relays counted them.
+    var blocked: [String: Int] = [:]
 }
 
 /// One (relay, filters) pair for `RelayPool.stream` / `subscribe(queries:)`.
@@ -496,6 +501,7 @@ private final class QueryCollector: @unchecked Sendable {
     private let lock = NSLock()
     private var _events: [NostrEvent] = []
     private var seen = Set<String>()
+    private var _blocked: [String: Int] = [:]
     private var _eose = 0
     private var _auth = false
     private let eachRelayOnce: Bool
@@ -506,6 +512,14 @@ private final class QueryCollector: @unchecked Sendable {
     func add(_ event: NostrEvent) {
         lock.lock(); defer { lock.unlock() }
         if seen.insert(event.id).inserted { _events.append(event) }
+    }
+    func addBlocked(_ id: String, _ createdAt: Int) {
+        lock.lock(); defer { lock.unlock() }
+        _blocked[id] = createdAt
+    }
+    var blocked: [String: Int] {
+        lock.lock(); defer { lock.unlock() }
+        return _blocked
     }
     func markEose(_ relay: String) {
         lock.lock(); defer { lock.unlock() }
@@ -563,17 +577,21 @@ final class RelaySink: @unchecked Sendable {
     let onEose: @Sendable (_ relayUrl: String) -> Void
     let onClosed: @Sendable (_ relayUrl: String, _ reason: String) -> Void
     let onAuth: @Sendable (_ relayUrl: String) -> Void
+    /// The relay sent an event the app blocks. Only its id and date are passed on.
+    let onBlocked: @Sendable (_ id: String, _ createdAt: Int) -> Void
 
     init(
         onEvent: @escaping @Sendable (_ event: NostrEvent, _ relayUrl: String) -> Void,
         onEose: @escaping @Sendable (_ relayUrl: String) -> Void = { _ in },
         onClosed: @escaping @Sendable (_ relayUrl: String, _ reason: String) -> Void = { _, _ in },
-        onAuth: @escaping @Sendable (_ relayUrl: String) -> Void = { _ in }
+        onAuth: @escaping @Sendable (_ relayUrl: String) -> Void = { _ in },
+        onBlocked: @escaping @Sendable (_ id: String, _ createdAt: Int) -> Void = { _, _ in }
     ) {
         self.onEvent = onEvent
         self.onEose = onEose
         self.onClosed = onClosed
         self.onAuth = onAuth
+        self.onBlocked = onBlocked
     }
 }
 
@@ -731,7 +749,10 @@ actor RelayConn {
                       let event = NostrEvent(json: obj),
                       let sub = subs[subId] else { continue }
                 // Accounts the app blocks for everyone never reach a screen or the disk.
-                if MuteRepository.isAppBlocked(event: event) { continue }
+                if MuteRepository.isAppBlocked(event: event) {
+                    sub.sink.onBlocked(event.id, event.createdAt)
+                    continue
+                }
                 attempt = 0
                 consecutiveFailures = 0
                 lastActive = Date()
