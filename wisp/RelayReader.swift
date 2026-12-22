@@ -13,7 +13,10 @@ struct RelayReadTransport {
             let req = "[\"REQ\",\"\(subId)\",\(filters.map { $0.toJSON() }.joined(separator: ","))]"
             await RelayConnectionPool.shared.register(
                 subId: subId, relays: relays.compactMap(RelayPool.wsURL).map { (url: $0, req: req) },
-                account: RelayLogins.shared.requestAccount, sink: sink
+                account: RelayLogins.shared.requestAccount, sink: sink,
+                // Used for a person's own records. They'd see an error while the relay is
+                // back already.
+                reconnectNow: true
             )
         },
         connected: { await RelayConnectionPool.shared.openRelays(subId: $0) },
