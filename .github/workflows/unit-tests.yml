@@ -23,32 +23,9 @@ env:
 
 jobs:
   unit-tests:
-    name: ${{ matrix.name }}
+    name: iOS unit tests
     runs-on: xcode-27
     timeout-minutes: 90
-    # A failing real-relay job shows red but doesn't fail the workflow.
-    continue-on-error: ${{ matrix.live }}
-    strategy:
-      fail-fast: false
-      # One at a time: so far this account has only ever had one Mac at once,
-      # and GitHub drops a job that waits 15 minutes for one.
-      max-parallel: 1
-      matrix:
-        # LiveNip22ThreadTests and LiveNotificationDeepLinkThreadTests read
-        # real relays and have no off switch, so they get their own job. Every
-        # other suite lands in the first job by itself.
-        include:
-          - name: iOS unit tests
-            live: false
-            select: >-
-              -only-testing:wispTests
-              -skip-testing:wispTests/LiveNip22ThreadTests
-              -skip-testing:wispTests/LiveNotificationDeepLinkThreadTests
-          - name: iOS real-relay tests (may fail at random)
-            live: true
-            select: >-
-              -only-testing:wispTests/LiveNip22ThreadTests
-              -only-testing:wispTests/LiveNotificationDeepLinkThreadTests
     steps:
       # The default checkout is the PR merged into its base. Depth 2 brings in
       # both parents, so the summary can name the two commits that were tested.
@@ -85,6 +62,9 @@ jobs:
         run: PREBOOT_TIMEOUT_SECONDS=600 sh ci_scripts/preboot-sim.sh "$UDID"
       - name: Run the tests
         id: tests
+        # The two suites skipped here read real relays and have no off switch.
+        # Some relays refuse GitHub's machines, so they can't pass here: run
+        # them on the Mac. The summary says they weren't run.
         # xcodebuild exits 65 when any test fails, including the known ones,
         # so the next step decides from the result file. Any other exit code
         # means the run itself broke.
@@ -96,7 +76,9 @@ jobs:
             -derivedDataPath "$RUNNER_TEMP/DerivedData" \
             -skipPackagePluginValidation \
             -parallel-testing-enabled NO \
-            ${{ matrix.select }} \
+            -only-testing:wispTests \
+            -skip-testing:wispTests/LiveNip22ThreadTests \
+            -skip-testing:wispTests/LiveNotificationDeepLinkThreadTests \
             -resultBundlePath "$RUNNER_TEMP/unit.xcresult"
           code=$?
           echo "xcodebuild exit $code"
@@ -107,13 +89,15 @@ jobs:
         if: ${{ !cancelled() && steps.tests.outcome != 'skipped' }}
         run: |
           {
-            echo "## ${{ matrix.name }}"
+            echo "## iOS unit tests"
             echo
             if git rev-parse -q --verify HEAD^2 >/dev/null; then
               echo "Tested: PR commit \`$(git rev-parse HEAD^2)\` merged into base commit \`$(git rev-parse HEAD^1)\`"
             else
               echo "Tested: commit \`$(git rev-parse HEAD)\`"
             fi
+            echo
+            echo "Not run here, only on the Mac: LiveNip22ThreadTests, LiveNotificationDeepLinkThreadTests, wispUITests."
             echo
             echo '```'
           } | tee -a "$GITHUB_STEP_SUMMARY"
