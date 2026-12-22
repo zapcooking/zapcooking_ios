@@ -145,6 +145,16 @@ struct RelayReconnectTests {
         }
     }
 
+    /// After five failures two waits follow each other, here one second and then a minute. Both are skipped.
+    @Test func betweenTheTwoWaits_aPersonsRequestConnectsAtOnce() async throws {
+        let waits = RelayWaits(first: 0.07, longest: 60, afterFiveFailures: 60, unopened: 60, opening: 0.5)
+        try await after(.drops, waits: waits) { relay, pool, url in
+            #expect(relay.connectionCount == 0)
+            try await ask("save", pool, url, reconnectNow: true)
+            #expect(await eventually { Set(relay.requests) == ["feed", "save"] })
+        }
+    }
+
     /// The earlier request ended during the wait.
     @Test(arguments: Outage.allCases) func whenNothingElseIsAsking_aPersonsRequestConnectsAtOnce(_ outage: Outage) async throws {
         try await after(outage, waits: minuteAfterFive, keepAsking: false) { relay, pool, url in
