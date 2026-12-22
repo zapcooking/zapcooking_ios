@@ -133,7 +133,9 @@ actor FoodPhotoCache {
         return out
     }
 
-    private nonisolated static func extractImageUrls(from event: [String: Any]) -> [String] {
+    nonisolated static func extractImageUrls(from event: [String: Any]) -> [String] {
+        // This screen reads relays on its own connection, before anyone is signed in.
+        if let author = event["pubkey"] as? String, MuteRepository.isAppBlocked(author) { return [] }
         var urls: [String] = []
         if let tags = event["tags"] as? [[Any]] {
             for tag in tags {

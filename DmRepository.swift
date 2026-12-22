@@ -28,6 +28,8 @@ final class DmRepository {
     /// can never decrypt, so a relaunch must not re-request them and ping
     /// the signer app again.
     private var refusedGiftWraps: Set<String> = []
+    /// giftWrapId → saved reactions by accounts the app blocks.
+    private var hiddenReactions: [String: [DmReaction]] = [:]
     private nonisolated static let refusedWrapsKeyPrefix = "dm_refused_wraps_"
     /// rumorId → (conversationKey, messageId), used to attach reactions/zaps.
     private var rumorIndex: [String: (convKey: String, msgId: String)] = [:]
@@ -77,6 +79,7 @@ final class DmRepository {
         // Reset volatile state when switching accounts.
         conversations = [:]
         seenGiftWraps = []
+        hiddenReactions = [:]
         rumorIndex = [:]
         pendingReactions = [:]
         failedGiftWraps = [:]
@@ -188,6 +191,7 @@ final class DmRepository {
     /// buffered and applied when it does.
     @discardableResult
     func addReaction(conversationKey: String, targetRumorId: String, reaction: DmReaction) -> Bool {
+        guard !MuteRepository.isAppBlocked(reaction.authorPubkey) else { return false }
         var convKey = conversationKey
         var index: Int?
         if let mapped = rumorIndex[targetRumorId] {
@@ -303,15 +307,36 @@ final class DmRepository {
 
     // MARK: - Persistence
 
+    static func isHidden(sender: String, participants: [String]) -> Bool {
+        (participants + [sender]).contains { MuteRepository.isAppBlocked($0) }
+    }
+
+    /// `msg` with its hidden reactions put back, so saving it again doesn't erase them.
+    func forSaving(_ msg: DmMessage) -> DmMessage {
+        guard let hidden = hiddenReactions[msg.giftWrapId] else { return msg }
+        var copy = msg
+        copy.reactions = hidden + msg.reactions
+        return copy
+    }
+
     private func persist(_ msg: DmMessage, conversationKey: String) {
         let owner = activePubkey
         guard !owner.isEmpty else { return }
+        let msg = forSaving(msg)
         Task { await DmStore.shared.enqueue(ownerPubkey: owner, conversationKey: conversationKey, msg: msg) }
     }
 
-    private func applyHydration(_ entries: [(convKey: String, msg: DmMessage)]) {
-        for (convKey, msg) in entries {
-            guard seenGiftWraps.insert(msg.giftWrapId).inserted else { continue }
+    /// Conversations with an account the app blocks stay hidden, as do its reactions.
+    /// Nothing is removed from the phone; see `forSaving`.
+    func applyHydration(_ entries: [(convKey: String, msg: DmMessage)]) {
+        for (convKey, saved) in entries {
+            guard seenGiftWraps.insert(saved.giftWrapId).inserted else { continue }
+            if Self.isHidden(sender: saved.senderPubkey, participants: saved.participants) { continue }
+            var msg = saved
+            msg.reactions.removeAll { MuteRepository.isAppBlocked($0.authorPubkey) }
+            if msg.reactions.count < saved.reactions.count {
+                hiddenReactions[msg.giftWrapId] = saved.reactions.filter { MuteRepository.isAppBlocked($0.authorPubkey) }
+            }
             var arr = conversations[convKey] ?? []
             if arr.contains(where: { $0.id == msg.id }) { continue }
             arr.append(msg)
