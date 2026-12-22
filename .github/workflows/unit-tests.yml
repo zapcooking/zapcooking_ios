@@ -19,25 +19,13 @@ env:
   # toolchain or the simulator without anyone noticing.
   DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
   SIMULATOR_NAME: iPhone 17
-  SIMULATOR_OS: '27.2'
+  SIMULATOR_OS: '26.5'
 
 jobs:
   unit-tests:
-    name: ${{ matrix.name }}
+    name: Red proofs
     runs-on: macos-26
     timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      max-parallel: 1
-      matrix:
-        include:
-          - name: No tests
-            select: -only-testing:wispTests/NoSuchSuite
-          - name: Broken test
-            select: >-
-              -only-testing:wispTests
-              -skip-testing:wispTests/LiveNip22ThreadTests
-              -skip-testing:wispTests/LiveNotificationDeepLinkThreadTests
     steps:
       # The default checkout is the PR merged into its base. Depth 2 brings in
       # both parents, so the summary can name the two commits that were tested.
@@ -72,8 +60,10 @@ jobs:
         # Simulators are slow to start on a runner, so allow more than the
         # script's default two minutes.
         run: PREBOOT_TIMEOUT_SECONDS=600 sh ci_scripts/preboot-sim.sh "$UDID"
-      - name: Run the tests
-        id: tests
+        id: simulator
+      - name: No tests - run
+        id: none
+        if: ${{ !cancelled() && steps.simulator.outcome == 'success' }}
         # The two suites skipped here read real relays and have no off switch.
         # Some relays refuse GitHub's machines, so they can't pass here: run
         # them on the Mac. The summary says they weren't run.
@@ -88,15 +78,15 @@ jobs:
             -derivedDataPath "$RUNNER_TEMP/DerivedData" \
             -skipPackagePluginValidation \
             -parallel-testing-enabled NO \
-            ${{ matrix.select }} \
-            -resultBundlePath "$RUNNER_TEMP/unit.xcresult"
+            -only-testing:wispTests/NoSuchSuite \
+            -resultBundlePath "$RUNNER_TEMP/none.xcresult"
           code=$?
           echo "xcodebuild exit $code"
           [ "$code" -eq 0 ] || [ "$code" -eq 65 ]
-      - name: Judge the results
+      - name: No tests - judge
         # gate.sh passes only when at least one test ran and every failure is
         # in its KNOWN_FAILURES list, where each entry names its issue.
-        if: ${{ !cancelled() && steps.tests.outcome != 'skipped' }}
+        if: ${{ !cancelled() && steps.none.outcome != 'skipped' }}
         run: |
           {
             echo "## iOS unit tests"
@@ -112,8 +102,8 @@ jobs:
             echo '```'
           } | tee -a "$GITHUB_STEP_SUMMARY"
           code=0
-          sh ci_scripts/gate.sh --parse "$RUNNER_TEMP/unit.xcresult" > "$RUNNER_TEMP/verdict.txt" 2>&1 || code=$?
-          xcrun xcresulttool get test-results tests --path "$RUNNER_TEMP/unit.xcresult" | python3 -c '
+          sh ci_scripts/gate.sh --parse "$RUNNER_TEMP/none.xcresult" > "$RUNNER_TEMP/none.txt" 2>&1 || code=$?
+          xcrun xcresulttool get test-results tests --path "$RUNNER_TEMP/none.xcresult" | python3 -c '
           import json, sys
           def walk(node):
               if node.get("nodeType") == "Test Case":
@@ -123,7 +113,63 @@ jobs:
               for child in node.get("children", []):
                   walk(child)
           for node in json.load(sys.stdin)["testNodes"]:
-              walk(node)' >> "$RUNNER_TEMP/verdict.txt" || code=1
-          tee -a "$GITHUB_STEP_SUMMARY" < "$RUNNER_TEMP/verdict.txt"
+              walk(node)' >> "$RUNNER_TEMP/none.txt" || code=1
+          tee -a "$GITHUB_STEP_SUMMARY" < "$RUNNER_TEMP/none.txt"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          exit "$code"
+      - name: Broken test - run
+        id: broken
+        if: ${{ !cancelled() && steps.simulator.outcome == 'success' }}
+        # The two suites skipped here read real relays and have no off switch.
+        # Some relays refuse GitHub's machines, so they can't pass here: run
+        # them on the Mac. The summary says they weren't run.
+        # xcodebuild exits 65 when any test fails, including the known ones,
+        # so the next step decides from the result file. Any other exit code
+        # means the run itself broke.
+        run: |
+          set +e
+          xcodebuild test-without-building \
+            -project wisp.xcodeproj -scheme wisp \
+            -destination "platform=iOS Simulator,id=$UDID" \
+            -derivedDataPath "$RUNNER_TEMP/DerivedData" \
+            -skipPackagePluginValidation \
+            -parallel-testing-enabled NO \
+            -only-testing:wispTests -skip-testing:wispTests/LiveNip22ThreadTests -skip-testing:wispTests/LiveNotificationDeepLinkThreadTests \
+            -resultBundlePath "$RUNNER_TEMP/broken.xcresult"
+          code=$?
+          echo "xcodebuild exit $code"
+          [ "$code" -eq 0 ] || [ "$code" -eq 65 ]
+      - name: Broken test - judge
+        # gate.sh passes only when at least one test ran and every failure is
+        # in its KNOWN_FAILURES list, where each entry names its issue.
+        if: ${{ !cancelled() && steps.broken.outcome != 'skipped' }}
+        run: |
+          {
+            echo "## iOS unit tests"
+            echo
+            if git rev-parse -q --verify HEAD^2 >/dev/null; then
+              echo "Tested: PR commit \`$(git rev-parse HEAD^2)\` merged into base commit \`$(git rev-parse HEAD^1)\`"
+            else
+              echo "Tested: commit \`$(git rev-parse HEAD)\`"
+            fi
+            echo
+            echo "Not run here, only on the Mac: LiveNip22ThreadTests, LiveNotificationDeepLinkThreadTests, wispUITests."
+            echo
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+          code=0
+          sh ci_scripts/gate.sh --parse "$RUNNER_TEMP/broken.xcresult" > "$RUNNER_TEMP/broken.txt" 2>&1 || code=$?
+          xcrun xcresulttool get test-results tests --path "$RUNNER_TEMP/broken.xcresult" | python3 -c '
+          import json, sys
+          def walk(node):
+              if node.get("nodeType") == "Test Case":
+                  if node.get("result") == "Skipped":
+                      print("skipped:", node.get("nodeIdentifier") or node["name"])
+                  return
+              for child in node.get("children", []):
+                  walk(child)
+          for node in json.load(sys.stdin)["testNodes"]:
+              walk(node)' >> "$RUNNER_TEMP/broken.txt" || code=1
+          tee -a "$GITHUB_STEP_SUMMARY" < "$RUNNER_TEMP/broken.txt"
           echo '```' >> "$GITHUB_STEP_SUMMARY"
           exit "$code"
