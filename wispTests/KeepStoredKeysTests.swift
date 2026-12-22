@@ -200,6 +200,38 @@ struct KeepStoredKeysTests {
         }
     }
 
+    @Test func logoutQuestion_saysMessagesAreDeleted_exceptWhenWatching() {
+        for account in [LogoutQuestion.Account.signerApp, .key, .keyAndWallet] {
+            let before = LogoutQuestion.text(for: account, hasSavedMessages: false)
+            #expect(!before.contains(LogoutQuestion.messagesDeleted))
+            #expect(LogoutQuestion.text(for: account, hasSavedMessages: true) == before + "\n\n" + LogoutQuestion.messagesDeleted)
+        }
+        #expect(LogoutQuestion.text(for: .watchOnly, hasSavedMessages: true) == LogoutQuestion.text(for: .watchOnly, hasSavedMessages: false))
+    }
+
+    @Test func logoutQuestion_countsPrivateAndGroupMessages_ofThisAccountOnly() async throws {
+        let dms = "dms-\(UUID().uuidString)", groups = "groups-\(UUID().uuidString)", none = "none-\(UUID().uuidString)"
+        let relay = "wss://made-up.example"
+        try await addLeftovers(to: dms)
+        await GroupStore.shared.upsertMeta(ownerPubkey: groups, room: GroupRoom(groupId: "g", relayUrl: relay))
+        await GroupStore.shared.enqueueMessage(ownerPubkey: groups, relayUrl: relay, groupId: "g", message: GroupMessage(
+            id: UUID().uuidString, senderPubkey: "s", content: "made up", createdAt: 1
+        ))
+
+        // Before the messages are written, and after.
+        for wait in [0, 500] {
+            try await Task.sleep(for: .milliseconds(wait))
+            #expect(await LogoutQuestion.hasSavedMessages(dms))
+            #expect(await LogoutQuestion.hasSavedMessages(groups))
+            #expect(await !LogoutQuestion.hasSavedMessages(none))
+        }
+
+        for pubkey in [dms, groups] {
+            await AccountDeletion.clearAccount(pubkey: pubkey)
+            #expect(await !LogoutQuestion.hasSavedMessages(pubkey))
+        }
+    }
+
     @Test func removingAnAccountsGroups_dropsMessagesStillWaitingToBeSaved() async throws {
         let owner = "leaving-\(UUID().uuidString)", other = "staying-\(UUID().uuidString)"
         let store = GroupStore.shared, relay = "wss://made-up.example"

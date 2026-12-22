@@ -124,6 +124,16 @@ actor GroupStore {
         } catch { return [] }
     }
 
+    /// True when the store can't be read.
+    func hasMessages(ownerPubkey: String) -> Bool {
+        let prefix = "\(ownerPubkey)|"
+        if pendingMessages.contains(where: { $0.roomKey.hasPrefix(prefix) }) { return true }
+        guard let (_, messageBox) = ensureBoxes() else { return true }
+        do {
+            return try messageBox.query { GroupMessageEntity.roomKey.startsWith(prefix) }.build().count() > 0
+        } catch { return true }
+    }
+
     func wipe(ownerPubkey: String) {
         // Messages still waiting to be saved would come back a moment later.
         pendingMessages.removeAll { $0.roomKey.hasPrefix("\(ownerPubkey)|") }

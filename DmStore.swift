@@ -83,6 +83,15 @@ actor DmStore {
         } catch { return [] }
     }
 
+    /// True when the store can't be read.
+    func hasMessages(ownerPubkey: String) -> Bool {
+        if pending.contains(where: { $0.ownerPubkey == ownerPubkey }) { return true }
+        guard let box = ensureBox() else { return true }
+        do {
+            return try box.query { DmMessageEntity.ownerPubkey == ownerPubkey }.build().count() > 0
+        } catch { return true }
+    }
+
     // MARK: - Maintenance
 
     func deleteAllForOwner(_ ownerPubkey: String) {
