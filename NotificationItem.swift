@@ -89,7 +89,7 @@ struct FlatNotificationItem: Identifiable, Hashable {
     /// the row + bolt-icon label so the displayed amount reflects the full
     /// contribution from this actor on this note.
     var totalZapSats: Int64 {
-        mergedZaps.reduce(zapSats) { $0 + $1.zapSats }
+        mergedZaps.reduce(into: zapSats) { $0.addSats($1.zapSats) }
     }
 
     /// Distinct voters folded into a consolidated poll row.

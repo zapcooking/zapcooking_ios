@@ -323,7 +323,7 @@ final class EngagementRepository {
         queriedIds.insert(eventId)
         let b = box(for: eventId)
         var current = b.counts
-        current.zapSats += sats
+        current.zapSats.addSats(sats)
         current.zapCount += 1
         current.zappers.append(Zapper(pubkey: zapperPubkey, sats: sats, message: message))
         b.counts = current
@@ -722,7 +722,7 @@ final class EngagementRepository {
             // check runs against the resolved sender.
             if SafetyFilter.shared.snapshot.isBlocked(zapperPubkey) { return }
             let message = resolved?.message ?? ""
-            current.zapSats += sats
+            current.zapSats.addSats(sats)
             current.zapCount += 1
             current.zappers.append(Zapper(pubkey: zapperPubkey, sats: sats, message: message))
             // Zapper pubkey is sourced from the description tag (the actual

@@ -900,7 +900,7 @@ final class NotificationRepository {
             case .repost:   s.repostCount += 1
             case .zap:
                 s.zapCount += 1
-                s.zapSats += item.zapSats
+                s.zapSats.addSats(item.zapSats)
             case .mention:  s.mentionCount += 1
             case .quote:    s.quoteCount += 1
             case .dm:       s.dmCount += 1

@@ -1517,7 +1517,7 @@ final class ThreadViewModel {
                 }
                 // `event.pubkey` is the wallet service; check who sent the zap.
                 if SafetyFilter.shared.snapshot.isBlocked(zapperPubkey) { continue }
-                current.zapSats += sats
+                current.zapSats.addSats(sats)
                 current.zapCount += 1
                 current.zappers.append(Zapper(pubkey: zapperPubkey, sats: sats, message: message))
                 MissingProfileWatcher.shared.observePubkeys([zapperPubkey])
