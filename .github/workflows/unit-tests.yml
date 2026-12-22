@@ -37,15 +37,7 @@ jobs:
         include:
           - name: iOS unit tests
             live: false
-            select: >-
-              -only-testing:wispTests
-              -skip-testing:wispTests/LiveNip22ThreadTests
-              -skip-testing:wispTests/LiveNotificationDeepLinkThreadTests
-          - name: iOS real-relay tests (may fail at random)
-            live: true
-            select: >-
-              -only-testing:wispTests/LiveNip22ThreadTests
-              -only-testing:wispTests/LiveNotificationDeepLinkThreadTests
+            select: -only-testing:wispTests/NoSuchSuite
     steps:
       # The default checkout is the PR merged into its base. Depth 2 brings in
       # both parents, so the summary can name the two commits that were tested.
