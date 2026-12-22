@@ -19,6 +19,12 @@ final class RelaySetRepository {
     private(set) var favoriteRelays: [String] = []
     private(set) var relaySets: [RelaySet] = []
 
+    @ObservationIgnored private let requests: AccountRequests
+
+    init(requests: AccountRequests? = nil) {
+        self.requests = requests ?? AccountRequests()
+    }
+
     @ObservationIgnored private var loadedFor: String?
     @ObservationIgnored private var favoritesUpdatedAt: Int = 0
     @ObservationIgnored private var relaySetUpdatedAt: [String: Int] = [:]
@@ -36,17 +42,18 @@ final class RelaySetRepository {
         }
 
         let relays = topWriteRelays(pubkey: pubkey)
-        let events = await RelayPool.query(
-            relays: relays + Self.indexerRelays,
-            filter: NostrFilter(
+        let events = await requests.query(
+            relays + Self.indexerRelays,
+            NostrFilter(
                 kinds: [Nip51Lists.kindFavoriteRelays, Nip51Lists.kindRelaySet],
                 authors: [pubkey],
                 limit: 200
             ),
-            timeout: 8
+            8
         )
 
-        for event in events {
+        // The account can switch while relays answer.
+        for event in events where event.pubkey == loadedFor {
             switch event.kind {
             case Nip51Lists.kindFavoriteRelays:
                 ingestFavoritesEvent(event, persist: true)
