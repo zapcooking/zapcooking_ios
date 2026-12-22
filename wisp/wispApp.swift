@@ -132,6 +132,9 @@ struct wispApp: App {
             } else if let scenario = Self.launchValue(of: "-NourishScoringHarness")
                 .flatMap(NourishScoringHarness.Scenario.init(rawValue:)) {
                 NourishScoringHarness(scenario: scenario)
+            } else if let scenario = Self.launchValue(of: "-InboxNoticeHarness")
+                .flatMap(InboxNoticeHarness.Scenario.init(rawValue:)) {
+                InboxNoticeHarness(scenario: scenario)
             } else if ProcessInfo.processInfo.arguments.contains("-VideoCardHarness") {
                 VideoCardHarness()
                     .environment(settings)
