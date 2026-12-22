@@ -109,8 +109,9 @@ final class SparkWallet: Wallet {
         WalletKeychain.loadSparkMnemonic(for: pubkey)
     }
 
-    func saveMnemonic(_ mnemonic: String) {
-        WalletKeychain.saveSparkMnemonic(Nip78Backup.normalizeMnemonic(mnemonic), for: pubkey)
+    /// A different phrase already stored is kept. Throws if that or the save fails; nothing has changed then.
+    func saveMnemonic(_ mnemonic: String) throws {
+        try WalletKeychain.saveSparkMnemonic(Nip78Backup.normalizeMnemonic(mnemonic), for: pubkey)
         UserDefaults.standard.removeObject(forKey: "spark_seed_acked_\(pubkey)")
     }
 
@@ -133,7 +134,7 @@ final class SparkWallet: Wallet {
     func generateDefaultFromPrivkey(_ privkey: Data) throws -> String {
         let entropy = Self.deriveSparkEntropy(privkey: privkey)
         let mnemonic = try Bip39.mnemonic(fromEntropy: entropy)
-        saveMnemonic(mnemonic)
+        try saveMnemonic(mnemonic)
         return mnemonic
     }
 

@@ -124,7 +124,7 @@ struct KeepStoredKeysTests {
 
     /// What an account leaves behind besides its key. `saveSparkMnemonic` gets a made-up phrase.
     private func addWallet(to pubkey: String) {
-        WalletKeychain.saveSparkMnemonic("made up phrase for \(pubkey)", for: pubkey)
+        try? WalletKeychain.saveSparkMnemonic("made up phrase for \(pubkey)", for: pubkey)
         WalletKeychain.saveNwcUri("nostr+walletconnect://\(pubkey)", for: pubkey)
         UserDefaults.standard.set(true, forKey: "wallet_mode_\(pubkey)")
     }

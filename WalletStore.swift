@@ -15,6 +15,9 @@ final class WalletStore {
     private(set) var balanceMsats: Int64?
     private(set) var isConnected: Bool = false
     private(set) var lastStatus: String?
+    /// Why the last Spark setup changed nothing. Nil once a phrase has been saved.
+    private(set) var phraseNotSaved: String?
+    private static let phraseNotSavedMessage = "Couldn't save this wallet on your phone, so nothing was changed."
     /// Non-nil when the configured NWC wallet failed a liveness probe — the
     /// string was revoked or the wallet went unresponsive. WalletView
     /// surfaces it as an alert; `disconnect()` clears it.
@@ -247,8 +250,10 @@ final class WalletStore {
         do {
             _ = try scratch.generateDefaultFromPrivkey(privkey)
         } catch {
+            phraseNotSaved = Self.phraseNotSavedMessage
             return false
         }
+        phraseNotSaved = nil
         Self.clearSkipAutoCreate(for: keypair.pubkey)
         try? await switchToMode(.spark)
         return isConnected
@@ -408,11 +413,17 @@ final class WalletStore {
         return isConnected
     }
 
-    /// Save a Spark mnemonic and connect.
+    /// Save a Spark mnemonic and connect. If it can't be saved, the wallet in use is left as it is.
     @discardableResult
     func connectSpark(mnemonic: String) async -> Bool {
         let spark = SparkWallet(pubkey: keypair.pubkey)
-        spark.saveMnemonic(mnemonic)
+        do {
+            try spark.saveMnemonic(mnemonic)
+        } catch {
+            phraseNotSaved = Self.phraseNotSavedMessage
+            return false
+        }
+        phraseNotSaved = nil
         disconnect()
         clearDisplayState()
         wireUp(spark)
