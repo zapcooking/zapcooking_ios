@@ -595,7 +595,7 @@ final class EngagementRepository {
         // switch below against the *resolved* sender, since `event.pubkey` on a
         // zap receipt is the LNURL server, not the zapper.
         if event.kind == 1 || event.kind == Nip22.kindComment || event.kind == 6 || event.kind == 7,
-           SafetyFilter.shared.snapshot.blockedPubkeys.contains(event.pubkey) {
+           SafetyFilter.shared.snapshot.isBlocked(event.pubkey) {
             return
         }
 
@@ -720,7 +720,7 @@ final class EngagementRepository {
             // Block at source: a blocked zapper must not bump the count or show
             // in the zappers drawer. `event.pubkey` is the LNURL server, so the
             // check runs against the resolved sender.
-            if SafetyFilter.shared.snapshot.blockedPubkeys.contains(zapperPubkey) { return }
+            if SafetyFilter.shared.snapshot.isBlocked(zapperPubkey) { return }
             let message = resolved?.message ?? ""
             current.zapSats.addSats(sats)
             current.zapCount += 1

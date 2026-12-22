@@ -172,6 +172,10 @@ enum DmGiftWrapIngestor {
         }
 
         let participants = Nip17.getConversationParticipants(rumor: rumor, myPubkey: keypair.pubkey)
+        if DmRepository.isHidden(sender: rumor.pubkey, participants: participants) {
+            _ = repo.markGiftWrapSeen(event.id)
+            return nil
+        }
         let convKey = DmRepository.conversationKey(participants: participants + [keypair.pubkey])
         // Prefer the NIP-10 "reply"-marked e-tag, falling back to the first e-tag.
         let replyTo = rumor.tags.first { $0.count >= 4 && $0[0] == "e" && $0[3] == "reply" }?[1]

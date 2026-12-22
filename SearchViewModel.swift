@@ -801,11 +801,11 @@ final class SearchViewModel {
                 guard myCounter == self.authorCounter else { return }
                 var seen = Set<String>()
                 var results: [ProfileData] = []
-                let blocked = SafetyFilter.shared.snapshot.blockedPubkeys
+                let safety = SafetyFilter.shared.snapshot
                 for event in events where event.kind == 0 {
                     // Same rule as `handlePeopleResults`: blocked users never
                     // surface, here in the author-filter autocomplete.
-                    if blocked.contains(event.pubkey) { continue }
+                    if safety.isBlocked(event.pubkey) { continue }
                     guard seen.insert(self.canonicalPubkey(event.pubkey)).inserted else { continue }
                     if let profile = self.profileRepo.updateFromEvent(event) {
                         results.append(profile)
