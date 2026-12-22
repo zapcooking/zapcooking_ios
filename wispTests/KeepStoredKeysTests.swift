@@ -115,6 +115,109 @@ struct KeepStoredKeysTests {
         }
     }
 
+    /// What logging out has to remove, apart from the key. Every value is made up.
+    private func addLeftovers(to pubkey: String) async throws {
+        try FileManager.default.createDirectory(at: graph(pubkey).deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("graph".utf8).write(to: graph(pubkey))
+        UserDefaults.standard.set("profile", forKey: "profile_\(pubkey)")
+        await DmStore.shared.enqueue(ownerPubkey: pubkey, conversationKey: "c", msg: DmMessage(
+            id: "wrap:1", senderPubkey: "s", content: "made up", createdAt: 1, giftWrapId: "wrap",
+            rumorId: "rumor", replyToId: nil, participants: ["s"]
+        ))
+    }
+
+    private func graph(_ pubkey: String) -> URL {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("wisp/social_graph_\(pubkey).db")
+    }
+
+    private func savedMessages(_ pubkey: String) async -> Int {
+        await DmStore.shared.loadAll(ownerPubkey: pubkey).count
+    }
+
+    private func leftoverSettings(_ pubkey: String) -> [String] {
+        UserDefaults.standard.dictionaryRepresentation().keys.filter { $0.hasSuffix("_\(pubkey)") }
+    }
+
+    @Test func logout_removesWhatTheAccountLeaves_butNotItsWalletPhrase() async throws {
+        for keeperLoads in [true, false] {
+            try await isolated {
+                let keeper = try newKeypair(), leaving = try newKeypair()
+                if keeperLoads { NostrKey.save(keeper, acceptance: acceptance) } else { listWithoutKey(keeper.pubkey) }
+                NostrKey.save(leaving, acceptance: acceptance)
+                for pubkey in [keeper.pubkey, leaving.pubkey] {
+                    addWallet(to: pubkey)
+                    WalletMode.save(.spark, for: pubkey)
+                    try await addLeftovers(to: pubkey)
+                }
+
+                _ = await logOut(leaving.pubkey)
+                // Past the delay after which waiting messages are saved.
+                try await Task.sleep(for: .milliseconds(500))
+
+                #expect(WalletKeychain.loadNwcUri(for: leaving.pubkey) == nil)
+                #expect(!FileManager.default.fileExists(atPath: graph(leaving.pubkey).path))
+                #expect(await savedMessages(leaving.pubkey) == 0)
+                #expect(leftoverSettings(leaving.pubkey) == ["wallet_mode_\(leaving.pubkey)"])
+                #expect(WalletMode.load(for: leaving.pubkey) == .spark)
+                #expect(WalletKeychain.loadSparkMnemonic(for: leaving.pubkey) == "made up phrase for \(leaving.pubkey)")
+
+                #expect(WalletKeychain.loadNwcUri(for: keeper.pubkey) != nil)
+                #expect(FileManager.default.fileExists(atPath: graph(keeper.pubkey).path))
+                #expect(await savedMessages(keeper.pubkey) == 1)
+                #expect(leftoverSettings(keeper.pubkey).contains("profile_\(keeper.pubkey)"))
+                for pubkey in [keeper.pubkey, leaving.pubkey] {
+                    removeWallet(of: pubkey)
+                    await AccountDeletion.clearAccount(pubkey: pubkey)
+                }
+            }
+        }
+    }
+
+    @Test func logout_forgetsAWalletConnection() async throws {
+        try await isolated {
+            let keeper = try newKeypair(), leaving = try newKeypair()
+            NostrKey.save(keeper, acceptance: acceptance)
+            NostrKey.save(leaving, acceptance: acceptance)
+            WalletKeychain.saveNwcUri("nostr+walletconnect://made-up", for: leaving.pubkey)
+            WalletMode.save(.nwc, for: leaving.pubkey)
+
+            _ = await logOut(leaving.pubkey)
+
+            #expect(WalletKeychain.loadNwcUri(for: leaving.pubkey) == nil)
+            #expect(leftoverSettings(leaving.pubkey).isEmpty)
+        }
+    }
+
+    @Test func wipingTheKeychain_alsoForgetsTheKeyInMemory() async throws {
+        try await isolated {
+            NostrKey.save(try newKeypair(), acceptance: acceptance)
+            #expect(NostrKey.load() != nil)
+
+            AppDataWipe.wipeKeychain(services: [])
+
+            #expect(NostrKey.load() == nil)
+        }
+    }
+
+    @Test func removingAnAccountsGroups_dropsMessagesStillWaitingToBeSaved() async throws {
+        let owner = "leaving-\(UUID().uuidString)", other = "staying-\(UUID().uuidString)"
+        let store = GroupStore.shared, relay = "wss://made-up.example"
+        for pubkey in [owner, other] {
+            await store.upsertMeta(ownerPubkey: pubkey, room: GroupRoom(groupId: "g", relayUrl: relay))
+            await store.enqueueMessage(ownerPubkey: pubkey, relayUrl: relay, groupId: "g", message: GroupMessage(
+                id: UUID().uuidString, senderPubkey: "s", content: "made up", createdAt: 1
+            ))
+        }
+
+        await store.wipe(ownerPubkey: owner)
+        try await Task.sleep(for: .milliseconds(500))
+
+        #expect(await store.loadMessages(ownerPubkey: owner, relayUrl: relay, groupId: "g").isEmpty)
+        #expect(await store.loadMessages(ownerPubkey: other, relayUrl: relay, groupId: "g").count == 1)
+        await store.wipe(ownerPubkey: other)
+    }
+
     // MARK: - Deleting an account
 
     private struct NoBackups: ICloudBackupStore {

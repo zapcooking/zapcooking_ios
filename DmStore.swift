@@ -86,6 +86,8 @@ actor DmStore {
     // MARK: - Maintenance
 
     func deleteAllForOwner(_ ownerPubkey: String) {
+        // Messages still waiting to be saved would come back a moment later.
+        pending.removeAll { $0.ownerPubkey == ownerPubkey }
         guard !ownerPubkey.isEmpty, let box = ensureBox() else { return }
         do {
             let query = try box.query { DmMessageEntity.ownerPubkey == ownerPubkey }.build()

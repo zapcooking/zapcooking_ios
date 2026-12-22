@@ -107,16 +107,19 @@ enum AppDataWipe {
 
     // MARK: - Keychain
 
-    private static func wipeKeychain() {
+    /// `services` is for tests, which can't empty the test host's keychain.
+    static func wipeKeychain(services: [String] = ["com.wisp.nostr", "com.wisp.nip46"]) {
         // Service-level wipe: matches NostrKey.service ("com.wisp.nostr") which
         // WalletKeychain also uses, so this catches NostrKey + NWC URI + Spark seed.
-        for service in ["com.wisp.nostr", "com.wisp.nip46"] {
+        for service in services {
             let query: [String: Any] = [
                 kSecClass as String: kSecClassGenericPassword,
                 kSecAttrService as String: service
             ]
             SecItemDelete(query as CFDictionary)
         }
+        // `NostrKey.load()` answers from memory first, so the key has to go there too.
+        NostrKey.delete()
     }
 
     // MARK: - UserDefaults

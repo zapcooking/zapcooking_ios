@@ -17,13 +17,28 @@ enum AccountLogout {
         }
         for other in others {
             if let next = NostrKey.switchAccount(pubkey: other) {
-                NostrKey.deleteAccount(pubkey: pubkey)
+                await clear(pubkey)
                 return next
             }
         }
         NostrKey.deleteAccount(pubkey: pubkey)
         NostrKey.delete()
         await deviceWipe.stopLiveState()
+        await clear(pubkey)
         return nil
+    }
+
+    /// What the account leaves on this phone, except a Spark wallet's recovery phrase, which may
+    /// exist nowhere else. With the phrase stays the setting that shows its wallet after logging
+    /// back in.
+    private static func clear(_ pubkey: String) async {
+        NostrKey.deleteAccount(pubkey: pubkey)
+        WalletKeychain.deleteNwcUri(for: pubkey)
+        let usesSpark = WalletMode.load(for: pubkey) == .spark
+        AccountDeletion.sweepDefaults(pubkey: pubkey)
+        if usesSpark { WalletMode.save(.spark, for: pubkey) }
+        AccountDeletion.removeSocialGraphFiles(pubkey: pubkey)
+        await DmStore.shared.deleteAllForOwner(pubkey)
+        await GroupStore.shared.wipe(ownerPubkey: pubkey)
     }
 }

@@ -125,6 +125,8 @@ actor GroupStore {
     }
 
     func wipe(ownerPubkey: String) {
+        // Messages still waiting to be saved would come back a moment later.
+        pendingMessages.removeAll { $0.roomKey.hasPrefix("\(ownerPubkey)|") }
         guard let (metaBox, messageBox) = ensureBoxes() else { return }
         do {
             let metaQ = try metaBox.query { GroupMetaEntity.ownerPubkey == ownerPubkey }.build()
