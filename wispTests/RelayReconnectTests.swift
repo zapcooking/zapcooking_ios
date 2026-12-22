@@ -17,6 +17,10 @@ struct RelayReconnectTests {
         private var connections: [NWConnection] = []
         private var ids: [String] = []
         private var drops = false
+        private let delay: TimeInterval
+
+        /// `delay`: how long it takes to accept a connection.
+        init(delay: TimeInterval = 0) { self.delay = delay }
 
         /// Closes every new connection at once, so no request arrives.
         var dropping: Bool {
@@ -38,8 +42,10 @@ struct RelayReconnectTests {
             listener.newConnectionHandler = { [self] connection in
                 if dropping { return connection.cancel() }
                 lock.withLock { connections.append(connection) }
-                connection.start(queue: queue)
-                receive(on: connection)
+                queue.asyncAfter(deadline: .now() + delay) { [self] in
+                    connection.start(queue: queue)
+                    receive(on: connection)
+                }
             }
             return try await withCheckedThrowingContinuation { done in
                 listener.stateUpdateHandler = { state in
@@ -203,5 +209,21 @@ struct RelayReconnectTests {
             try await Task.sleep(for: .seconds(1))
             #expect(relay.connectionCount == 0)
         }
+    }
+
+    /// With the waits the app uses.
+    @Test func aRelayThatTakesFiveSeconds_isConnectedOnce() async throws {
+        let relay = LateRelay(delay: 5)
+        let url = "ws://127.0.0.1:\(try await relay.start().rawValue)"
+        defer { relay.stop() }
+        let pool = RelayConnectionPool(logins: RelayLogins(activeAccount: { nil }))
+        try await ask("feed", pool, url)
+        for id in ["save", "again"] {
+            try await Task.sleep(for: .seconds(2.2))
+            try await ask(id, pool, url, reconnectNow: true)
+        }
+        #expect(await eventually { Set(relay.requests) == ["feed", "save", "again"] })
+        #expect(relay.connectionCount == 1)
+        for id in ["feed", "save", "again"] { await pool.deregister(subId: id) }
     }
 }

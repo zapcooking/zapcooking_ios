@@ -915,8 +915,9 @@ nonisolated struct RelayWaits: Sendable {
     var afterFiveFailures: TimeInterval = 60
     /// A connection that isn't open after this long is started again.
     var unopened: TimeInterval = 60
-    /// The same when a person is waiting. Before that, it may just be slow.
-    var opening: TimeInterval = 2
+    /// The same when a person is waiting. Before that, it may just be slow, and starting it again
+    /// loses what it did so far: a relay that needs longer than this would never open.
+    var opening: TimeInterval = 10
 }
 
 /// Process-wide pool of persistent relay connections. Replaces the old model
