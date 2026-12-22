@@ -30,6 +30,9 @@ jobs:
     continue-on-error: ${{ matrix.live }}
     strategy:
       fail-fast: false
+      # One at a time: so far this account has only ever had one Mac at once,
+      # and GitHub drops a job that waits 15 minutes for one.
+      max-parallel: 1
       matrix:
         # LiveNip22ThreadTests and LiveNotificationDeepLinkThreadTests read
         # real relays and have no off switch, so they get their own job. Every
