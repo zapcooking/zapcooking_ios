@@ -83,6 +83,8 @@ struct wispApp: App {
                 EmojiReactionHarness()
             } else if ProcessInfo.processInfo.arguments.contains("-WalletAddressHarness") {
                 WalletAddressHarness()
+            } else if ProcessInfo.processInfo.arguments.contains("-WalletPhraseHarness") {
+                WalletPhraseHarness()
             } else if ProcessInfo.processInfo.arguments.contains("-RecipeGridHarness") {
                 RecipeGridHarness()
             } else if let scenario = Self.launchValue(of: "-RecipeFeedSpreadHarness")

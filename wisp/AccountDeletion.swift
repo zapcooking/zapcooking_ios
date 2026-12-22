@@ -145,6 +145,7 @@ enum AccountDeletion {
     static func clearKeychain(pubkey: String) {
         NostrKey.deleteAccount(pubkey: pubkey)
         WalletKeychain.deleteSparkMnemonic(for: pubkey)
+        WalletKeychain.deleteKeptSparkMnemonics(for: pubkey)
         WalletKeychain.deleteNwcUri(for: pubkey)
         ICloudBackupIndex.forget(pubkey: pubkey)
     }
