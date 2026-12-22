@@ -1041,9 +1041,10 @@ struct SendInvoiceSheet: View {
         // Phase 4: before the first pay attempt, run the SDK's prepare step
         // so a USDB→Bitcoin conversion is disclosed and confirmed rather
         // than happening silently. NWC wallets skip prepare (unsupported)
-        // and pay as before; prepare errors surface as status text.
+        // and pay as before; a failed prepare shows its message and stops.
         if conversionPreview == nil, store.mode == .spark {
             inFlight = true
+            status = nil
             var isBolt11 = false
             if case .bolt11 = inputType { isBolt11 = true }
             let input = isBolt11 ? normalizeInvoice(trimmedInvoice) : trimmedInvoice
@@ -1052,11 +1053,14 @@ struct SendInvoiceSheet: View {
                 amountSats: amountSats.map { UInt64($0) }
             )
             inFlight = false
-            switch prepareResult {
-            case .success(.some(let preview)) where preview.willConvert:
+            switch SendPreviewStep(prepareResult) {
+            case .confirm(let preview):
                 conversionPreview = preview
                 return
-            default:
+            case .stop(let error):
+                showFailure(error)
+                return
+            case .pay:
                 break
             }
         }
@@ -1083,11 +1087,15 @@ struct SendInvoiceSheet: View {
             onPaid?()
             dismiss()
         case .failure(let err):
-            status = err.localizedDescription
-            if let onRefused, let refusal = InvoiceZapInstead.payRefusal(forError: err) {
-                onRefused(refusal)
-                dismiss()
-            }
+            showFailure(err)
+        }
+    }
+
+    private func showFailure(_ error: WalletError) {
+        status = error.localizedDescription
+        if let onRefused, let refusal = InvoiceZapInstead.payRefusal(forError: error) {
+            onRefused(refusal)
+            dismiss()
         }
     }
 

@@ -13,7 +13,8 @@ struct InvoiceAmountTests {
     /// What a server may answer to a request for 21 sats, none of which may be paid.
     private static var refused: [(name: String, invoice: String)] {
         let other = MadeUpInvoice.make(amount: "210n")
-        return [
+        let lookAlike = MadeUpInvoice.make(amount: "210n", hash: "k").uppercased().replacingOccurrences(of: "K", with: "\u{212A}")
+        var list: [(name: String, invoice: String)] = [
             ("larger", MadeUpInvoice.make(amount: "21m")),
             ("a sat less", MadeUpInvoice.make(amount: "200n")),
             ("a millisat more", MadeUpInvoice.make(amount: "210010p")),
@@ -28,7 +29,24 @@ struct InvoiceAmountTests {
             ("cut short", String(other.dropLast(3))),
             ("a letter changed", String(other.dropLast(20)) + "z" + String(other.suffix(19))),
             ("a letter that isn't used", String(other.dropLast(1)) + "b"),
+            ("both cases", "LNBC" + String(exact.dropFirst(4))),
+            ("a look-alike letter", lookAlike),
             ("other alphabets", "lnb🍲210n1" + String(other.suffix(170))),
+        ]
+        for prefix in prefixes {
+            list.append((name: "prefix \(prefix.suffix(40))", invoice: MadeUpInvoice.make(amount: "", network: prefix)))
+        }
+        return list
+    }
+
+    /// Text that isn't an invoice's prefix, though it holds one. The checksum added to each is right.
+    private static var prefixes: [String] {
+        let larger = MadeUpInvoice.make(amount: "21m")
+        return [
+            "xxlnbc210n", " lnbc210n", "lnbc210n\n", "lnurl210n", "ln210n", "lnbc9x210n", "lnbc 210n", "lnbc210nn",
+            "https://pay.example.com/?x=lnbc210n", "lightning:lightning:lnbc210n",
+            "bitcoin:bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4?amount=0.5&message=lnbc210n",
+            larger + "?x=lnbc210n", larger + " lnbc210n",
         ]
     }
 
@@ -71,6 +89,41 @@ struct InvoiceAmountTests {
         #expect(!passes(0, 0, asked: 0))
         #expect(!passes(asked: -21))
         #expect(!passes(asked: .max))
+    }
+
+    @Test func theSparkSdksOwnRefusals_showTheSameMessage() {
+        struct Said: LocalizedError { let errorDescription: String? }
+        func shown(_ text: String) -> String? {
+            SparkWallet.lnurlPayError(Said(errorDescription: "SdkError.LnurlError(\"\(text)\")")).errorDescription
+        }
+        for text in [
+            "Invoice amount is different than the user chosen amount", "Amount is bigger than the maximum allowed",
+            "Amount is smaller than the minimum allowed", "invalid invoice",
+        ] {
+            #expect(shown(text) == InvoiceAmountCheck.mismatchMessage, "\(text)")
+        }
+        #expect(shown("insufficient funds") == "Insufficient balance to pay this invoice.")
+        #expect(shown("the server is busy")?.contains("the server is busy") == true)
+    }
+
+    @Test func theRange_isShownInWholeSats() {
+        func problem(_ msats: Int64) -> String? { InvoiceAmountCheck.rangeProblem(askedMsats: msats, min: 999_001, max: 5_000_999) }
+        #expect(problem(999_000) == "Amount out of range (1000–5000 sats)")
+        #expect(problem(5_001_000) == "Amount out of range (1000–5000 sats)")
+        #expect(problem(999_001) == nil)
+        #expect(problem(1_000_000) == nil)
+        #expect(problem(5_000_999) == nil)
+    }
+
+    @Test func aFailedPreview_stopsThere() {
+        let plain = SendPaymentPreview(feeSats: 1, willConvert: false)
+        let converting = SendPaymentPreview(feeSats: 1, willConvert: true)
+        guard case .stop(let error) = SendPreviewStep(.failure(.invoiceAmountMismatch)) else { Issue.record("went on"); return }
+        #expect(error.errorDescription == InvoiceAmountCheck.mismatchMessage)
+        guard case .stop = SendPreviewStep(.failure(.other("busy"))) else { Issue.record("went on"); return }
+        guard case .confirm(converting) = SendPreviewStep(.success(converting)) else { Issue.record("not shown"); return }
+        guard case .pay = SendPreviewStep(.success(plain)) else { Issue.record("stopped"); return }
+        guard case .pay = SendPreviewStep(.success(nil)) else { Issue.record("stopped"); return }
     }
 
     // MARK: - Zaps

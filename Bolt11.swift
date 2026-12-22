@@ -7,7 +7,8 @@ nonisolated enum Bolt11 {
     static let maxExpiry: Int64 = 34_359_738_367
 
     private static let bech32Charset = Array("qpzry9x8gf2tvdw0s3jn54khce6mua7l")
-    private static let hrpAmountRegex = try! NSRegularExpression(pattern: #"ln\w+?(\d+)([munp]?)$"#)
+    /// All of an invoice's prefix: `ln`, the network, then the amount if it names one.
+    private static let prefixRegex = try! NSRegularExpression(pattern: #"\Aln(?:bcrt|bc|tbs|tb|sb)(?:([0-9]+)([munp]?))?\z"#)
 
     struct DecodedInvoice {
         /// The exact amount. Nil when the invoice names none.
@@ -102,7 +103,8 @@ nonisolated enum Bolt11 {
     private static func parseHrpAmount(_ hrp: String) -> HrpAmount {
         let ns = hrp as NSString
         let range = NSRange(location: 0, length: ns.length)
-        guard let m = hrpAmountRegex.firstMatch(in: hrp, range: range), m.numberOfRanges >= 3 else { return .none }
+        guard let m = prefixRegex.firstMatch(in: hrp, range: range) else { return .invalid }
+        guard m.range(at: 1).location != NSNotFound else { return .none }
         let amountStr = ns.substring(with: m.range(at: 1))
         let mult = ns.substring(with: m.range(at: 2))
         guard let amount = Int64(amountStr) else { return .invalid }
@@ -144,8 +146,17 @@ nonisolated enum InvoiceAmountCheck {
 
     /// False also for an invoice that names no amount or can't be read.
     static func passes(_ invoice: String, askedMsats: Int64) -> Bool {
-        guard askedMsats > 0, Bech32.hasValidChecksum(invoice) else { return false }
+        // Invoices are plain ASCII, all in one case.
+        guard askedMsats > 0, invoice.utf8.allSatisfy({ $0 < 128 }), Bech32.hasValidChecksum(invoice) else { return false }
+        let text = invoice.lowercased().hasPrefix("lightning:") ? String(invoice.dropFirst("lightning:".count)) : invoice
+        guard text == text.lowercased() || text == text.uppercased() else { return false }
         return Bolt11.decode(invoice)?.amountMsats == askedMsats
+    }
+
+    /// The message when the recipient doesn't take this amount, with the range they do take.
+    static func rangeProblem(askedMsats: Int64, min: Int64, max: Int64) -> String? {
+        guard askedMsats < min || askedMsats > max else { return nil }
+        return "Amount out of range (\(min / 1000 + (min % 1000 > 0 ? 1 : 0))–\(max / 1000) sats)"
     }
 
     /// The same check for a payment the Spark SDK prepared. The recipient must also get the

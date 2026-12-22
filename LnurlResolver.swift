@@ -94,9 +94,8 @@ enum LnurlResolver {
             guard meta.tag == "payRequest" else {
                 return .failure(.other("Not a LNURL-pay endpoint"))
             }
-            guard amountMsats >= meta.minSendable, amountMsats <= meta.maxSendable else {
-                let min = meta.minSendable / 1000 + (meta.minSendable % 1000 > 0 ? 1 : 0)
-                return .failure(.other("Amount out of range (\(min)–\(meta.maxSendable / 1000) sats)"))
+            if let problem = InvoiceAmountCheck.rangeProblem(askedMsats: amountMsats, min: meta.minSendable, max: meta.maxSendable) {
+                return .failure(.other(problem))
             }
             guard var callbackUrl = URLComponents(string: meta.callback) else {
                 return .failure(.other("Invalid LNURL callback"))
