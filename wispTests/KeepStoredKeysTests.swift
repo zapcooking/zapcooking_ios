@@ -201,12 +201,35 @@ struct KeepStoredKeysTests {
     }
 
     @Test func logoutQuestion_saysMessagesAreDeleted_exceptWhenWatching() {
-        for account in [LogoutQuestion.Account.signerApp, .key, .keyAndWallet] {
-            let before = LogoutQuestion.text(for: account, hasSavedMessages: false)
+        for account in [LogoutQuestion.Account.signerApp, .key] {
+            let before = LogoutQuestion.text(for: account, hasWalletPhrase: true, hasSavedMessages: false)
             #expect(!before.contains(LogoutQuestion.messagesDeleted))
-            #expect(LogoutQuestion.text(for: account, hasSavedMessages: true) == before + "\n\n" + LogoutQuestion.messagesDeleted)
+            #expect(LogoutQuestion.text(for: account, hasWalletPhrase: true, hasSavedMessages: true) == before + "\n\n" + LogoutQuestion.messagesDeleted)
         }
-        #expect(LogoutQuestion.text(for: .watchOnly, hasSavedMessages: true) == LogoutQuestion.text(for: .watchOnly, hasSavedMessages: false))
+        #expect(LogoutQuestion.text(for: .watchOnly, hasWalletPhrase: false, hasSavedMessages: true)
+            == LogoutQuestion.text(for: .watchOnly, hasWalletPhrase: false, hasSavedMessages: false))
+    }
+
+    @Test func logoutQuestion_warnsAboutAWalletPhrase_wheneverOneIsStored() {
+        for account in [LogoutQuestion.Account.signerApp, .watchOnly, .key] {
+            let without = LogoutQuestion.text(for: account, hasWalletPhrase: false, hasSavedMessages: false)
+            #expect(!without.contains(LogoutQuestion.backUpPhrase))
+            #expect(LogoutQuestion.text(for: account, hasWalletPhrase: true, hasSavedMessages: false) == without + "\n\n" + LogoutQuestion.backUpPhrase)
+        }
+
+        let pubkey = "phrase-\(UUID().uuidString)"
+        #expect(!LogoutQuestion.hasWalletPhrase(pubkey))
+        // An NWC wallet in use, and a stored phrase that isn't even text.
+        WalletMode.save(.nwc, for: pubkey)
+        SecItemAdd([
+            kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: "com.wisp.nostr",
+            kSecAttrAccount as String: "spark_seed_\(pubkey)", kSecValueData as String: Data([0xff, 0xfe, 0xff]),
+        ] as CFDictionary, nil)
+        #expect(LogoutQuestion.hasWalletPhrase(pubkey))
+        removeWallet(of: pubkey)
+        #expect(!LogoutQuestion.hasWalletPhrase(pubkey))
+
+        #expect(LogoutQuestion.hasWalletPhrase(pubkey, find: { _ in errSecInteractionNotAllowed }))
     }
 
     @Test func logoutQuestion_countsPrivateAndGroupMessages_ofThisAccountOnly() async throws {

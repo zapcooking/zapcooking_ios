@@ -59,6 +59,7 @@ struct SidebarDrawerView: View {
     @State private var showAccountSwitcher = false
     @State private var showLogoutConfirm = false
     @State private var hasSavedMessages = true
+    @State private var hasWalletPhrase = true
     @State private var showQRSheet = false
     @State private var showStatusEditor = false
     @State private var statusDraft = ""
@@ -67,11 +68,10 @@ struct SidebarDrawerView: View {
     @State private var crashTapCount = 0
     @State private var crashTapResetTask: Task<Void, Never>?
 
-    private var hasEmbeddedWallet: Bool { false }
     private var logoutAccount: LogoutQuestion.Account {
         if keypair.isRemote { return .signerApp }
         if keypair.isWatchOnly { return .watchOnly }
-        return hasEmbeddedWallet ? .keyAndWallet : .key
+        return .key
     }
     private var displayName: String { profile?.displayString ?? truncatedPubkey }
     private var truncatedPubkey: String {
@@ -194,7 +194,7 @@ struct SidebarDrawerView: View {
             Button("Cancel", role: .cancel) {}
             Button("Logout", role: .destructive) { onLogout() }
         } message: {
-            Text(LogoutQuestion.text(for: logoutAccount, hasSavedMessages: hasSavedMessages))
+            Text(LogoutQuestion.text(for: logoutAccount, hasWalletPhrase: hasWalletPhrase, hasSavedMessages: hasSavedMessages))
         }
         .alert("Update Status", isPresented: $showStatusEditor) {
             TextField("What are you up to?", text: $statusDraft)
@@ -444,6 +444,7 @@ struct SidebarDrawerView: View {
             tint: .red
         ) {
             Task {
+                hasWalletPhrase = LogoutQuestion.hasWalletPhrase(pubkey)
                 hasSavedMessages = await LogoutQuestion.hasSavedMessages(pubkey)
                 showLogoutConfirm = true
             }

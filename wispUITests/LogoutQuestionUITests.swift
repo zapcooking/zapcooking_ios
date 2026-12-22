@@ -33,15 +33,16 @@ final class LogoutQuestionUITests: XCTestCase {
     }
 
     func testEachAccountIsToldThatItsMessagesAreDeleted() {
-        for scenario in ["key", "signer"] {
-            let (app, _) = ask(scenario)
+        for scenario in ["wallet", "key", "signer"] {
+            let (app, text) = ask(scenario)
+            XCTAssertEqual(text.label.contains("Back up your wallet recovery phrase."), scenario == "wallet")
             shoot("logout-question-\(scenario)")
             finish(app)
         }
     }
 
     func testLargestText_canBeReadToTheEnd() {
-        let (app, text) = ask("key", [
+        let (app, text) = ask("wallet", [
             "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL",
         ])
         shoot("logout-question-largest-text-top")
