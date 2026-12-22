@@ -727,15 +727,11 @@ struct SendInvoiceSheet: View {
     @State private var inputType: WalletInputType = .unknown
     @State private var isDetecting = false
     @State private var status: String?
-    @State private var inFlight = false
     @State private var showScanner = false
     @State private var selectedPhoto: PhotosPickerItem?
     @State private var galleryError: String?
     @State private var detectTask: Task<Void, Never>?
-    /// Phase 4: set after the SDK's prepare step reports a USDB→Bitcoin
-    /// conversion for this payment — the sheet then requires a second,
-    /// informed tap before firing.
-    @State private var conversionPreview: SendPaymentPreview?
+    @State private var flow = SendFlow()
 
     private var decoded: Bolt11.DecodedInvoice? { Bolt11.decode(invoice) }
     private var trimmedInvoice: String { invoice.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -744,6 +740,18 @@ struct SendInvoiceSheet: View {
         guard let v = Int64(amountText.filter { $0.isNumber }), v > 0 else { return nil }
         return v
     }
+
+    /// What tapping Pay now would pay.
+    private var request: SendRequest? {
+        var text = trimmedInvoice
+        if case .bolt11 = inputType { text = normalizeInvoice(text) }
+        return SendRequest(text: text, type: inputType, sats: amountSats)
+    }
+
+    /// Phase 4: set when the SDK's prepare step reported a USDB→Bitcoin
+    /// conversion for this payment — the sheet then requires a second,
+    /// informed tap before firing.
+    private var conversionPreview: SendPaymentPreview? { flow.preview(for: request) }
 
     private var canProceed: Bool {
         if trimmedInvoice.isEmpty { return false }
@@ -781,8 +789,10 @@ struct SendInvoiceSheet: View {
         .navigationTitle("Send")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            ToolbarItem(placement: .topBarTrailing) { Button("Close", action: dismiss) }
+            ToolbarItem(placement: .topBarTrailing) { Button("Close") { flow.close(); dismiss() } }
         }
+        .onAppear { flow.open() }
+        .onDisappear { flow.close() }
         .fullScreenCover(isPresented: $showScanner) {
             QRCodeScannerView(
                 onScanned: { code in
@@ -866,12 +876,8 @@ struct SendInvoiceSheet: View {
                     }
                 }
                 .background(Color.wispSurfaceVariant.opacity(0.4), in: RoundedRectangle(cornerRadius: 14))
-                .onChange(of: invoice) { _, _ in
-                    scheduleDetect()
-                    // A stale conversion estimate describes the previous
-                    // payment — drop it when the input changes.
-                    conversionPreview = nil
-                }
+                .disabled(flow.isBusy)
+                .onChange(of: invoice) { _, _ in scheduleDetect() }
                 .onChange(of: selectedPhoto) { _, item in
                     guard let item else { return }
                     Task { await decodeQRFromPhoto(item) }
@@ -895,6 +901,7 @@ struct SendInvoiceSheet: View {
                             TextField("Amount in sats", text: $amountText)
                                 .keyboardType(.numberPad)
                                 .font(.system(.body, design: .rounded))
+                                .disabled(flow.isBusy)
                         }
                         .padding(.horizontal, 16)
                         .padding(.vertical, 14)
@@ -998,10 +1005,11 @@ struct SendInvoiceSheet: View {
 
                 // Pay / Next button
                 Button {
-                    Task { await pay() }
+                    guard let request else { return }
+                    Task { await pay(request) }
                 } label: {
                     Group {
-                        if inFlight { ProgressView().tint(.white) } else {
+                        if flow.isBusy { ProgressView().tint(.white) } else {
                             Text(conversionPreview != nil ? "Confirm & Pay" : buttonLabel)
                                 .font(.subheadline.weight(.semibold))
                                 .foregroundStyle(.white)
@@ -1014,7 +1022,7 @@ struct SendInvoiceSheet: View {
                         in: RoundedRectangle(cornerRadius: 14)
                     )
                 }
-                .disabled(!canProceed || inFlight)
+                .disabled(!canProceed || flow.isBusy)
                 .buttonStyle(.plain)
             }
             .padding(.horizontal, 20)
@@ -1025,6 +1033,7 @@ struct SendInvoiceSheet: View {
 
     private func scheduleDetect() {
         detectTask?.cancel()
+        isDetecting = false
         let input = trimmedInvoice
         guard !input.isEmpty else { inputType = .unknown; return }
         detectTask = Task {
@@ -1032,62 +1041,37 @@ struct SendInvoiceSheet: View {
             guard !Task.isCancelled else { return }
             isDetecting = true
             let result = await store.detectInputType(input)
+            // An answer about an earlier text must not replace a newer one.
+            guard !Task.isCancelled else { return }
             isDetecting = false
             withAnimation(.easeInOut(duration: 0.2)) { inputType = result }
         }
     }
 
-    private func pay() async {
+    private func pay(_ request: SendRequest) async {
         // Phase 4: before the first pay attempt, run the SDK's prepare step
         // so a USDB→Bitcoin conversion is disclosed and confirmed rather
         // than happening silently. NWC wallets skip prepare (unsupported)
         // and pay as before; a failed prepare shows its message and stops.
-        if conversionPreview == nil, store.mode == .spark {
-            inFlight = true
-            status = nil
-            var isBolt11 = false
-            if case .bolt11 = inputType { isBolt11 = true }
-            let input = isBolt11 ? normalizeInvoice(trimmedInvoice) : trimmedInvoice
-            let prepareResult = await store.preparePayment(
-                input: input,
-                amountSats: amountSats.map { UInt64($0) }
-            )
-            inFlight = false
-            switch SendPreviewStep(prepareResult) {
-            case .confirm(let preview):
-                conversionPreview = preview
-                return
-            case .stop(let error):
-                showFailure(error)
-                return
-            case .pay:
-                break
-            }
-        }
-
-        inFlight = true; defer { inFlight = false }
-        conversionPreview = nil
         status = nil
-        let input = trimmedInvoice
-        let result: Result<String, WalletError>
-
-        switch inputType {
-        case .bolt11:
-            result = await store.payInvoice(normalizeInvoice(input))
-        case .sparkLnurl, .lightningAddressNeedsResolve:
-            guard let sats = amountSats else { return }
-            result = await store.payLightningAddress(input, amountSats: sats)
-        case .unknown:
-            // Try as raw bolt11 anyway
-            result = await store.payInvoice(normalizeInvoice(input))
-        }
-
-        switch result {
-        case .success:
+        let outcome = await flow.pay(
+            request,
+            prepare: { await store.preparePayment(input: $0.input, amountSats: $0.sats.map { UInt64($0) }) },
+            send: {
+                switch $0 {
+                case .invoice(let bolt11): await store.payInvoice(bolt11)
+                case .address(let address, let sats): await store.payLightningAddress(address, amountSats: sats)
+                }
+            }
+        )
+        switch outcome {
+        case .paid:
             onPaid?()
-            dismiss()
-        case .failure(let err):
-            showFailure(err)
+            if !flow.isClosed { dismiss() }
+        case .failed(let error):
+            showFailure(error)
+        case .asks, .nothingSent:
+            break
         }
     }
 
@@ -1095,7 +1079,7 @@ struct SendInvoiceSheet: View {
         status = error.localizedDescription
         if let onRefused, let refusal = InvoiceZapInstead.payRefusal(forError: error) {
             onRefused(refusal)
-            dismiss()
+            if !flow.isClosed { dismiss() }
         }
     }
 
@@ -1123,6 +1107,8 @@ struct SendInvoiceSheet: View {
             try handler.perform([request])
             if let result = (request.results as? [VNBarcodeObservation])?.first,
                let payload = result.payloadStringValue {
+                // Too late once Pay was tapped: the fields are locked until that payment is done.
+                guard !flow.isBusy else { return }
                 invoice = normalizeInvoice(payload)
             } else {
                 galleryError = "No QR code found in image"
