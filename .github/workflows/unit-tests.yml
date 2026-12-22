@@ -17,14 +17,14 @@ concurrency:
 env:
   # Pinned to what the Mac runs use, so a new runner image can't change the
   # toolchain or the simulator without anyone noticing.
-  DEVELOPER_DIR: /Applications/Xcode_27.3.app/Contents/Developer
+  DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
   SIMULATOR_NAME: iPhone 17
   SIMULATOR_OS: '27.2'
 
 jobs:
   unit-tests:
     name: ${{ matrix.name }}
-    runs-on: xcode-27
+    runs-on: macos-26
     timeout-minutes: 90
     strategy:
       fail-fast: false
