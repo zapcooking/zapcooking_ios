@@ -14,6 +14,7 @@ enum SafetyContext: Sendable, Equatable {
 /// hot path; the snapshot is replaced atomically when a setting changes.
 final class SafetyFilterSnapshot: @unchecked Sendable {
     let mutedWords: Set<String>           // already lowercased
+    /// The member's own blocks plus the accounts the app blocks for everyone.
     let blockedPubkeys: Set<String>
     let mutedThreads: Set<String>
     let wotEnabled: Bool
@@ -35,7 +36,7 @@ final class SafetyFilterSnapshot: @unchecked Sendable {
          reportedEventIds: Set<String> = [],
          reportedPubkeys: Set<String> = []) {
         self.mutedWords = mutedWords
-        self.blockedPubkeys = blockedPubkeys
+        self.blockedPubkeys = blockedPubkeys.union(MuteRepository.appBlockedPubkeys)
         self.mutedThreads = mutedThreads
         self.wotEnabled = wotEnabled
         self.qualifiedNetwork = qualifiedNetwork

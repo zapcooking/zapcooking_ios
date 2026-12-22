@@ -730,6 +730,8 @@ actor RelayConn {
                       let obj = arr[2] as? [String: Any],
                       let event = NostrEvent(json: obj),
                       let sub = subs[subId] else { continue }
+                // Accounts the app blocks for everyone never reach a screen or the disk.
+                if MuteRepository.isAppBlocked(event.pubkey) { continue }
                 attempt = 0
                 consecutiveFailures = 0
                 lastActive = Date()

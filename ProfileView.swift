@@ -199,7 +199,7 @@ struct ProfileView: View {
                         Label("Report", systemImage: "flag")
                     }
                     .accessibilityIdentifier("report-profile")
-                    let blocked = muteRepo.isBlocked(pubkey)
+                    let blocked = muteRepo.blockedPubkeys.contains(pubkey)
                     Button(role: blocked ? nil : .destructive) {
                         if blocked {
                             muteRepo.unblockUser(pubkey)
@@ -273,8 +273,11 @@ struct ProfileView: View {
 
     @ViewBuilder
     private var tabBody: some View {
-        if !isMe && muteRepo.isBlocked(pubkey) {
+        if !isMe && muteRepo.blockedPubkeys.contains(pubkey) {
             blockedBanner
+        } else if MuteRepository.isAppBlocked(pubkey) {
+            // The app's block, not the member's: nothing to show or unmute.
+            EmptyView()
         } else {
             switch selectedTab {
             case .recipes:
@@ -777,7 +780,7 @@ private struct ProfileHeaderView: View {
     /// circular icon-only buttons with a tinted active state. No text labels;
     /// the icons flip and recolor to communicate the toggled state.
     private var actionButtons: some View {
-        let blocked = muteRepo.isBlocked(viewModel.pubkey)
+        let blocked = muteRepo.blockedPubkeys.contains(viewModel.pubkey)
         let following = viewModel.youFollow
         return HStack(spacing: 8) {
             iconButton(

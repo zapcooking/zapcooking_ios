@@ -70,10 +70,8 @@ final class MuteRepository {
         // only *newly*-blocked authors — neither covers content stored before an
         // author was blocked (or before this source-level filter shipped).
         // Idempotent; a no-op when nothing matches.
-        let blockedSnapshot = blockedPubkeys
-        if !blockedSnapshot.isEmpty {
-            Task.detached { await EventStore.shared.removeBlockedAuthors(blockedSnapshot) }
-        }
+        let blockedSnapshot = blockedPubkeys.union(Self.appBlockedPubkeys)
+        Task.detached { await EventStore.shared.removeBlockedAuthors(blockedSnapshot) }
     }
 
     func unbind() {
@@ -168,7 +166,21 @@ final class MuteRepository {
         return false
     }
 
-    func isBlocked(_ pubkey: String) -> Bool { blockedPubkeys.contains(pubkey) }
+    /// Accounts blocked everywhere in the app, for every member. Kept apart from
+    /// `blockedPubkeys`: that is the member's own list, saved, published as their
+    /// kind-10000 mute list and shown in Safety settings, and these must never be.
+    nonisolated static let appBlockedPubkeys: Set<String> = [
+        // Three spam accounts, blocked 2026-12-21
+        "3c0102537468870c595b65aac0e15869d18e268c055ad044c0aa40db5222b903",
+        "22cdf49c0c0b39ab4d7eafb500e1ca69efa7a0c91edf418d9a848b6f18997a67",
+        "e859f7912433cf3d3551e07dc31f9c964d4b464e3ff1449ddf0c2fbf8abc8d7f",
+    ]
+
+    nonisolated static func isAppBlocked(_ pubkey: String) -> Bool { appBlockedPubkeys.contains(pubkey) }
+
+    /// Blocked by the member, or for everyone by the app. Mute buttons read
+    /// `blockedPubkeys` instead: an app block isn't the member's to undo.
+    func isBlocked(_ pubkey: String) -> Bool { blockedPubkeys.contains(pubkey) || Self.isAppBlocked(pubkey) }
 
     func isThreadMuted(_ rootEventId: String) -> Bool { mutedThreads.contains(rootEventId) }
 

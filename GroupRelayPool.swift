@@ -462,7 +462,8 @@ actor GroupRelayPool {
             guard arr.count >= 3,
                   let subId = arr[1] as? String,
                   let obj = arr[2] as? [String: Any],
-                  let event = NostrEvent(json: obj) else { return }
+                  let event = NostrEvent(json: obj),
+                  !MuteRepository.isAppBlocked(event.pubkey) else { return }
             state.subscriptions[subId]?.continuation.yield(.event(event))
 
         case "EOSE":
