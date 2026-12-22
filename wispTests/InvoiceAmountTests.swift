@@ -1,0 +1,259 @@
+import Foundation
+import Testing
+@testable import wisp
+
+/// The app pays an invoice only when it is for exactly the amount asked for. Every invoice,
+/// server and wallet here is made up, and nothing reaches the network.
+@MainActor
+@Suite(.serialized)
+struct InvoiceAmountTests {
+    /// 21 sats, as asked for in these tests.
+    private static let exact = MadeUpInvoice.make(amount: "210n", hash: "z")
+
+    /// What a server may answer to a request for 21 sats, none of which may be paid.
+    private static var refused: [(name: String, invoice: String)] {
+        let other = MadeUpInvoice.make(amount: "210n")
+        return [
+            ("larger", MadeUpInvoice.make(amount: "21m")),
+            ("a sat less", MadeUpInvoice.make(amount: "200n")),
+            ("a millisat more", MadeUpInvoice.make(amount: "210010p")),
+            ("half a sat more", MadeUpInvoice.make(amount: "215n")),
+            ("a millisat less", MadeUpInvoice.make(amount: "209990p")),
+            ("not a whole millisat", MadeUpInvoice.make(amount: "210001p")),
+            ("no amount", MadeUpInvoice.make(amount: "")),
+            ("empty", ""),
+            ("plain text", "not an invoice"),
+            ("an address", "cook@example.com"),
+            ("an LNURL", "lnurl1dp68gurn8ghj7um9wfmxjcm99e3k7mf0v9cxj0m385ekvcenxc6r2c35xvukxefcv5mkvv34x5ekzd3ev56nyd3hxqurzepexejxxepnxscrvwfnv9nxzcn9xq6xyefhvgcxxcmyxymnserxfq5fns"),
+            ("cut short", String(other.dropLast(3))),
+            ("a letter changed", String(other.dropLast(20)) + "z" + String(other.suffix(19))),
+            ("a letter that isn't used", String(other.dropLast(1)) + "b"),
+            ("other alphabets", "lnb🍲210n1" + String(other.suffix(170))),
+        ]
+    }
+
+    // MARK: - The check itself
+
+    @Test func anInvoiceForTheAmount_passes_inAnyUsualForm() {
+        #expect(InvoiceAmountCheck.passes(Self.exact, askedMsats: 21_000))
+        #expect(InvoiceAmountCheck.passes(Self.exact.uppercased(), askedMsats: 21_000))
+        #expect(InvoiceAmountCheck.passes("lightning:" + Self.exact, askedMsats: 21_000))
+        #expect(InvoiceAmountCheck.passes(MadeUpInvoice.make(amount: "210000p"), askedMsats: 21_000))
+    }
+
+    @Test func anyOtherInvoice_isRefused() {
+        for (name, invoice) in Self.refused {
+            #expect(!InvoiceAmountCheck.passes(invoice, askedMsats: 21_000), "\(name)")
+        }
+        #expect(!InvoiceAmountCheck.passes(MadeUpInvoice.make(amount: "0n"), askedMsats: 0))
+        #expect(!InvoiceAmountCheck.passes(Self.exact, askedMsats: -21_000))
+    }
+
+    @Test func eachUnit_isReadExactly() {
+        for (amount, msats) in [
+            ("1m", 100_000_000), ("2500u", 250_000_000), ("210n", 21_000), ("210010p", 21_001), ("1", 100_000_000_000),
+        ] as [(String, Int64)] {
+            #expect(Bolt11.decode(MadeUpInvoice.make(amount: amount))?.amountMsats == msats, "\(amount)")
+        }
+        #expect(Bolt11.decode(MadeUpInvoice.make(amount: "210001p")) == nil)
+    }
+
+    @Test func aPaymentTheSparkSdkPrepared_followsTheSameRule() {
+        func passes(_ sats: UInt64 = 21, _ msats: UInt64? = 21_000, onTop: Bool = true, asked: Int64 = 21) -> Bool {
+            InvoiceAmountCheck.passes(preparedSats: sats, invoiceMsats: msats, feeOnTop: onTop, askedSats: asked)
+        }
+        #expect(passes())
+        #expect(!passes(21, 2_100_000_000))
+        #expect(!passes(21, 21_001))
+        #expect(!passes(21, nil))
+        #expect(!passes(22))
+        #expect(!passes(onTop: false), "the fee must not come out of what the recipient gets")
+        #expect(!passes(0, 0, asked: 0))
+        #expect(!passes(asked: -21))
+        #expect(!passes(asked: .max))
+    }
+
+    // MARK: - Zaps
+
+    @Test func aZap_paysTheExactInvoiceOnce() async throws {
+        for sats in [1, 21, 1_000, 1_000_000] as [Int64] {
+            let zap = try Zap(sats: sats, invoice: MadeUpInvoice.make(amount: "\(sats * 10)n"))
+            defer { zap.close() }
+            guard case .success = await zap.send() else { Issue.record("\(sats) sats was not sent"); continue }
+            #expect(zap.wallet.paid == [zap.invoice])
+        }
+    }
+
+    @Test func aZap_neverPaysAnotherInvoice() async throws {
+        for (name, invoice) in Self.refused {
+            let zap = try Zap(sats: 21, invoice: invoice)
+            defer { zap.close() }
+            guard case .failure(let failure) = await zap.send() else { Issue.record("sent: \(name)"); continue }
+            #expect(failure.errorDescription == "The invoice amount didn't match. Nothing was paid.", "\(name)")
+            #expect(zap.wallet.paid.isEmpty, "\(name)")
+            #expect(LnurlStub.requests(host: zap.host).count == 2, "asked again: \(name)")
+            #expect(EngagementRepository.shared.box(for: zap.eventId).counts.zapCount == 0, "\(name)")
+            if let hash = Bolt11.decode(invoice)?.paymentHash {
+                #expect(ZapSender.recipient(forPaymentHash: hash) != zap.recipient, "\(name)")
+            }
+        }
+    }
+
+    @Test func aZapFromAPost_showsTheReason_andIsNotKeptAsSent() async throws {
+        let zap = try Zap(sats: 21, invoice: MadeUpInvoice.make(amount: "21m"))
+        defer { zap.close() }
+        let store = ZapAnimationStore.shared
+        store.send(
+            keypair: zap.me, wallet: zap.store, recipientPubkey: zap.recipient, recipientLud16: zap.address,
+            eventId: zap.eventId, amountSats: 21
+        )
+        for _ in 0..<200 where store.errors[zap.eventId] == nil { try await Task.sleep(for: .milliseconds(25)) }
+        #expect(store.errors[zap.eventId] == "The invoice amount didn't match. Nothing was paid.")
+        #expect(!store.inFlight.contains(zap.eventId))
+        #expect(!store.bursting.contains(zap.eventId))
+        #expect(zap.wallet.paid.isEmpty)
+    }
+
+    @Test func aZapOfNothing_asksNobody() async throws {
+        for sats in [0, -21, .max] as [Int64] {
+            let zap = try Zap(sats: sats, invoice: Self.exact)
+            defer { zap.close() }
+            guard case .failure = await zap.send() else { Issue.record("\(sats) was sent"); continue }
+            #expect(LnurlStub.requests(host: zap.host).isEmpty)
+            #expect(zap.wallet.paid.isEmpty)
+        }
+    }
+
+    // MARK: - Lightning addresses
+
+    @Test func aLightningAddress_isPaidOnlyTheExactInvoice() async throws {
+        let good = try Zap(sats: 21, invoice: Self.exact)
+        defer { good.close() }
+        guard case .success = await good.store.payLightningAddress(good.address, amountSats: 21) else {
+            Issue.record("the exact invoice was refused"); return
+        }
+        #expect(good.wallet.paid == [Self.exact])
+
+        for (name, invoice) in Self.refused {
+            let bad = try Zap(sats: 21, invoice: invoice)
+            defer { bad.close() }
+            guard case .failure(let error) = await bad.store.payLightningAddress(bad.address, amountSats: 21) else {
+                Issue.record("paid: \(name)"); continue
+            }
+            #expect(error.errorDescription == "The invoice amount didn't match. Nothing was paid.", "\(name)")
+            #expect(bad.wallet.paid.isEmpty, "\(name)")
+        }
+    }
+
+    @Test func anAmountTheServerDoesNotTake_isRefusedWithItsRange() async throws {
+        for sats in [10, 5_001] as [Int64] {
+            let zap = try Zap(sats: sats, invoice: MadeUpInvoice.make(amount: "10u"), min: 999_001, max: 5_000_000)
+            defer { zap.close() }
+            guard case .failure(let error) = await zap.store.payLightningAddress(zap.address, amountSats: sats) else {
+                Issue.record("\(sats) was paid"); continue
+            }
+            #expect(error.errorDescription == "Amount out of range (1000–5000 sats)")
+            #expect(LnurlStub.requests(host: zap.host).count == 1, "no invoice may be asked for")
+            #expect(zap.wallet.paid.isEmpty)
+        }
+        let none = try Zap(sats: 0, invoice: Self.exact)
+        defer { none.close() }
+        guard case .failure = await none.store.payLightningAddress(none.address, amountSats: 0) else {
+            Issue.record("nothing was paid for"); return
+        }
+        #expect(LnurlStub.requests(host: none.host).isEmpty)
+    }
+}
+
+/// One member, one recipient and a Lightning server, all made up.
+@MainActor
+private struct Zap {
+    let me: Keypair
+    let wallet = RecordingWallet()
+    let store: WalletStore
+    let recipient: String
+    let eventId = Hex.encode(Schnorr.randomPrivkey())
+    let host = "\(UUID().uuidString.lowercased()).lnurl.test"
+    let sats: Int64
+    let invoice: String
+    var address: String { "cook@\(host)" }
+
+    init(sats: Int64, invoice: String, min: Int64 = 1_000, max: Int64 = 100_000_000_000) throws {
+        func key() throws -> Keypair {
+            let secret = Schnorr.randomPrivkey()
+            return Keypair(privkey: Hex.encode(secret), pubkey: Hex.encode(try Schnorr.xonlyPubkey(privkey32: secret)))
+        }
+        me = try key()
+        recipient = try key().pubkey
+        store = WalletStore(keypair: me, wallet: wallet)
+        self.sats = sats
+        self.invoice = invoice
+        // Known already, so the zap doesn't look it up on a relay.
+        RelayListRepository.shared.ingest(NostrEvent(
+            id: "", pubkey: recipient, kind: 10002, createdAt: 1, tags: [["r", "wss://relay.example.com"]], content: "", sig: ""
+        ))
+        LnurlStub.serve(host: host, invoice: invoice, min: min, max: max)
+        URLProtocol.registerClass(LnurlStub.self)
+    }
+
+    func close() {
+        URLProtocol.unregisterClass(LnurlStub.self)
+        UserDefaults.standard.removeObject(forKey: "relaylist_\(recipient)")
+    }
+
+    func send() async -> Result<Void, ZapSender.Failure> {
+        await ZapSender.sendZap(
+            keypair: me, wallet: store, recipientPubkey: recipient, recipientLud16: address, eventId: eventId, amountSats: sats
+        )
+    }
+}
+
+/// A wallet that writes down what it was asked to pay.
+@MainActor
+private final class RecordingWallet: Wallet {
+    private(set) var paid: [String] = []
+    let balanceMsats: Int64? = nil
+    let isConnected = true
+    let statusLog = AsyncStream<String> { $0.finish() }
+    let paymentReceived = AsyncStream<Int64> { $0.finish() }
+    let balanceUpdates = AsyncStream<Int64> { $0.finish() }
+    func hasConnection() -> Bool { true }
+    func connect() async {}
+    func disconnect() {}
+    func fetchBalance() async -> Result<Int64, WalletError> { .failure(.notConnected) }
+    func payInvoice(_ bolt11: String) async -> Result<String, WalletError> {
+        paid.append(bolt11)
+        return .success("paid")
+    }
+    func makeInvoice(amountMsats: Int64, description: String, expirySecs: Int64) async -> Result<String, WalletError> { .failure(.notConnected) }
+    func listTransactions(limit: Int, offset: Int) async -> Result<[WalletTransaction], WalletError> { .success([]) }
+}
+
+/// The Lightning address servers: `/.well-known/lnurlp/…` answers with the limits, `/pay` with the invoice.
+nonisolated private final class LnurlStub: URLProtocol, @unchecked Sendable {
+    private struct Host { let invoice: String; let min: Int64; let max: Int64; var requests: [URL] = [] }
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var hosts: [String: Host] = [:]
+
+    static func serve(host: String, invoice: String, min: Int64, max: Int64) {
+        lock.withLock { hosts[host] = Host(invoice: invoice, min: min, max: max) }
+    }
+    static func requests(host: String) -> [URL] { lock.withLock { hosts[host]?.requests ?? [] } }
+
+    override class func canInit(with request: URLRequest) -> Bool { request.url?.host?.hasSuffix(".lnurl.test") == true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func stopLoading() {}
+    override func startLoading() {
+        guard let url = request.url, let name = url.host, let host = Self.lock.withLock({
+            Self.hosts[name]?.requests.append(url)
+            return Self.hosts[name]
+        }) else { return }
+        let answer: [String: Any] = url.path == "/pay" ? ["pr": host.invoice] : [
+            "tag": "payRequest", "callback": "https://\(name)/pay", "allowsNostr": true,
+            "minSendable": host.min, "maxSendable": host.max,
+        ]
+        client?.urlProtocol(self, didReceive: HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: try! JSONSerialization.data(withJSONObject: answer))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+}

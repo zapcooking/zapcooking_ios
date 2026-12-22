@@ -484,6 +484,10 @@ final class SparkWallet: Wallet {
                 amount: BInt(amountSats),
                 payRequest: payRequest
             ))
+            guard Self.isForAmount(prepare, askedSats: amountSats) else {
+                emit(InvoiceAmountCheck.mismatchMessage)
+                return .failure(.invoiceAmountMismatch)
+            }
             emit("Sending payment…")
             let response = try await sdk.lnurlPay(request: LnurlPayRequest(prepareResponse: prepare))
             // lnurlPay returns a payment whose status may be FAILED without
@@ -606,6 +610,13 @@ final class SparkWallet: Wallet {
         }
     }
 
+    private static func isForAmount(_ prepared: PrepareLnurlPayResponse, askedSats: Int64) -> Bool {
+        InvoiceAmountCheck.passes(
+            preparedSats: prepared.amountSats, invoiceMsats: prepared.invoiceDetails.amountMsat,
+            feeOnTop: prepared.feePolicy == .feesExcluded, askedSats: askedSats
+        )
+    }
+
     private func prepareLnurlPayment(payRequest: LnurlPayRequestDetails, amountSats: UInt64?) async -> Result<SendPaymentPreview, WalletError> {
         guard let sdk else { return .failure(.notConnected) }
         guard let amountSats else { return .failure(.other("Enter an amount first")) }
@@ -614,6 +625,9 @@ final class SparkWallet: Wallet {
                 amount: BInt(Int64(clamping: amountSats)),
                 payRequest: payRequest
             ))
+            guard Self.isForAmount(prepare, askedSats: Int64(clamping: amountSats)) else {
+                return .failure(.invoiceAmountMismatch)
+            }
             return .success(SendPaymentPreview(
                 feeSats: prepare.feeSats,
                 willConvert: prepare.conversionEstimate != nil

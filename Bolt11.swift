@@ -10,7 +10,9 @@ nonisolated enum Bolt11 {
     private static let hrpAmountRegex = try! NSRegularExpression(pattern: #"ln\w+?(\d+)([munp]?)$"#)
 
     struct DecodedInvoice {
-        let amountSats: Int64?
+        /// The exact amount. Nil when the invoice names none.
+        let amountMsats: Int64?
+        var amountSats: Int64? { amountMsats.map { $0 / 1000 } }
         let paymentHash: String?
         let description: String?
         let expiry: Int64
@@ -40,10 +42,10 @@ nonisolated enum Bolt11 {
         let dataLen = data5.count - 6
         if dataLen < 7 + 104 { return nil }
 
-        let amountSats: Int64?
+        let amountMsats: Int64?
         switch parseHrpAmount(hrp) {
-        case .none: amountSats = nil
-        case .sats(let sats): amountSats = sats
+        case .none: amountMsats = nil
+        case .msats(let msats): amountMsats = msats
         case .invalid: return nil
         }
 
@@ -87,7 +89,7 @@ nonisolated enum Bolt11 {
         }
 
         return DecodedInvoice(
-            amountSats: amountSats,
+            amountMsats: amountMsats,
             paymentHash: paymentHash,
             description: description,
             expiry: expiry,
@@ -95,7 +97,7 @@ nonisolated enum Bolt11 {
         )
     }
 
-    private enum HrpAmount { case none, sats(Int64), invalid }
+    private enum HrpAmount { case none, msats(Int64), invalid }
 
     private static func parseHrpAmount(_ hrp: String) -> HrpAmount {
         let ns = hrp as NSString
@@ -105,18 +107,17 @@ nonisolated enum Bolt11 {
         let mult = ns.substring(with: m.range(at: 2))
         guard let amount = Int64(amountStr) else { return .invalid }
         // Compared before multiplying, so the multiplication can't overflow.
-        func times(_ satsPerUnit: Int64) -> HrpAmount {
-            amount <= maxSats / satsPerUnit ? .sats(amount * satsPerUnit) : .invalid
-        }
-        func dividedBy(_ unitsPerSat: Int64) -> HrpAmount {
-            amount / unitsPerSat <= maxSats ? .sats(amount / unitsPerSat) : .invalid
+        let maxMsats = maxSats * 1000
+        func times(_ msatsPerUnit: Int64) -> HrpAmount {
+            amount <= maxMsats / msatsPerUnit ? .msats(amount * msatsPerUnit) : .invalid
         }
         switch mult {
-        case "m": return times(100_000)
-        case "u": return times(100)
-        case "n": return dividedBy(10)
-        case "p": return dividedBy(10_000)
-        default:  return times(100_000_000)
+        case "m": return times(100_000_000)
+        case "u": return times(100_000)
+        case "n": return times(100)
+        // Ten of these make a millisat, the smallest amount there is.
+        case "p": return amount % 10 == 0 && amount / 10 <= maxMsats ? .msats(amount / 10) : .invalid
+        default:  return times(100_000_000_000)
         }
     }
 
@@ -133,6 +134,25 @@ nonisolated enum Bolt11 {
             }
         }
         return result
+    }
+}
+
+/// The check before every payment the member asked for by amount: the invoice that came back
+/// must be for exactly that amount.
+nonisolated enum InvoiceAmountCheck {
+    static let mismatchMessage = "The invoice amount didn't match. Nothing was paid."
+
+    /// False also for an invoice that names no amount or can't be read.
+    static func passes(_ invoice: String, askedMsats: Int64) -> Bool {
+        guard askedMsats > 0, Bech32.hasValidChecksum(invoice) else { return false }
+        return Bolt11.decode(invoice)?.amountMsats == askedMsats
+    }
+
+    /// The same check for a payment the Spark SDK prepared. The recipient must also get the
+    /// whole amount, with the fee on top.
+    static func passes(preparedSats: UInt64, invoiceMsats: UInt64?, feeOnTop: Bool, askedSats: Int64) -> Bool {
+        guard feeOnTop, askedSats > 0, askedSats <= Bolt11.maxSats else { return false }
+        return preparedSats == UInt64(askedSats) && invoiceMsats == UInt64(askedSats) * 1000
     }
 }
 

@@ -84,8 +84,9 @@ final class WalletStore {
     }
     private(set) var nwcBackupSearchState: NwcBackupSearchState = .idle
 
-    init(keypair: Keypair) {
+    init(keypair: Keypair, wallet: Wallet? = nil) {
         self.keypair = keypair
+        self.wallet = wallet
         self.mode = WalletMode.load(for: keypair.pubkey)
         self.balanceMsats = WalletCache.loadBalance(for: keypair.pubkey)
         self.transactions = WalletCache.loadTransactions(for: keypair.pubkey)
@@ -587,6 +588,7 @@ final class WalletStore {
     /// Pay a lightning address via LNURL-pay. For Spark uses the native SDK path;
     /// for NWC resolves the LNURL manually and pays the resulting bolt11.
     func payLightningAddress(_ address: String, amountSats: Int64) async -> Result<String, WalletError> {
+        guard (1...Bolt11.maxSats).contains(amountSats) else { return .failure(.other("Enter an amount first")) }
         // Spark: parse + pay via the SDK's native LNURL-pay path.
         if let spark = wallet as? SparkWallet {
             let result = await spark.parseAndPayLnurl(address, amountSats: amountSats)

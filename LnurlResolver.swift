@@ -55,8 +55,10 @@ enum LnurlResolver {
         return !user.isEmpty && domain.contains(".") && !domain.hasSuffix(".")
     }
 
-    /// Manually resolve a lightning address or lnurl: URI and fetch a bolt11 invoice.
+    /// Manually resolve a lightning address or lnurl: URI and fetch a bolt11 invoice,
+    /// which is always for `amountMsats`.
     static func resolve(_ input: String, amountMsats: Int64) async -> Result<String, WalletError> {
+        guard amountMsats > 0 else { return .failure(.other("Enter an amount first")) }
         do {
             // Derive the LNURL-pay URL.
             let payUrl: URL
@@ -92,12 +94,15 @@ enum LnurlResolver {
             guard meta.tag == "payRequest" else {
                 return .failure(.other("Not a LNURL-pay endpoint"))
             }
-            let clampedMsats = max(Int64(meta.minSendable), min(amountMsats, Int64(meta.maxSendable)))
+            guard amountMsats >= meta.minSendable, amountMsats <= meta.maxSendable else {
+                let min = meta.minSendable / 1000 + (meta.minSendable % 1000 > 0 ? 1 : 0)
+                return .failure(.other("Amount out of range (\(min)–\(meta.maxSendable / 1000) sats)"))
+            }
             guard var callbackUrl = URLComponents(string: meta.callback) else {
                 return .failure(.other("Invalid LNURL callback"))
             }
             var params = callbackUrl.queryItems ?? []
-            params.append(URLQueryItem(name: "amount", value: "\(clampedMsats)"))
+            params.append(URLQueryItem(name: "amount", value: "\(amountMsats)"))
             callbackUrl.queryItems = params
             guard let cbUrl = callbackUrl.url else {
                 return .failure(.other("Could not build callback URL"))
@@ -109,6 +114,9 @@ enum LnurlResolver {
                   let inv = try? JSONDecoder().decode(LnurlInvoice.self, from: invData),
                   let bolt11 = inv.pr else {
                 return .failure(.other("Could not fetch invoice from provider"))
+            }
+            guard InvoiceAmountCheck.passes(bolt11, askedMsats: amountMsats) else {
+                return .failure(.invoiceAmountMismatch)
             }
             return .success(bolt11)
         } catch {
