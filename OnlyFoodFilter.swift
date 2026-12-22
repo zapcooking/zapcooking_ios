@@ -92,7 +92,7 @@ nonisolated struct OnlyFoodFilter: Sendable {
         OnlyFoodFilter(
             isUserBlocked: {
                 let s = SafetyFilter.shared.snapshot
-                return s.blockedPubkeys.contains($0) || s.reportedPubkeys.contains($0)
+                return s.isBlocked($0) || s.reportedPubkeys.contains($0)
             },
             containsMutedWord: { content in
                 let words = SafetyFilter.shared.snapshot.mutedWords
@@ -107,9 +107,13 @@ nonisolated struct OnlyFoodFilter: Sendable {
         )
     }
 
+    private func isAppListed(_ pubkey: String) -> Bool {
+        blockedPubkeys.contains(pubkey) || blockedPubkeys.contains(pubkey.lowercased())
+    }
+
     func decideKind1(_ event: NostrEvent) -> Decision {
         if event.createdAt > nowSeconds() + Self.futureSkewSeconds { return .futureDated }
-        if blockedPubkeys.contains(event.pubkey) { return .blockedPubkey }
+        if isAppListed(event.pubkey) { return .blockedPubkey }
         if isUserBlocked(event.pubkey) { return .userBlocked }
         if isDeleted(event.id) { return .deleted }
         if containsMutedWord(event.content) { return .mutedWord }
@@ -148,7 +152,7 @@ nonisolated struct OnlyFoodFilter: Sendable {
         guard !trimmed.isEmpty, let inner = NostrEvent.fromJSON(trimmed), inner.kind == 1 else {
             return (.unparseable, nil)
         }
-        if blockedPubkeys.contains(inner.pubkey) { return (.blockedPubkey, inner) }
+        if isAppListed(inner.pubkey) { return (.blockedPubkey, inner) }
         if isUserBlocked(inner.pubkey) { return (.userBlocked, inner) }
         if containsMutedWord(inner.content) { return (.mutedWord, inner) }
         if Self.isStructuralSpam(inner) { return (.structuralSpam, inner) }
@@ -159,7 +163,7 @@ nonisolated struct OnlyFoodFilter: Sendable {
     /// The checks Android runs on every event before switching on kind.
     private func preCheck(_ event: NostrEvent) -> Decision? {
         if event.createdAt > nowSeconds() + Self.futureSkewSeconds { return .futureDated }
-        if blockedPubkeys.contains(event.pubkey) { return .blockedPubkey }
+        if isAppListed(event.pubkey) { return .blockedPubkey }
         if isUserBlocked(event.pubkey) { return .userBlocked }
         if isDeleted(event.id) { return .deleted }
         return nil

@@ -25,6 +25,10 @@ final class SafetyFilterSnapshot: @unchecked Sendable {
     let hellthreadThreshold: Int
     /// Event ids the reporter successfully reported. Local hide, not a mute.
     let reportedEventIds: Set<String>
+    /// Whether the member or the app blocks this account. Ask this rather than the set: it
+    /// ignores letter case for the app's block.
+    nonisolated func isBlocked(_ pubkey: String) -> Bool { blockedPubkeys.contains(pubkey) || MuteRepository.isAppBlocked(pubkey) }
+
     /// Pubkeys hidden by a profile-level report. Distinct from `blockedPubkeys`
     /// (those sync as kind-10000); this set is reporter-local.
     let reportedPubkeys: Set<String>
@@ -135,7 +139,7 @@ final class SafetyFilter: @unchecked Sendable {
             return .reported
         }
 
-        if !s.blockedPubkeys.isEmpty, s.blockedPubkeys.contains(event.pubkey) {
+        if s.isBlocked(event.pubkey) {
             return .blocked
         }
 
@@ -145,7 +149,7 @@ final class SafetyFilter: @unchecked Sendable {
         // inner pubkey out of the JSON content and apply the same block check.
         if event.kind == 6, !s.blockedPubkeys.isEmpty,
            let innerPubkey = Self.repostInnerPubkey(event),
-           s.blockedPubkeys.contains(innerPubkey) {
+           s.isBlocked(innerPubkey) {
             return .blocked
         }
 
@@ -250,10 +254,10 @@ final class SafetyFilter: @unchecked Sendable {
     func isHardBlocked(event: NostrEvent) -> Bool {
         let s = _current
         guard !s.blockedPubkeys.isEmpty else { return false }
-        if s.blockedPubkeys.contains(event.pubkey) { return true }
+        if s.isBlocked(event.pubkey) { return true }
         if event.kind == 6,
            let innerPubkey = Self.repostInnerPubkey(event),
-           s.blockedPubkeys.contains(innerPubkey) {
+           s.isBlocked(innerPubkey) {
             return true
         }
         return false

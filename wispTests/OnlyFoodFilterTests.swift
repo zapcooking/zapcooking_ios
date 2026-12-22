@@ -111,6 +111,25 @@ struct OnlyFoodFilterTests {
         }
     }
 
+    /// Notes, polls and reposts, for every account on the list.
+    @Test func letterCaseInAKeyDoesntMatter() throws {
+        let f = filter(Config())
+        for key in OnlyFoodFilter.blockedPubkeys.map({ $0.uppercased() }) {
+            #expect(f.decideKind1(ev("spam", pubkey: key, content: "food")) == .blockedPubkey)
+            #expect(f.decidePoll(ev("spam", pubkey: key, content: "food")) == .blockedPubkey)
+            let inner: [String: Any] = [
+                "id": "spam", "pubkey": key, "kind": 1, "created_at": now - 100,
+                "tags": [[String]](), "content": "food", "sig": ""
+            ]
+            let json = String(decoding: try JSONSerialization.data(withJSONObject: inner), as: UTF8.self)
+            let repost = NostrEvent(
+                id: "repost", pubkey: "good", kind: 6, createdAt: now - 50,
+                tags: [], content: json, sig: ""
+            )
+            #expect(f.decideRepost(repost).decision == .blockedPubkey)
+        }
+    }
+
     @Test func structuralSpam_boundaries() {
         let f = filter(Config())
         let p = { (n: Int) in (0..<n).map { ["p", "p\($0)"] } }

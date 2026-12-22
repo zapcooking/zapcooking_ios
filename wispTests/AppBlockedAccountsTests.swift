@@ -107,6 +107,98 @@ struct AppBlockedAccountsTests {
         _ = await EventStore.shared.removeByAuthor(cook)
     }
 
+    @Test func letterCaseInAKeyDoesntMatter() {
+        SafetyFilter.shared.install(.empty)
+        let other = spam.uppercased()
+        #expect(MuteRepository().isBlocked(other))
+        #expect(SafetyFilter.shared.dropReason(event: note(by: other), context: .feed) == .blocked)
+        #expect(SafetyFilter.shared.dropReason(event: repost(of: note(by: other)), context: .feed) == .blocked)
+        #expect(OnlyFoodFilter.live().decideKind1(note(by: other)) != .accept)
+        #expect(FreshPosts.isMuted(note(by: other), by: SafetyFilter.shared.snapshot))
+        #expect(!EventStore.survivesBlock(note(by: other)))
+        #expect(!MuteRepository().isBlocked(cook.uppercased()))
+    }
+
+    // MARK: - Zaps and live streams
+
+    /// A receipt signed by a wallet service, for 1,000 sats sent by `sender`.
+    private func zap(from sender: String, _ tags: [[String]]) -> NostrEvent {
+        // The reader takes the payment hash from the invoice, so each needs its own.
+        let letters = Array("qpzry9x8gf2tvdw0s3jn54khce6mua7l")
+        let hash = String((0..<51).map { _ in letters.randomElement()! }) + "q"
+        let invoice = "lnbc10u1" + "qqqqqqq" + "pp5" + hash + String(repeating: "q", count: 110)
+        let request = json(note(by: sender, kind: 9734, tags: [["poll_option", "0"]], content: "made-up zap message"))
+        return note(by: String(repeating: "f", count: 64), kind: 9735,
+                    tags: tags + [["bolt11", invoice], ["description", request]], content: "")
+    }
+
+    @Test func aZapFromThemIsntShownInAThread() {
+        SafetyFilter.shared.install(.empty)
+        let post = note(by: cook)
+        let vm = ThreadViewModel(seedEventId: post.id, authorHint: nil, keypair: Keypair(privkey: "", pubkey: cook))
+        vm.ingestEngagement([zap(from: spam, [["e", post.id]]), zap(from: spam.uppercased(), [["e", post.id]])])
+        #expect((vm.engagement[post.id]?.zapCount ?? 0) == 0)
+        #expect(EngagementRepository.shared.box(for: post.id).counts.zappers.isEmpty)
+        vm.ingestEngagement([zap(from: cook, [["e", post.id]])])
+        #expect(vm.engagement[post.id]?.zappers.map(\.pubkey) == [cook])
+        #expect(vm.engagement[post.id]?.zapSats == 1000)
+    }
+
+    @Test func aZapFromThemOnTheMembersPostIsntCounted() throws {
+        SafetyFilter.shared.install(.empty)
+        let post = note(by: cook)
+        let vm = NotificationsViewModel(keypair: try newAccount(), repo: NotificationRepository())
+        vm.fanInZapReceiptToEngagement(zap(from: spam, [["e", post.id]]))
+        #expect(EngagementRepository.shared.box(for: post.id).counts.zappers.isEmpty)
+        vm.fanInZapReceiptToEngagement(zap(from: cook, [["e", post.id]]))
+        #expect(EngagementRepository.shared.box(for: post.id).counts.zappers.map(\.pubkey) == [cook])
+    }
+
+    @Test func aZapVoteFromThemIsntCounted() {
+        let poll = note(by: cook, kind: Nip69.kindZapPoll,
+                        tags: [["poll_option", "0", "yes"], ["poll_option", "1", "no"]], content: "made-up zap poll")
+        let votes = PollTallyRepository.shared
+        // Puts the poll in the tally without opening a relay subscription.
+        votes.applyOptimisticZapVote(pollEvent: poll, optionIndex: 1, voterPubkey: String(repeating: "d", count: 64), sats: 5, ts: 1)
+        votes.ingestZapReceipt(zap(from: spam, [["e", poll.id]]))
+        #expect(votes.tally(for: poll.id).totalSats == 5)
+        votes.ingestZapReceipt(zap(from: cook, [["e", poll.id]]))
+        #expect(votes.tally(for: poll.id).totalSats == 1005)
+    }
+
+    @Test func aZapFromThemIsntShownInLiveChat() {
+        let live = LiveStreamRepository()
+        live.addStreamZap(zap(from: spam, [["a", "s"]]), aTag: "s")
+        live.addArchivedZaps([zap(from: spam, [["a", "s"]])], aTag: "s", announceFrom: 5_000)
+        #expect(live.messages(for: "s").isEmpty)
+        #expect((live.streamZapTotalsSats["s"] ?? 0) == 0)
+        live.addStreamZap(zap(from: cook, [["a", "s"]]), aTag: "s")
+        #expect(live.messages(for: "s").map(\.senderPubkey) == [cook])
+    }
+
+    /// A live stream signed by a streaming service, which names its host.
+    private func stream(host: String, _ d: String) -> NostrEvent {
+        NostrEvent(id: (UUID().uuidString + UUID().uuidString).replacingOccurrences(of: "-", with: "").lowercased(),
+                   pubkey: String(repeating: "f", count: 64), kind: 30311, createdAt: Int(Date().timeIntervalSince1970),
+                   tags: [["d", d], ["title", "made-up stream"], ["status", "live"],
+                          ["streaming", "https://x.example/a.m3u8"], ["p", host, "", "Host"]],
+                   content: "", sig: String(repeating: "0", count: 128))
+    }
+
+    @Test func aLiveStreamTheyHostIsntListed_andDoesntGetPastTheRelayConnection() async throws {
+        let live = LiveStreamRepository()
+        let ok = stream(host: cook, "ok")
+        let all = [stream(host: spam, "a"), stream(host: spam.uppercased(), "b"), ok]
+        all.forEach(live.addActivity)
+        #expect(live.streams.values.map(\.activity.dTag) == ["ok"])
+
+        let relay = try TestRelay(answers: all.map(json))
+        let url = await relay.start()
+        defer { relay.stop() }
+        let got = await RelayPool.query(relays: [url], filter: NostrFilter(kinds: [30311], limit: 10), timeout: 5)
+        #expect(got.map(\.id) == [ok.id])
+    }
+
     // MARK: - Relay connection
 
     @Test func nothingOfTheirsGetsPastTheRelayConnection() async throws {

@@ -301,7 +301,7 @@ struct VideoCardView: View {
     // MARK: - Loading
 
     private func load() async {
-        if SafetyFilter.shared.snapshot.blockedPubkeys.contains(author) {
+        if SafetyFilter.shared.snapshot.isBlocked(author) {
             blocked = true
             loaded = true
             return

@@ -176,7 +176,16 @@ final class MuteRepository {
         "e859f7912433cf3d3551e07dc31f9c964d4b464e3ff1449ddf0c2fbf8abc8d7f",
     ]
 
-    nonisolated static func isAppBlocked(_ pubkey: String) -> Bool { appBlockedPubkeys.contains(pubkey) }
+    /// Keys are hex, so letter case doesn't matter.
+    nonisolated static func isAppBlocked(_ pubkey: String) -> Bool { appBlockedPubkeys.contains(pubkey.lowercased()) }
+
+    /// Whether `event` is by one of these accounts, or is a live stream that names one as its
+    /// host. A streaming service signs the stream, so its author says nothing.
+    nonisolated static func isAppBlocked(event: NostrEvent) -> Bool {
+        isAppBlocked(event.pubkey) || (event.kind == 30311 && event.tags.contains {
+            $0.count >= 4 && $0[0] == "p" && $0[3].caseInsensitiveCompare("Host") == .orderedSame && isAppBlocked($0[1])
+        })
+    }
 
     /// Blocked by the member, or for everyone by the app. Mute buttons read
     /// `blockedPubkeys` instead: an app block isn't the member's to undo.
