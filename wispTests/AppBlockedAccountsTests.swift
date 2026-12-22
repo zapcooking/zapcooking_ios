@@ -149,7 +149,59 @@ struct AppBlockedAccountsTests {
         #expect(unread(cook))
     }
 
+    @Test func savingAMessageAgainKeepsTheirSavedReaction() async throws {
+        let owner = "app-block-save-\(UUID().uuidString)", me = String(repeating: "a", count: 64)
+        let theirs = DmReaction(authorPubkey: spam, emoji: "+", timestamp: 1, emojiUrl: nil)
+        let mine = DmReaction(authorPubkey: me, emoji: "+", timestamp: 2, emojiUrl: nil)
+        let dms = DmRepository()
+        dms.bind(activePubkey: owner)
+        dms.applyHydration([("friend", message("4", from: cook, with: [cook], reactions: [theirs]))])
+        #expect(dms.addReaction(conversationKey: "friend", targetRumorId: "rumor-4", reaction: mine))
+        var saved: Set<String> = []
+        _ = await eventually {
+            saved = Set(await DmStore.shared.loadAll(ownerPubkey: owner).flatMap(\.msg.reactions).map(\.authorPubkey))
+            return !saved.isEmpty
+        }
+        #expect(saved == [spam, me])
+        await DmStore.shared.deleteAllForOwner(owner)
+    }
+
+    @Test func aNewGroupMessageFromSomeoneElseStaysOutWhenTheyAreInTheGroup() async throws {
+        let sender = Schnorr.randomPrivkey(), mine = Schnorr.randomPrivkey()
+        let me = Hex.encode(try Schnorr.xonlyPubkey(privkey32: mine))
+        let wrap = try Nip17.createGiftWrap(
+            senderPrivkey32: sender, senderPubkey: Hex.encode(try Schnorr.xonlyPubkey(privkey32: sender)),
+            recipientPubkey: me, message: "made-up group message", extraRumorTags: [["p", spam]], rumorCreatedAt: 1_000
+        )
+        let result = await DmGiftWrapIngestor.ingest(
+            event: wrap, relayUrl: "", keypair: Keypair(privkey: Hex.encode(mine), pubkey: me)
+        )
+        #expect(result == nil)
+        // Only set once the message was decrypted.
+        #expect(DmRepository.shared.isGiftWrapSeen(wrap.id))
+    }
+
     // MARK: - Recipe pages
+
+    /// A full page is complete even when another relay is silent. One short is in doubt, and
+    /// the whole feed is fetched again an hour later.
+    @Test func aBlockedRecipeStillCountsTowardAFullPage() async throws {
+        let page = (0..<10).map { note(by: $0 == 4 ? spam : cook, kind: 30023, tags: [["d", "made-up-\($0)"], ["t", "zapcooking"]]) }
+        let big = try TestRelay(answers: page.map(json))
+        defer { big.stop() }
+        let suite = "app-block-\(UUID().uuidString)", defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        // Nothing listens on port 9, so that relay never answers and the page takes its full 12 seconds.
+        let repo = RecipeRepository(relays: [await big.start(), "ws://127.0.0.1:9"],
+                                    isMuted: { _ in false }, isReported: { _ in false },
+                                    coverageDefaults: defaults, now: { 2_000_000 })
+        repo.load(limit: 10)
+        for _ in 0..<5 where !(repo.hasLoaded && !repo.isLoading) { _ = await eventually { repo.hasLoaded && !repo.isLoading } }
+        let saved = try #require(defaults.data(forKey: RecipeFeedCoverage.key))
+        let covered = try JSONDecoder().decode(RecipeFeedCoverage.self, from: saved)
+        #expect(!covered.spans.isEmpty)
+        #expect(covered.doubtedAt == nil)
+    }
 
     /// The relays count a blocked recipe in the page they send. Left out of the count, a full
     /// page looks one short, and a much older recipe from another relay makes everything
