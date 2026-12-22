@@ -311,8 +311,8 @@ final class PollTallyRepository {
             current.totalSats = max(0, current.totalSats - prev.sats)
         }
 
-        current.satsCounts[optionIndex, default: 0] += sats
-        current.totalSats += sats
+        current.satsCounts[optionIndex, default: 0].addSats(sats)
+        current.totalSats.addSats(sats)
         voters[zapperPubkey] = (ts, optionIndex, sats)
         zapPollVoters[pollId] = voters
 

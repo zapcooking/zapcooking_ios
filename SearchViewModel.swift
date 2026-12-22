@@ -768,7 +768,7 @@ final class SearchViewModel {
                 if let bolt = event.tags.first(where: { $0.first == "bolt11" && $0.count >= 2 })?[1],
                    let decoded = Bolt11.decode(bolt),
                    let sats = decoded.amountSats {
-                    current.zapSats += sats
+                    current.zapSats.addSats(sats)
                     current.zapCount += 1
                 } else {
                     current.zapCount += 1

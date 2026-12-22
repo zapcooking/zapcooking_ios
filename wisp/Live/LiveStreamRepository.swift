@@ -207,7 +207,7 @@ final class LiveStreamRepository {
         }
         messagesByStream[aTag] = list
 
-        streamZapTotalsSats[aTag, default: 0] += amount
+        streamZapTotalsSats[aTag, default: 0].addSats(amount)
     }
 
     /// Archive receipts from the one-shot total scan: summed into the stream's
@@ -220,7 +220,7 @@ final class LiveStreamRepository {
             if event.createdAt >= announceFrom {
                 addStreamZap(event, aTag: aTag)
             } else if seenZapIds.insert(event.id).inserted {
-                streamZapTotalsSats[aTag, default: 0] += Nip57.zapAmountSats(receipt: event)
+                streamZapTotalsSats[aTag, default: 0].addSats(Nip57.zapAmountSats(receipt: event))
             }
         }
     }

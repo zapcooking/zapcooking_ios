@@ -1,6 +1,11 @@
 import Foundation
 
 nonisolated enum Bolt11 {
+    /// No invoice or total can be for more than every bitcoin there will ever be.
+    static let maxSats: Int64 = 2_100_000_000_000_000
+    /// The largest expiry read, in seconds: the width of the timestamp field, about a thousand years.
+    static let maxExpiry: Int64 = 34_359_738_367
+
     private static let bech32Charset = Array("qpzry9x8gf2tvdw0s3jn54khce6mua7l")
     private static let hrpAmountRegex = try! NSRegularExpression(pattern: #"ln\w+?(\d+)([munp]?)$"#)
 
@@ -35,7 +40,12 @@ nonisolated enum Bolt11 {
         let dataLen = data5.count - 6
         if dataLen < 7 + 104 { return nil }
 
-        let amountSats = parseHrpAmount(hrp)
+        let amountSats: Int64?
+        switch parseHrpAmount(hrp) {
+        case .none: amountSats = nil
+        case .sats(let sats): amountSats = sats
+        case .invalid: return nil
+        }
 
         var timestamp: Int64 = 0
         for i in 0..<7 {
@@ -68,6 +78,7 @@ nonisolated enum Bolt11 {
                 var exp: Int64 = 0
                 for i in 0..<dataLength {
                     exp = (exp << 5) | Int64(data5[offset + i])
+                    if exp > maxExpiry { return nil }
                 }
                 expiry = exp
             default: break
@@ -84,20 +95,28 @@ nonisolated enum Bolt11 {
         )
     }
 
-    private static func parseHrpAmount(_ hrp: String) -> Int64? {
+    private enum HrpAmount { case none, sats(Int64), invalid }
+
+    private static func parseHrpAmount(_ hrp: String) -> HrpAmount {
         let ns = hrp as NSString
         let range = NSRange(location: 0, length: ns.length)
-        guard let m = hrpAmountRegex.firstMatch(in: hrp, range: range), m.numberOfRanges >= 3 else { return nil }
+        guard let m = hrpAmountRegex.firstMatch(in: hrp, range: range), m.numberOfRanges >= 3 else { return .none }
         let amountStr = ns.substring(with: m.range(at: 1))
         let mult = ns.substring(with: m.range(at: 2))
-        guard let amount = Int64(amountStr) else { return nil }
+        guard let amount = Int64(amountStr) else { return .invalid }
+        // Compared before multiplying, so the multiplication can't overflow.
+        func times(_ satsPerUnit: Int64) -> HrpAmount {
+            amount <= maxSats / satsPerUnit ? .sats(amount * satsPerUnit) : .invalid
+        }
+        func dividedBy(_ unitsPerSat: Int64) -> HrpAmount {
+            amount / unitsPerSat <= maxSats ? .sats(amount / unitsPerSat) : .invalid
+        }
         switch mult {
-        case "m": return amount * 100_000
-        case "u": return amount * 100
-        case "n": return amount / 10
-        case "p": return amount / 10_000
-        case "":  return amount * 100_000_000
-        default:  return nil
+        case "m": return times(100_000)
+        case "u": return times(100)
+        case "n": return dividedBy(10)
+        case "p": return dividedBy(10_000)
+        default:  return times(100_000_000)
         }
     }
 
@@ -114,5 +133,14 @@ nonisolated enum Bolt11 {
             }
         }
         return result
+    }
+}
+
+nonisolated extension Int64 {
+    /// Adds an amount to a running total of sats. The total stops at `Bolt11.maxSats`
+    /// instead of overflowing, because amounts in zap receipts come from other people.
+    mutating func addSats(_ sats: Int64) {
+        let (sum, overflow) = addingReportingOverflow(sats)
+        self = overflow ? Bolt11.maxSats : Swift.min(sum, Bolt11.maxSats)
     }
 }

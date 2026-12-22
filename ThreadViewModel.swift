@@ -1507,7 +1507,7 @@ final class ThreadViewModel {
                    let decoded = Bolt11.decode(bolt) {
                     sats = decoded.amountSats ?? 0
                 }
-                current.zapSats += sats
+                current.zapSats.addSats(sats)
                 current.zapCount += 1
                 var zapperPubkey = event.pubkey
                 var message = ""
