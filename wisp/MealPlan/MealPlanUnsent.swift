@@ -5,7 +5,7 @@ import Foundation
 /// app doesn't lose them. One encrypted entry per account, under a random key of its
 /// own in the keychain. That isn't the cook's Nostr key, so a signer app isn't needed
 /// to read it.
-nonisolated enum MealPlanUnsent {
+enum MealPlanUnsent {
 
     /// Everything needed to go on with one week as if the app had never closed.
     nonisolated struct Week: Codable, Equatable {
@@ -45,7 +45,6 @@ nonisolated enum MealPlanUnsent {
 
     /// Throws `Unreadable` when it may work later. An entry that can never be read
     /// again, because its key is gone, counts as nothing.
-    @MainActor
     static func load(
         _ pubkey: String, defaults: UserDefaults = .standard, keychain: KeychainItems = .live
     ) throws -> [String: Week] {
@@ -60,7 +59,7 @@ nonisolated enum MealPlanUnsent {
 
     /// Replaces what's stored. With no weeks left, the entry is removed. Returns false,
     /// and leaves what's stored alone, if it can't be encrypted.
-    @MainActor @discardableResult
+    @discardableResult
     static func save(
         _ weeks: [String: Week], for pubkey: String, defaults: UserDefaults = .standard,
         keychain: KeychainItems = .live
@@ -78,7 +77,6 @@ nonisolated enum MealPlanUnsent {
     }
 
     /// The account left this phone.
-    @MainActor
     static func forget(_ pubkey: String, defaults: UserDefaults = .standard, keychain: KeychainItems = .live) {
         defaults.removeObject(forKey: key(pubkey))
         keychain.delete(keychainAccount(pubkey))
@@ -99,7 +97,6 @@ nonisolated enum MealPlanUnsent {
     }
 
     /// Makes a key only when the keychain says there is none.
-    @MainActor
     private static func makeKey(_ pubkey: String, _ keychain: KeychainItems) throws -> SymmetricKey {
         if let known = try keychain.read(keychainAccount(pubkey)).flatMap(symmetricKey) { return known }
         let new = SymmetricKey(size: .bits256)
