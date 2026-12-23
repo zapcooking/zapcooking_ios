@@ -47,7 +47,7 @@ struct PlannerEditorSheet: View {
         _text = State(initialValue: original)
     }
 
-    private var canEdit: Bool { store.weeks[target.weekId]?.canMutate == true }
+    private var canEdit: Bool { store.canEdit(target.weekId) }
     private var cleaned: String { PlannerText.clean(text) }
     private var isChanged: Bool { text != original }
 
@@ -106,7 +106,8 @@ struct PlannerEditorSheet: View {
     }
 
     private var cannotEditText: String {
-        switch store.weeks[target.weekId] {
+        if store.conflicts[target.weekId] != nil { return PlannerText.choiceNeeded }
+        return switch store.weeks[target.weekId] {
         case .loaded: PlannerText.readOnly
         case .decryptFailed: PlannerText.locked
         default: PlannerText.notConfirmedWithPlan

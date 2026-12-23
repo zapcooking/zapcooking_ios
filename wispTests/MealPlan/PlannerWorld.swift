@@ -127,6 +127,9 @@ final class PlannerWorld {
     var writeRelays: [String]?
     var signedIn: Set<String> = []
     var device: [String: [String: NostrEvent]] = [:]
+    /// What each account has waiting on the phone, as it's stored but not encrypted.
+    var kept: [String: Data] = [:]
+    var keptCantBeRead = false
     var now = 1_789_000_000
     var signerRefuses = false
     /// Kept for as long as the app would run.
@@ -243,6 +246,11 @@ final class PlannerWorld {
                     device[event.pubkey, default: [:]][week] = event
                 }
             },
+            unsent: { [self] pubkey in
+                if keptCantBeRead { throw MealPlanUnsent.Unreadable() }
+                return kept[pubkey].map(MealPlanUnsent.decode) ?? [:]
+            },
+            keepUnsent: { [self] weeks, pubkey in kept[pubkey] = weeks.isEmpty ? nil : MealPlanUnsent.encode(weeks) },
             silentRelays: { [self] pubkey in
                 let known = silentRelays[pubkey] ?? PlannerSilentRelays()
                 silentRelays[pubkey] = known
