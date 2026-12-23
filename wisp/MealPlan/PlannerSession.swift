@@ -100,7 +100,7 @@ final class PlannerSession {
 
     /// iOS suspends the app soon after this, so save now instead of after the delay.
     func appDidEnterBackground() {
-        let stores = stores.filter(\.hasUnsaved)
+        let stores = self.stores.filter(\.hasUnsaved)
         guard !stores.isEmpty else { return }
         let done = hooks.keepRunning()
         Task {
