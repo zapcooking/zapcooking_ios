@@ -93,6 +93,37 @@ final class Nip46Manager {
         Nip46SessionStore.delete(pubkey: pubkey)
     }
 
+    /// A signer that just connected. Nothing is saved until the sign-in is finished, so one
+    /// that's abandoned leaves the account's earlier session as it was.
+    struct NewSession {
+        fileprivate let client: Nip46Client
+        fileprivate let session: Nip46Session
+    }
+
+    private var newSession: NewSession?
+
+    /// Hands over the signer that just connected for `pubkey`, to `keep` or `end`.
+    func takeNewSession(pubkey: String) -> NewSession? {
+        guard let new = newSession, new.session.userPubkey == pubkey else { return nil }
+        newSession = nil
+        return new
+    }
+
+    func keep(_ new: NewSession) {
+        Nip46SessionStore.save(new.session)
+    }
+
+    /// Takes the signer out of use first: it can take seconds to answer `logout`, or never does,
+    /// and the account on screen may need its own signer in the meantime.
+    func end(_ new: NewSession) async {
+        if activeSession == new.session {
+            activeClient = nil
+            activeSession = nil
+        }
+        await new.client.logout()
+        await new.client.close()
+    }
+
     private static func makeClient(appPriv: Data, appPubkey: String,
                                    signerPubkey: String, relays: [String]) -> Nip46Client {
         Nip46Client(appPriv32: appPriv, appPubkey: appPubkey, signerPubkey: signerPubkey,
@@ -135,8 +166,8 @@ final class Nip46Manager {
 
     /// Connect from a `bunker://` URI (Clave, Primal, Amber expose these).
     /// Generates fresh ephemeral app keys, performs the `connect` +
-    /// `get_public_key` handshake, persists the session, and installs the
-    /// resulting client as the active client.
+    /// `get_public_key` handshake, and installs the resulting client as the
+    /// active client. The session isn't saved yet (`takeNewSession`).
     /// - Returns: the user's real pubkey on success.
     func connectBunker(uri: String) async throws -> String {
         guard let parsed = Nip46.parseBunker(uri) else {
@@ -203,10 +234,9 @@ final class Nip46Manager {
             bunkerURI: Nip46.buildBunkerURI(signerPubkey: parsed.signerPubkey, relays: relays),
             createdAt: Int(Date().timeIntervalSince1970)
         )
-        Nip46SessionStore.save(session)
-
         self.activeClient = client
         self.activeSession = session
+        self.newSession = NewSession(client: client, session: session)
         return userPubkey
     }
 
@@ -292,7 +322,8 @@ final class Nip46Manager {
     }
 
     /// Wait for the signer to scan the URI and respond. Returns the user's
-    /// pubkey on success and installs the client + persists the session.
+    /// pubkey on success and installs the client. The session isn't saved
+    /// yet (`takeNewSession`).
     func awaitNostrConnectHandshake(_ pending: NostrConnectPending) async throws -> String {
         // "Open signer app" backgrounds us while the human approves. The
         // per-request assertion in Nip46Client doesn't cover the initial
@@ -313,7 +344,7 @@ final class Nip46Manager {
         let signerPubkey = try await listenForHandshake(pending: pending)
 
         // Phase 2: build a real client now that we know the signer pubkey,
-        // ask for the user's pubkey, persist, install.
+        // ask for the user's pubkey, install.
         var client = Self.makeClient(appPriv: pending.appPriv, appPubkey: pending.appPubkey,
                                      signerPubkey: signerPubkey, relays: pending.relays)
         await client.startListening()
@@ -338,14 +369,14 @@ final class Nip46Manager {
             createdAt: Int(Date().timeIntervalSince1970)
         )
         // A dismissed login sheet cancels its task. An abandoned handshake
-        // must neither persist a session nor install its client.
+        // must not install its client.
         do { try Task.checkCancellation() } catch {
             await client.close()
             throw error
         }
-        Nip46SessionStore.save(session)
         self.activeClient = client
         self.activeSession = session
+        self.newSession = NewSession(client: client, session: session)
         return userPubkey
     }
 

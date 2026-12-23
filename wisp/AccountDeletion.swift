@@ -13,15 +13,17 @@ protocol ICloudBackupStore {
 
 extension KeychainBackupService: ICloudBackupStore {}
 
-/// The full device wipe the single-account path ends with. Production is
-/// `AppDataWipe.wipeEverything()`; tests substitute a recorder so a unit run
+/// The full device wipe the single-account path ends with, and the part of it that deletes no
+/// account. Production is `AppDataWipe`; tests substitute a recorder so a unit run
 /// does not empty the test host's ObjectBox and UserDefaults.
 protocol DeviceWipe {
     func wipeEverything() async
+    func stopLiveState() async
 }
 
 struct AppDataDeviceWipe: DeviceWipe {
     func wipeEverything() async { await AppDataWipe.wipeEverything() }
+    func stopLiveState() async { await AppDataWipe.stopLiveState() }
 }
 
 // MARK: - Account deletion
@@ -80,8 +82,10 @@ enum AccountDeletion {
     /// Deletes the account `pubkey`: the given iCloud backups, then this
     /// device's copy. With `handOffTo` set (another saved account exists),
     /// only this account's state is removed and the app switches to that
-    /// account, whose keypair is returned. Without it, the whole device is
-    /// wiped (`AppDataWipe`) and nil is returned — the caller logs out.
+    /// account, whose keypair is returned. Without it, nil is returned and the
+    /// caller logs out. The whole device is wiped (`AppDataWipe`) only if no
+    /// other account is listed: one whose key doesn't load keeps its data,
+    /// because the key may only be unreadable right now.
     ///
     /// Throws before any local change if a backup delete fails, and throws
     /// `HandOffUnavailable` — before anything is deleted — if `handOffTo`
@@ -112,6 +116,13 @@ enum AccountDeletion {
             return nextKeypair
         }
 
+        if NostrKey.accounts().contains(where: { $0 != pubkey }) {
+            NostrKey.delete()
+            await deviceWipe.stopLiveState()
+            await clearAccount(pubkey: pubkey)
+            return nil
+        }
+
         clearKeychain(pubkey: pubkey)
         NostrKey.delete()
         await deviceWipe.wipeEverything()
@@ -134,6 +145,7 @@ enum AccountDeletion {
     static func clearKeychain(pubkey: String) {
         NostrKey.deleteAccount(pubkey: pubkey)
         WalletKeychain.deleteSparkMnemonic(for: pubkey)
+        WalletKeychain.deleteKeptSparkMnemonics(for: pubkey)
         WalletKeychain.deleteNwcUri(for: pubkey)
         ICloudBackupIndex.forget(pubkey: pubkey)
     }

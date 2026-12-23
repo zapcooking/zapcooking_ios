@@ -30,7 +30,18 @@ actor ExtendedNetworkRepository {
     private var stateContinuation: AsyncStream<WotDiscoveryState>.Continuation?
     nonisolated let stateStream: AsyncStream<WotDiscoveryState>
 
-    private init() {
+    private let readRelays: @Sendable (_ pubkey: String) async -> [String]
+    private let query: @Sendable (_ relays: [String], _ filter: NostrFilter, _ timeout: TimeInterval) async -> [NostrEvent]
+
+    /// Other values are for tests.
+    init(
+        readRelays: @escaping @Sendable (_ pubkey: String) async -> [String] = { await RelayListRepository.shared.getReadRelays($0) },
+        query: @escaping @Sendable (
+            _ relays: [String], _ filter: NostrFilter, _ timeout: TimeInterval
+        ) async -> [NostrEvent] = { await RelayPool.query(relays: $0, filter: $1, timeout: $2) }
+    ) {
+        self.readRelays = readRelays
+        self.query = query
         var cont: AsyncStream<WotDiscoveryState>.Continuation!
         self.stateStream = AsyncStream { c in cont = c }
         self.stateContinuation = cont
@@ -85,6 +96,12 @@ actor ExtendedNetworkRepository {
             emitState(.failed(reason: "No active account"))
             return
         }
+        // These requests list everyone the account follows, so they stay its own after a
+        // switch. Set here because launch starts this in a detached task.
+        await RelayRequest.$account.withValue(pk) { await recompute(for: pk) }
+    }
+
+    private func recompute(for pk: String) async {
         let firstDegree = FollowsCache.shared.follows(for: pk)
         guard !firstDegree.isEmpty else {
             emitState(.failed(reason: "Follow list is empty"))
@@ -108,12 +125,10 @@ actor ExtendedNetworkRepository {
 
         await withTaskGroup(of: [NostrEvent].self) { group in
             for chunk in chunks {
-                let relaysCopy = relays
+                let relaysCopy = relays, query = query
                 group.addTask {
                     let filter = NostrFilter(kinds: [3], authors: chunk, limit: chunk.count * 2)
-                    return await RelayPool.query(
-                        relays: relaysCopy, filter: filter, timeout: Self.followsTimeout
-                    )
+                    return await query(relaysCopy, filter, Self.followsTimeout)
                 }
             }
             for await batch in group {
@@ -212,7 +227,7 @@ actor ExtendedNetworkRepository {
                 ordered.append(relay.url)
             }
         }
-        let userReads = await RelayListRepository.shared.getReadRelays(pk)
+        let userReads = await readRelays(pk)
         for url in userReads where seen.insert(url).inserted {
             ordered.append(url)
         }

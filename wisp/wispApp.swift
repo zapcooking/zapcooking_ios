@@ -56,7 +56,7 @@ struct wispApp: App {
     /// exists — a real login is never overwritten.
     private static func seedWatchOnlyLoginIfRequested() {
         guard let pk = launchValue(of: "-WatchOnlyLogin"), NostrKey.load() == nil else { return }
-        NostrKey.saveWatchOnly(pubkey: pk, acceptance: .now())
+        _ = try? NostrKey.saveWatchOnly(pubkey: pk, acceptance: .now())
         UserDefaults.standard.set(true, forKey: "onboarding_done_\(pk)")
     }
 
@@ -83,8 +83,13 @@ struct wispApp: App {
                 EmojiReactionHarness()
             } else if ProcessInfo.processInfo.arguments.contains("-WalletAddressHarness") {
                 WalletAddressHarness()
+            } else if ProcessInfo.processInfo.arguments.contains("-WalletPhraseHarness") {
+                WalletPhraseHarness()
             } else if ProcessInfo.processInfo.arguments.contains("-RecipeGridHarness") {
                 RecipeGridHarness()
+            } else if let scenario = Self.launchValue(of: "-RecipeFeedSpreadHarness")
+                .flatMap(RecipeFeedSpreadHarness.Scenario.init(rawValue:)) {
+                RecipeFeedSpreadHarness(scenario: scenario)
             } else if ProcessInfo.processInfo.arguments.contains("-NotificationRowHarness") {
                 NotificationRowHarness()
                     .environment(settings)
@@ -132,6 +137,12 @@ struct wispApp: App {
             } else if let scenario = Self.launchValue(of: "-NourishScoringHarness")
                 .flatMap(NourishScoringHarness.Scenario.init(rawValue:)) {
                 NourishScoringHarness(scenario: scenario)
+            } else if let scenario = Self.launchValue(of: "-InboxNoticeHarness")
+                .flatMap(InboxNoticeHarness.Scenario.init(rawValue:)) {
+                InboxNoticeHarness(scenario: scenario)
+            } else if let scenario = Self.launchValue(of: "-LogoutQuestionHarness")
+                .flatMap(LogoutQuestionHarness.Scenario.init(rawValue:)) {
+                LogoutQuestionHarness(scenario: scenario)
             } else if ProcessInfo.processInfo.arguments.contains("-VideoCardHarness") {
                 VideoCardHarness()
                     .environment(settings)

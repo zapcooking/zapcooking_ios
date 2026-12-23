@@ -69,16 +69,12 @@ struct AltTextService {
         }
     }
 
-    /// Downscale anything big through the upload pipeline's compressor, then
-    /// enforce the wire cap. Small files pass through untouched.
+    /// Put the photo through the upload pipeline's compressor, which downscales
+    /// anything big and takes the location out, then enforce the wire cap.
     nonisolated static func prepare(imageData: Data) -> ResultEnvelope {
         guard !imageData.isEmpty else { return .failure(.imageUnreadable) }
-        var bytes = imageData
-        if bytes.count > MediaCompressor.skipBelowBytes {
-            // Round-trip through the same compressor the upload path uses;
-            // animated payloads bypass it inside (re-encoding would strip
-            // frames), which the cap check below still covers.
-            bytes = MediaCompressor.compressImage(data: bytes, mime: "image/jpeg").data
+        guard let bytes = try? MediaCompressor.compressImage(data: imageData, mime: "image/jpeg").data else {
+            return .failure(imageData.count > maxImageBytes ? .tooLarge : .imageUnreadable)
         }
         guard bytes.count <= maxImageBytes else { return .failure(.tooLarge) }
         return .success(bytes)

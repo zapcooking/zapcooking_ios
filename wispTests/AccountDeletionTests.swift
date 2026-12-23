@@ -48,6 +48,7 @@ struct AccountDeletionTests {
             log?.entries.append("wipe")
             calls += 1
         }
+        func stopLiveState() async {}
     }
 
     final class FakeRequester: DeletionRequestSender {
@@ -102,7 +103,8 @@ struct AccountDeletionTests {
     /// UserDefaults.
     private func seed(_ kp: Keypair) {
         NostrKey.save(kp, acceptance: .now())
-        WalletKeychain.saveSparkMnemonic("abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about", for: kp.pubkey)
+        try? WalletKeychain.saveSparkMnemonic("made up older phrase", for: kp.pubkey)
+        try? WalletKeychain.saveSparkMnemonic("abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about", for: kp.pubkey)
         WalletKeychain.saveNwcUri("nostr+walletconnect://x?relay=wss://r&secret=00", for: kp.pubkey)
         for key in ["onboarding_done_", "profile_", "wallet_mode_", "relay_settings_general_", "wisp_settings_quick_zap_enabled_"] {
             UserDefaults.standard.set(true, forKey: key + kp.pubkey)
@@ -240,6 +242,7 @@ struct AccountDeletionTests {
         #expect(left.allSatisfy { !$0.contains(doomed.pubkey) })
         #expect(left.contains("account_\(keeper.pubkey)"))
         #expect(left.contains("spark_seed_\(keeper.pubkey)"))
+        #expect(WalletKeychain.keptSparkMnemonics(for: keeper.pubkey) == ["made up older phrase"])
         #expect(NostrKey.loadAccount(pubkey: keeper.pubkey) != nil)
 
         let defaults = UserDefaults.standard.dictionaryRepresentation().keys

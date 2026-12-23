@@ -135,6 +135,8 @@ final class PlannerWorld {
     var before: (Step) async -> Void = { _ in }
 
     private(set) var requests: [(relays: [String], filter: NostrFilter)] = []
+    /// The account each request was made for.
+    private(set) var requestAccounts: [String?] = []
     private(set) var published: [NostrEvent] = []
     /// Counted as soon as the app asks. Cancelling doesn't reliably stop a real
     /// publish that has started, so `published` alone would hide one sent too late.
@@ -256,6 +258,7 @@ final class PlannerWorld {
         PlannerRelayTransport(
             subscribe: { [self] subId, urls, filter, sink in
                 requests.append((urls, filter))
+                requestAccounts.append(RelayRequest.account)
                 subscriptions[subId] = urls
                 for relay in urls.compactMap({ relays[$0] }) {
                     relay.readCount += 1

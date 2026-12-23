@@ -18,31 +18,10 @@ import Security
 enum AppDataWipe {
 
     static func wipeEverything() async {
-        // 1. Quiesce live workers so they stop touching state we're about to delete.
-        RelayPool.authSigner = nil
-        RelayPool.authApprovalCheck = nil
-        await GroupRelayPool.shared.shutdownAll()
-        // Tear down the active NIP-46 client. Without this its three per-relay
-        // sockets stay alive in the background, hammer the same relays with
-        // exponential-backoff reconnects, and starve the next login attempt
-        // of relay connections (the `get_public_key` response never lands).
-        await Nip46Manager.shared.clearActive()
-
-        // 2. In-memory singletons — match the existing logout flow plus the wallet store.
-        EngagementRepository.shared.clear()
-        PollTallyRepository.shared.clear()
-        EmojiRepository.shared.clear()
-        DeletionTracker.shared.clear()
-        QuoteGraph.shared.clear()
-        NoteSourceTracker.shared.clear()
-        LiveStreamRepository.shared.clear()
-        LivePlayerStore.shared.releaseAll()
-        MuteRepository.shared.unbind()
-        ReportedContent.shared.unbind()
-        FreshLastVisit.shared.resetSession()
-        SafetyPreferences.shared.unbind()
-        ZapAnimationStore.shared.cancelAll()
-        MissingProfileWatcher.shared.stop()
+        await stopLiveState()
+        // The stored recipes are deleted next, so the ranges saved for them go too. Not in
+        // stopLiveState: when other accounts stay, the recipes stay as well.
+        RecipeRepository.shared.forgetCoverage()
 
         // 3. Empty the ObjectBox boxes. Both stores are actors; awaits serialise
         //    against any in-flight persists from the same isolation domain.
@@ -68,6 +47,37 @@ enum AppDataWipe {
 
         // 7. URLCache for any image/data fetches that bypassed our own caches.
         URLCache.shared.removeAllCachedResponses()
+    }
+
+    /// Steps 1 and 2: stops live work and clears what's in memory, plus two saved caches that
+    /// refill. No account is deleted, so `AccountLogout` and `AccountDeletion` also use
+    /// it when other accounts stay.
+    static func stopLiveState() async {
+        // 1. Quiesce live workers so they stop touching state we're about to delete.
+        RelayLogins.shared.login = nil
+        await RelayConnectionPool.shared.accountChanged(to: nil)
+        await GroupRelayPool.shared.shutdownAll()
+        // Tear down the active NIP-46 client. Without this its three per-relay
+        // sockets stay alive in the background, hammer the same relays with
+        // exponential-backoff reconnects, and starve the next login attempt
+        // of relay connections (the `get_public_key` response never lands).
+        await Nip46Manager.shared.clearActive()
+
+        // 2. In-memory singletons — match the existing logout flow plus the wallet store.
+        EngagementRepository.shared.clear()
+        PollTallyRepository.shared.clear()
+        EmojiRepository.shared.clear()
+        DeletionTracker.shared.clear()
+        QuoteGraph.shared.clear()
+        NoteSourceTracker.shared.clear()
+        LiveStreamRepository.shared.clear()
+        LivePlayerStore.shared.releaseAll()
+        MuteRepository.shared.unbind()
+        ReportedContent.shared.unbind()
+        FreshLastVisit.shared.resetSession()
+        SafetyPreferences.shared.unbind()
+        ZapAnimationStore.shared.cancelAll()
+        MissingProfileWatcher.shared.stop()
     }
 
     // MARK: - Filesystem
@@ -97,16 +107,19 @@ enum AppDataWipe {
 
     // MARK: - Keychain
 
-    private static func wipeKeychain() {
+    /// `services` is for tests, which can't empty the test host's keychain.
+    static func wipeKeychain(services: [String] = ["com.wisp.nostr", "com.wisp.nip46"]) {
         // Service-level wipe: matches NostrKey.service ("com.wisp.nostr") which
         // WalletKeychain also uses, so this catches NostrKey + NWC URI + Spark seed.
-        for service in ["com.wisp.nostr", "com.wisp.nip46"] {
+        for service in services {
             let query: [String: Any] = [
                 kSecClass as String: kSecClassGenericPassword,
                 kSecAttrService as String: service
             ]
             SecItemDelete(query as CFDictionary)
         }
+        // `NostrKey.load()` answers from memory first, so the key has to go there too.
+        NostrKey.delete()
     }
 
     // MARK: - UserDefaults

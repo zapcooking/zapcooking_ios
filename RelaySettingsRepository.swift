@@ -45,10 +45,6 @@ final class RelaySettingsRepository {
     /// `DEFAULT_INDEXER_RELAYS` so cross-client visibility matches.
     static let indexerRelays = RelayDefaults.onboarding
 
-    /// DM inbox relay auto-seeded for an account that has no published kind-10050, so DMs are
-    /// deliverable. Same value `SignUpViewModel` seeds for brand-new accounts.
-    static let defaultDmRelay = "wss://auth.nostr1.com"
-
     // MARK: - Lifecycle
 
     /// Idempotent — returns immediately once UserDefaults hydration has run for this pubkey.
@@ -59,51 +55,22 @@ final class RelaySettingsRepository {
         loadedFor = pubkey
     }
 
-    /// Force-refresh all relay lists from the network, ignoring local timestamps.
+    /// Force-refresh all relay lists from the network, ignoring local timestamps, except that
+    /// an older inbox list never replaces the one here.
     /// Use when the user updated their lists in another client and wants to pull them in.
     func syncFromNetwork(keypair: Keypair) async {
-        generalUpdatedAt = 0
-        dmUpdatedAt = 0
-        searchUpdatedAt = 0
-        blockedUpdatedAt = 0
-        await bootstrap(keypair: keypair)
+        await bootstrap(keypair: keypair, sync: true)
     }
 
     /// Hydrate from UserDefaults for the given pubkey, then async-merge from relays.
-    func bootstrap(keypair: Keypair) async {
-        let pubkey = keypair.pubkey
-        if loadedFor != pubkey {
-            loadFromDefaults(pubkey: pubkey)
-            loadedFor = pubkey
-        }
+    func bootstrap(keypair: Keypair, sync: Bool = false) async {
+        // The settings are shared, so an account that isn't active any more must not load its own.
+        guard RelayLogins.shared.isActive(keypair.pubkey),
+              await fetchLists(pubkey: keypair.pubkey, sync: sync) else { return }
 
-        let relays = topWriteRelays(pubkey: pubkey) + Self.indexerRelays
-        let events = await RelayPool.query(
-            relays: relays,
-            filter: NostrFilter(
-                kinds: [
-                    Nip51Lists.kindRelayList,
-                    Nip51Lists.kindDmRelays,
-                    Nip51Lists.kindSearchRelays,
-                    Nip51Lists.kindBlockedRelays
-                ],
-                authors: [pubkey],
-                limit: 16
-            ),
-            timeout: 8
-        )
-
-        for event in events {
-            switch event.kind {
-            case Nip51Lists.kindRelayList:    ingestGeneralEvent(event, persist: true)
-            case Nip51Lists.kindDmRelays:     ingestDmEvent(event, persist: true)
-            case Nip51Lists.kindSearchRelays: ingestSearchEvent(event, persist: true)
-            case Nip51Lists.kindBlockedRelays: ingestBlockedEvent(event, persist: true)
-            default: break
-            }
-        }
-
-        await ensureDmRelayList(keypair: keypair)
+        // Give the account a private message inbox if it has none, or move it off the one
+        // that shut down.
+        InboxMover.shared.start(keypair)
 
         // Issue #1 Part B: once per account per version of the decommissioned
         // set, republish the kind-10002 without confirmed-dead relays. Runs
@@ -112,59 +79,46 @@ final class RelaySettingsRepository {
         await RelayListRepair.shared.runIfNeeded(keypair: keypair)
     }
 
-    /// After `bootstrap` (a thorough fetch of the user's own lists), guarantee the account has
-    /// a kind-10050 DM relay list so DMs are deliverable: on a *connectivity-confirmed* absence,
-    /// create one with `auth.nostr1.com` as the sole DM relay and broadcast it.
-    ///
-    /// Two safeguards make this non-destructive:
-    ///  - Runs at most ONCE per account (UserDefaults flag), so we never re-seed a list the user
-    ///    later empties on purpose, and never auto-seed an account that already has one.
-    ///  - Only acts when at least one relay actually answered the query (`relaysResponded > 0`).
-    ///    A blind seed on an offline launch would publish a fresh single-relay kind-10050 that,
-    ///    by `createdAt`, supersedes a real list we merely failed to fetch — silent data loss.
-    func ensureDmRelayList(keypair: Keypair) async {
-        // Watch-only accounts can't sign/broadcast a kind-10050 — don't seed local state we
-        // could never publish.
-        guard !keypair.isWatchOnly else { return }
-        let pubkey = keypair.pubkey
-        let flagKey = dmAutoSeedKey(pubkey)
-        guard !UserDefaults.standard.bool(forKey: flagKey) else { return }
-
-        // bootstrap already found a DM list (or one was cached): settle this account, never seed.
-        if !dmRelays.isEmpty {
-            UserDefaults.standard.set(true, forKey: flagKey)
-            return
+    /// False when another account's settings were loaded meanwhile. Nothing is changed then.
+    func fetchLists(
+        pubkey: String, sync: Bool,
+        query: (_ relays: [String], NostrFilter) async -> [NostrEvent] = {
+            await RelayPool.query(relays: $0, filter: $1, timeout: 8)
+        }
+    ) async -> Bool {
+        ensureLoaded(pubkey: pubkey)
+        if sync {
+            generalUpdatedAt = 0
+            searchUpdatedAt = 0
+            blockedUpdatedAt = 0
         }
 
-        // No list yet — confirm a genuine absence against a broad relay set first.
-        let relays = Array(Set(
-            topWriteRelays(pubkey: pubkey)
-            + Self.indexerRelays
-            + generalRelays.map(\.url)
-            + [Self.defaultDmRelay]
-        ))
-        let result = await RelayPool.queryDetailed(
-            relays: relays,
-            filter: NostrFilter(kinds: [Nip51Lists.kindDmRelays], authors: [pubkey], limit: 1),
-            timeout: 6,
-            waitForAllRelays: true
+        let events = await query(
+            topWriteRelays(pubkey: pubkey) + Self.indexerRelays,
+            NostrFilter(
+                kinds: [
+                    Nip51Lists.kindRelayList,
+                    Nip51Lists.kindDmRelays,
+                    Nip51Lists.kindSearchRelays,
+                    Nip51Lists.kindBlockedRelays
+                ],
+                authors: [pubkey],
+                limit: 16
+            )
         )
-        for event in result.events where event.kind == Nip51Lists.kindDmRelays {
-            ingestDmEvent(event, persist: true)
-        }
+        guard loadedFor == pubkey else { return false }
 
-        // Nobody answered → can't distinguish "no list" from "offline"; retry next launch.
-        guard result.relaysResponded > 0 else { return }
-        UserDefaults.standard.set(true, forKey: flagKey)
-
-        if dmRelays.isEmpty {
-            // addDmRelay appends + persists + publishes kind-10050 (to write relays, indexers,
-            // and the DM relays themselves) via Task.detached.
-            addDmRelay(Self.defaultDmRelay, keypair: keypair)
+        for event in events {
+            switch event.kind {
+            case Nip51Lists.kindRelayList:    ingestGeneralEvent(event, persist: true)
+            case Nip51Lists.kindDmRelays:     ingestDmEvent(event, persist: true, again: sync)
+            case Nip51Lists.kindSearchRelays: ingestSearchEvent(event, persist: true)
+            case Nip51Lists.kindBlockedRelays: ingestBlockedEvent(event, persist: true)
+            default: break
+            }
         }
+        return true
     }
-
-    private func dmAutoSeedKey(_ pubkey: String) -> String { "relay_settings_dm_autoseed_\(pubkey)" }
 
     // MARK: - General relays (kind 10002)
 
@@ -256,6 +210,8 @@ final class RelaySettingsRepository {
     /// The event is strictly newer than `generalUpdatedAt`, so the ingest
     /// timestamp guard admits it.
     func ingestRepublishedRelayList(_ event: NostrEvent) {
+        // The account can switch while the repair is sent.
+        guard event.pubkey == loadedFor else { return }
         ingestGeneralEvent(event, persist: true)
     }
 
@@ -298,8 +254,22 @@ final class RelaySettingsRepository {
 
     // MARK: - DM relays (kind 10050)
 
+    /// Use a published list, unless this app already has a newer one.
+    func adoptDmList(_ event: NostrEvent) {
+        guard event.pubkey == loadedFor else { return }
+        ingestDmEvent(event, persist: true)
+    }
+
+    /// Read private messages from `url` without publishing a list, so any published one wins.
+    func useDmRelayHere(_ url: String, pubkey: String) {
+        guard pubkey == loadedFor, dmRelays.isEmpty else { return }
+        dmRelays = [url]
+        saveDm(pubkey: pubkey)
+    }
+
     func addDmRelay(_ url: String, keypair: Keypair) {
         guard let n = Nip51Lists.normalize(url) else { return }
+        ensureLoaded(pubkey: keypair.pubkey)
         guard !dmRelays.contains(n) else { return }
         dmRelays.append(n)
         saveDm(pubkey: keypair.pubkey)
@@ -308,13 +278,17 @@ final class RelaySettingsRepository {
 
     func removeDmRelay(_ url: String, keypair: Keypair) {
         guard let n = Nip51Lists.normalize(url) else { return }
+        ensureLoaded(pubkey: keypair.pubkey)
         guard let idx = dmRelays.firstIndex(of: n) else { return }
         dmRelays.remove(at: idx)
         saveDm(pubkey: keypair.pubkey)
         publishDm(keypair: keypair)
     }
 
-    func broadcastDm(keypair: Keypair) { publishDm(keypair: keypair) }
+    func broadcastDm(keypair: Keypair) {
+        ensureLoaded(pubkey: keypair.pubkey)
+        publishDm(keypair: keypair)
+    }
 
     // MARK: - Search relays (kind 10007)
 
@@ -374,9 +348,11 @@ final class RelaySettingsRepository {
         RelayListRepository.shared.ingest(event)
     }
 
-    private func ingestDmEvent(_ event: NostrEvent, persist: Bool) {
+    /// `again`: also take the list this app already has. Never an older one: `InboxMover` goes
+    /// by this date to see that relays only have an old list.
+    private func ingestDmEvent(_ event: NostrEvent, persist: Bool, again: Bool = false) {
         guard event.kind == Nip51Lists.kindDmRelays else { return }
-        if event.createdAt <= dmUpdatedAt { return }
+        if event.createdAt < dmUpdatedAt || (event.createdAt == dmUpdatedAt && !again) { return }
         dmRelays = RelayDecommission.prune(urls: Nip51Lists.parseRelaySetList(event))
         dmUpdatedAt = event.createdAt
         if persist { saveDm(pubkey: event.pubkey) }

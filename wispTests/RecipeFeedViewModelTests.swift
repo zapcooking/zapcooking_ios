@@ -83,10 +83,11 @@ struct RecipeFeedViewModelTests {
         #expect(!repo.isLoading)
     }
 
-    @Test func loadMoreIfNeeded_firesNearTheEnd() {
+    @Test func tileAppeared_loadsMoreOnlyNearTheEnd() {
         let events = (0..<20).map { i in
             recipe(
                 id: String(format: "%02x", i),
+                author: String(format: "%064x", i),
                 dTag: "r\(i)",
                 createdAt: 300 - i
             )
@@ -94,11 +95,12 @@ struct RecipeFeedViewModelTests {
         let repo = RecipeRepository(relays: [])
         repo.ingest(events)
         let vm = RecipeFeedViewModel(repository: repo)
+        #expect(vm.events.count == 20)
 
-        vm.loadMoreIfNeeded(currentIndex: 0, total: 20)
+        vm.tileAppeared(events[0])
         #expect(!repo.isLoading)
 
-        vm.loadMoreIfNeeded(currentIndex: 14, total: 20)
+        vm.tileAppeared(events[14])
         #expect(repo.isLoading)
     }
 }

@@ -262,7 +262,7 @@ final class NotificationRepository {
         // user through the same trusted channel as a DM, and an anonymous one
         // has no judgeable sender.
         if item.kind == .zap {
-            if SafetyFilter.shared.snapshot.blockedPubkeys.contains(item.actorPubkey) { return false }
+            if SafetyFilter.shared.snapshot.isBlocked(item.actorPubkey) { return false }
             if !item.isPrivateZap, !SafetyFilter.shared.isWotQualified(item.actorPubkey) { return false }
         }
         // Sub-thread suppression: for a reply that answers someone *else's*
@@ -281,10 +281,8 @@ final class NotificationRepository {
         // legitimate notifications. This is the single ingest chokepoint, so
         // it also covers the disk-seed hydration path.
         if item.kind == .reply, !item.replyTargetIsMine {
-            let blocked = SafetyFilter.shared.snapshot.blockedPubkeys
-            if !blocked.isEmpty,
-               let parentAuthor = replyParentAuthor(of: item, source: event),
-               blocked.contains(parentAuthor) {
+            if let parentAuthor = replyParentAuthor(of: item, source: event),
+               SafetyFilter.shared.snapshot.isBlocked(parentAuthor) {
                 return false
             }
         }
@@ -902,7 +900,7 @@ final class NotificationRepository {
             case .repost:   s.repostCount += 1
             case .zap:
                 s.zapCount += 1
-                s.zapSats += item.zapSats
+                s.zapSats.addSats(item.zapSats)
             case .mention:  s.mentionCount += 1
             case .quote:    s.quoteCount += 1
             case .dm:       s.dmCount += 1

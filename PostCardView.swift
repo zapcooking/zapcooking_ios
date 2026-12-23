@@ -2020,7 +2020,7 @@ struct PostCardView: View {
             if set.isEmpty {
                 set = ["wss://relay.primal.net", "wss://nos.lol"]
             }
-            let succeeded = await RelayPool.publish(event: target, to: Array(set), timeout: 8)
+            let succeeded = await RelayPool.publish(event: target, to: Array(set), timeout: 8, account: .sender(me))
             guard !succeeded.isEmpty else {
                 // Yield one runloop tick so the overflow popover finishes its
                 // dismiss animation before the alert is presented. Without the
@@ -2710,7 +2710,7 @@ private struct NoteDetailsPanel: View {
             if totals[z.pubkey] == nil {
                 order.append(z.pubkey)
             }
-            totals[z.pubkey, default: 0] += z.sats
+            totals[z.pubkey, default: 0].addSats(z.sats)
             counts[z.pubkey, default: 0] += 1
             if messages[z.pubkey]?.isEmpty != false, !z.message.isEmpty {
                 messages[z.pubkey] = z.message

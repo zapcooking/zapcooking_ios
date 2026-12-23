@@ -107,6 +107,13 @@ private struct ProfileStep: View {
                     .font(.caption)
                     .foregroundStyle(Color.wispOnSurfaceVariant)
 
+                if let error = viewModel.uploadError {
+                    Text(error)
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                        .multilineTextAlignment(.center)
+                }
+
                 Spacer().frame(height: 8)
 
                 VStack(alignment: .leading, spacing: 6) {
@@ -231,11 +238,16 @@ private struct ProfileStep: View {
         .onChange(of: pickerItem) { _, newItem in
             guard let newItem else { return }
             Task {
+                viewModel.uploadError = nil
                 guard let data = try? await newItem.loadTransferable(type: Data.self) else { return }
-                if let img = UIImage(data: data) { pickedImage = img }
-                let mime = "image/jpeg"
-                let bytes = pickedImage?.jpegData(compressionQuality: 0.85) ?? data
-                await viewModel.uploadAvatar(data: bytes, mime: mime)
+                // Redrawing the photo drops its location, so never send the original.
+                guard let image = UIImage(data: data),
+                      let bytes = image.jpegData(compressionQuality: 0.85) else {
+                    viewModel.uploadError = PhotoLocationCleaner.Uncleanable.message
+                    return
+                }
+                pickedImage = image
+                await viewModel.uploadAvatar(data: bytes, mime: "image/jpeg")
             }
         }
     }

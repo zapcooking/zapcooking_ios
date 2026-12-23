@@ -12,6 +12,7 @@ enum ZapSender {
         case nostrZapsNotSupported
         case amountOutOfRange(minSats: Int64, maxSats: Int64)
         case invoiceFetchFailed
+        case invoiceAmountMismatch
         case noWallet
         case payFailed(String)
 
@@ -22,6 +23,7 @@ enum ZapSender {
             case .nostrZapsNotSupported: "Recipient does not support nostr zaps"
             case .amountOutOfRange(let min, let max): "Amount out of range (\(min)–\(max) sats)"
             case .invoiceFetchFailed: "Could not fetch invoice"
+            case .invoiceAmountMismatch: InvoiceAmountCheck.mismatchMessage
             case .noWallet: "No wallet connected"
             case .payFailed(let reason): "Payment failed: \(reason)"
             }
@@ -46,6 +48,9 @@ enum ZapSender {
     ) async -> Result<Void, Failure> {
         guard let lud16 = recipientLud16, lud16.contains("@") else {
             return .failure(.noLightningAddress)
+        }
+        guard (1...Bolt11.maxSats).contains(amountSats) else {
+            return .failure(.amountOutOfRange(minSats: 1, maxSats: Bolt11.maxSats))
         }
         guard let payInfo = await Nip57.resolveLud16(lud16) else {
             return .failure(.lnurlUnreachable)
@@ -132,8 +137,11 @@ enum ZapSender {
             return .failure(.payFailed(error.localizedDescription))
         }
 
-        guard let bolt11 = await Nip57.fetchInvoice(callback: payInfo.callback, amountMsats: amountMsats, zapRequest: zapRequest) else {
-            return .failure(.invoiceFetchFailed)
+        let bolt11: String
+        switch await Nip57.fetchInvoice(callback: payInfo.callback, amountMsats: amountMsats, zapRequest: zapRequest) {
+        case .success(let invoice): bolt11 = invoice
+        case .failure(.fetchFailed): return .failure(.invoiceFetchFailed)
+        case .failure(.amountMismatch): return .failure(.invoiceAmountMismatch)
         }
 
         let decodedBolt = Bolt11.decode(bolt11)

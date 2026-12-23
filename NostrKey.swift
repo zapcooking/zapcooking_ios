@@ -66,28 +66,80 @@ enum NostrKey {
     /// written: a failure between the two leaves a harmless record with no
     /// key, never a key with no record.
     static func save(_ keypair: Keypair, acceptance: TermsAcceptance) {
+        makeActive(keypair, acceptance: acceptance, storingKey: true)
+    }
+
+    /// `storingKey` is false for a key that's already stored: writing it again deletes it first.
+    private static func makeActive(_ keypair: Keypair, acceptance: TermsAcceptance, storingKey: Bool) {
         acceptance.record(for: keypair.pubkey)
         saveToKeychain(keypair, account: "active")
-        saveToKeychain(keypair, account: "account_\(keypair.pubkey)")
+        if storingKey { saveToKeychain(keypair, account: "account_\(keypair.pubkey)") }
         addToAccountList(keypair.pubkey)
         setCachedActive(keypair)
+        // Adding the private key turns a watch-only account into a full one.
+        if !keypair.privkey.isEmpty {
+            UserDefaults.standard.removeObject(forKey: "watch_only_\(keypair.pubkey)")
+        }
     }
 
     /// Save a watch-only account (npub/nprofile scan). Uses an empty privkey sentinel
     /// distinguishable via `isWatchOnly(pubkey:)`.
-    static func saveWatchOnly(pubkey: String, acceptance: TermsAcceptance) {
+    ///
+    /// An account already here with its private key or a remote signer is kept and made
+    /// active instead. Use the returned keypair, which is the one now active.
+    ///
+    /// Throws `KeyUnreadable`, and changes nothing, if a key is stored but can't be read.
+    @discardableResult
+    static func saveWatchOnly(pubkey: String, acceptance: TermsAcceptance) throws -> Keypair {
+        if let stored = try storedWithPrivkey(pubkey: pubkey) {
+            makeActive(stored, acceptance: acceptance, storingKey: false)
+            return stored
+        }
         let kp = Keypair(privkey: "", pubkey: pubkey)
         save(kp, acceptance: acceptance)
-        UserDefaults.standard.set(true, forKey: "watch_only_\(pubkey)")
+        if !Nip46SessionStore.isRemoteAccount(pubkey: pubkey) {
+            UserDefaults.standard.set(true, forKey: "watch_only_\(pubkey)")
+        }
+        return kp
     }
 
     /// Save a remote-signer (NIP-46) account. Same empty-privkey sentinel as
-    /// watch-only; `Keypair.isRemote` tells them apart by the saved signer
-    /// session in `Nip46SessionStore`, which the caller has already written.
+    /// watch-only; `Keypair.isRemote` tells them apart by the signer session
+    /// in `Nip46SessionStore`, which the caller saves (`AccountSignIn.remote`).
     /// Clears any watch-only flag left from browsing this npub earlier.
-    static func saveRemote(pubkey: String, acceptance: TermsAcceptance) {
-        save(Keypair(privkey: "", pubkey: pubkey), acceptance: acceptance)
+    ///
+    /// An account already here with its private key is kept and made active instead. Use the
+    /// returned keypair.
+    ///
+    /// Throws `KeyUnreadable`, and changes nothing, if a key is stored but can't be read.
+    @discardableResult
+    static func saveRemote(pubkey: String, acceptance: TermsAcceptance) throws -> Keypair {
+        let stored = try storedWithPrivkey(pubkey: pubkey)
+        let kp = stored ?? Keypair(privkey: "", pubkey: pubkey)
+        makeActive(kp, acceptance: acceptance, storingKey: stored == nil)
         UserDefaults.standard.removeObject(forKey: "watch_only_\(pubkey)")
+        return kp
+    }
+
+    /// The account's stored keypair if it has a private key, or nil if there's none to lose.
+    static func storedWithPrivkey(pubkey: String) throws -> Keypair? {
+        let (status, data) = readKeychain(account: "account_\(pubkey)")
+        guard let stored = try keypair(status: status, data: data), !stored.privkey.isEmpty else { return nil }
+        return stored
+    }
+
+    /// A key is stored, but the keychain wouldn't give it out (the phone is locked, say).
+    struct KeyUnreadable: LocalizedError, Equatable {
+        var errorDescription: String? {
+            "We couldn\u{2019}t check the keys on this phone, so nothing was changed. Unlock your phone and try again."
+        }
+    }
+
+    /// What a keychain read found: nil only when the keychain says there's no such item.
+    static func keypair(status: OSStatus, data: Data?) throws -> Keypair? {
+        if status == errSecItemNotFound { return nil }
+        guard status == errSecSuccess, let keypair = data.flatMap({ parse($0) }) else { throw KeyUnreadable() }
+        return keypair
     }
 
     static func isWatchOnly(pubkey: String) -> Bool {
@@ -200,6 +252,11 @@ enum NostrKey {
     }
 
     private static func loadFromKeychain(account: String) -> Keypair? {
+        let (status, data) = readKeychain(account: account)
+        return status == errSecSuccess ? data.flatMap({ parse($0) }) : nil
+    }
+
+    private static func readKeychain(account: String) -> (OSStatus, Data?) {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -208,9 +265,12 @@ enum NostrKey {
             kSecMatchLimit as String: kSecMatchLimitOne
         ]
         var result: AnyObject?
-        guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
-              let data = result as? Data,
-              let str = String(data: data, encoding: .utf8) else { return nil }
+        let status = SecItemCopyMatching(query as CFDictionary, &result)
+        return (status, result as? Data)
+    }
+
+    private static func parse(_ data: Data) -> Keypair? {
+        guard let str = String(data: data, encoding: .utf8) else { return nil }
         // `omittingEmptySubsequences: false` is load-bearing here — watch-only
         // accounts are persisted with an empty privkey, so the stored data is
         // `":<pubkey>"`. The default `split` drops the leading empty substring,

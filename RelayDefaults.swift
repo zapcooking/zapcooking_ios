@@ -65,6 +65,14 @@ enum RelayDefaults {
         "wss://relay.nostr.net"
     ]
 
+    /// Our private message inbox. It only gives messages to the person they're for.
+    nonisolated static let inbox = "wss://inbox.zap.cooking"
+
+    /// The inbox this app used to give new accounts. Shut down on 2026-12-22. `InboxMover`
+    /// moves people off it, so it isn't in `decommissioned`: that would drop it from their
+    /// list here before they're asked.
+    nonisolated static let closedInbox = "wss://auth.nostr1.com"
+
     /// `members` — the Pantry, `wss://pantry.zap.cooking`. Writes and
     /// non-public reads are NIP-42 auth-gated. Nourish kind-30078 reads are
     /// **public** when the filter pins `authors` to the Nourish service pubkey

@@ -1099,6 +1099,13 @@ Start with `getPublicMembership` + `checkMembershipStatus` only.
 verified at `654e4e4`; casualty analysis independently re-verified by Chief and
 extended, Aug 9. One PR. Lands before first TestFlight, with issue #1.*
 
+> **Changed 2026-12-21, by Seth.** auth.nostr1.com shuts down on 2026-12-22, and
+> members would lose their only inbox. The app now gives accounts without an inbox
+> list `wss://inbox.zap.cooking`, our own relay, and moves members off
+> auth.nostr1.com: by itself when it's their only inbox, and only after asking when
+> they have others. See `wisp/InboxMover.swift`. The rest of this concern is kept
+> as the record of the August ruling, and must not be built.
+
 Seth ruled DMs open to any relay, so the app stops publishing a kind-10050 on a
 member's behalf. **This is not a pure deletion**, and that is the part worth
 reading: `dmRelays` is not only the DM inbox — it is also the delivery address

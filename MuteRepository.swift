@@ -24,7 +24,11 @@ final class MuteRepository {
     @ObservationIgnored private var syncSubscription: RelaySubscription?
     @ObservationIgnored private var syncListener: Task<Void, Never>?
 
-    private init() {}
+    private let requests: AccountRequests
+
+    init(requests: AccountRequests? = nil) {
+        self.requests = requests ?? AccountRequests()
+    }
 
     // MARK: - Lifecycle
 
@@ -66,6 +70,7 @@ final class MuteRepository {
         // only *newly*-blocked authors — neither covers content stored before an
         // author was blocked (or before this source-level filter shipped).
         // Idempotent; a no-op when nothing matches.
+        // Only the member's own list: what the app blocks is hidden, never deleted.
         let blockedSnapshot = blockedPubkeys
         if !blockedSnapshot.isEmpty {
             Task.detached { await EventStore.shared.removeBlockedAuthors(blockedSnapshot) }
@@ -164,7 +169,30 @@ final class MuteRepository {
         return false
     }
 
-    func isBlocked(_ pubkey: String) -> Bool { blockedPubkeys.contains(pubkey) }
+    /// Accounts blocked everywhere in the app, for every member. Kept apart from
+    /// `blockedPubkeys`: that is the member's own list, saved, published as their
+    /// kind-10000 mute list and shown in Safety settings, and these must never be.
+    nonisolated static let appBlockedPubkeys: Set<String> = [
+        // Three spam accounts, blocked 2026-12-21
+        "3c0102537468870c595b65aac0e15869d18e268c055ad044c0aa40db5222b903",
+        "22cdf49c0c0b39ab4d7eafb500e1ca69efa7a0c91edf418d9a848b6f18997a67",
+        "e859f7912433cf3d3551e07dc31f9c964d4b464e3ff1449ddf0c2fbf8abc8d7f",
+    ]
+
+    /// Keys are hex, so letter case doesn't matter.
+    nonisolated static func isAppBlocked(_ pubkey: String) -> Bool { appBlockedPubkeys.contains(pubkey.lowercased()) }
+
+    /// Whether `event` is by one of these accounts, or is a live stream that names one as its
+    /// host. A streaming service signs the stream, so its author says nothing.
+    nonisolated static func isAppBlocked(event: NostrEvent) -> Bool {
+        isAppBlocked(event.pubkey) || (event.kind == 30311 && event.tags.contains {
+            $0.count >= 4 && $0[0] == "p" && $0[3].caseInsensitiveCompare("Host") == .orderedSame && isAppBlocked($0[1])
+        })
+    }
+
+    /// Blocked by the member, or for everyone by the app. Mute buttons read
+    /// `blockedPubkeys` instead: an app block isn't the member's to undo.
+    func isBlocked(_ pubkey: String) -> Bool { blockedPubkeys.contains(pubkey) || Self.isAppBlocked(pubkey) }
 
     func isThreadMuted(_ rootEventId: String) -> Bool { mutedThreads.contains(rootEventId) }
 
@@ -215,29 +243,32 @@ final class MuteRepository {
         guard let pk = activePubkey, keypair.pubkey == pk else { return }
         unbindSync()
         let pubkey = pk
+        let requests = requests
 
-        Task { [weak self] in
-            // Union write relays + fallback relays so the mute list still
-            // resolves when the user's NIP-65 write set is exotic (paid /
-            // filter / private relays that don't carry the kind-10000) and
-            // their actual mute event lives on a public big-relay set
-            // (damus / primal / nos.lol). Without this union, a user whose
-            // 12 write relays don't include any of those big-relay hosts
-            // would never sync their existing mute list.
-            let writeRelays = await RelayListRepository.shared.getWriteRelays(pubkey)
-            var seen = Set<String>()
-            var relays: [String] = []
-            for r in writeRelays where seen.insert(r).inserted { relays.append(r) }
-            for r in Self.fallbackRelays where seen.insert(r).inserted { relays.append(r) }
-            let filter = NostrFilter(kinds: [Nip51Mute.kindMuteList], authors: [pubkey], limit: 5)
-            // Quick hydration first.
-            let initial = await RelayPool.query(relays: relays, filter: filter, timeout: 6)
-            for event in initial {
-                await self?.merge(event: event, keypair: keypair)
-            }
-            await MainActor.run {
-                guard let self else { return }
-                let sub = RelayPool.subscribe(relays: relays, filter: filter, id: "mute-self-sync")
+        // All of this is this account's, also when part of it runs after a switch.
+        RelayRequest.$account.withValue(pubkey) {
+            Task { [weak self] in
+                // Union write relays + fallback relays so the mute list still
+                // resolves when the user's NIP-65 write set is exotic (paid /
+                // filter / private relays that don't carry the kind-10000) and
+                // their actual mute event lives on a public big-relay set
+                // (damus / primal / nos.lol). Without this union, a user whose
+                // 12 write relays don't include any of those big-relay hosts
+                // would never sync their existing mute list.
+                let writeRelays = await requests.writeRelays(pubkey)
+                var seen = Set<String>()
+                var relays: [String] = []
+                for r in writeRelays where seen.insert(r).inserted { relays.append(r) }
+                for r in Self.fallbackRelays where seen.insert(r).inserted { relays.append(r) }
+                let filter = NostrFilter(kinds: [Nip51Mute.kindMuteList], authors: [pubkey], limit: 5)
+                // Quick hydration first.
+                let initial = await requests.query(relays, filter, 6)
+                for event in initial {
+                    await self?.merge(event: event, keypair: keypair)
+                }
+                // Another account can be active by now, with a request under the same id.
+                guard let self, self.activePubkey == pubkey, requests.isActive(pubkey) else { return }
+                let sub = requests.subscribe(relays, filter, "mute-self-sync", true)
                 self.syncSubscription = sub
                 self.syncListener = Task { [weak self] in
                     for await (event, _) in sub.events {
