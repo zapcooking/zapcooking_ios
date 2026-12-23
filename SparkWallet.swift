@@ -402,7 +402,7 @@ final class SparkWallet: Wallet {
     func checkLightningAddressAvailable(username: String) async -> Bool {
         guard let sdk else { return false }
         return (try? await sdk.checkLightningAddressAvailable(
-            req: CheckLightningAddressRequest(username: username)
+            request: CheckLightningAddressRequest(username: username)
         )) ?? false
     }
 
@@ -707,7 +707,7 @@ final class SparkWallet: Wallet {
             let response = try await sdk.receivePayment(
                 request: ReceivePaymentRequest(
                     paymentMethod: ReceivePaymentMethod.bolt11Invoice(
-                        description: description.isEmpty ? "Zap Cooking wallet" : description,
+                        description: .memo(memo: description.isEmpty ? "Zap Cooking wallet" : description),
                         amountSats: amountSats,
                         expirySecs: UInt32(min(expirySecs, Int64(UInt32.max))),
                         paymentHash: nil,
