@@ -65,9 +65,12 @@ enum RelayPool {
         relays: [String],
         filter: NostrFilter,
         timeout: TimeInterval = 8,
-        waitForAllRelays: Bool = false
+        waitForAllRelays: Bool = false,
+        reconnectNow: Bool = false
     ) async -> [NostrEvent] {
-        await queryReportingAuth(relays: relays, filter: filter, timeout: timeout, waitForAllRelays: waitForAllRelays).events
+        await queryReportingAuth(
+            relays: relays, filter: filter, timeout: timeout, waitForAllRelays: waitForAllRelays, reconnectNow: reconnectNow
+        ).events
     }
 
     /// Like `query`, but also reports how many distinct relays sent EOSE — i.e. actually
@@ -96,12 +99,15 @@ enum RelayPool {
     /// `AUTH` or `CLOSED … auth-required` during the collect. Nourish uses
     /// this so an unexpected challenge on a pinned public REQ is an error,
     /// not an empty corpus.
+    ///
+    /// `reconnectNow`: see `RelayConnectionPool.register`.
     static func queryReportingAuth(
         relays: [String],
         filter: NostrFilter,
         timeout: TimeInterval = 8,
         waitForAllRelays: Bool = false,
-        eachRelayOnce: Bool = false
+        eachRelayOnce: Bool = false,
+        reconnectNow: Bool = false
     ) async -> RelayQueryOutcome {
         let urls = relays.compactMap(Self.wsURL)
         guard !urls.isEmpty else {
@@ -117,10 +123,12 @@ enum RelayPool {
         let sink = RelaySink(
             onEvent: { event, _ in collector.add(event) },
             onEose: { relay in collector.markEose(relay) },
-            onAuth: { _ in collector.markAuth() }
+            onAuth: { _ in collector.markAuth() },
+            onBlocked: { id, createdAt in collector.addBlocked(id, createdAt) }
         )
         await RelayConnectionPool.shared.register(
-            subId: subId, relays: relayReqs, account: RelayLogins.shared.requestAccount, sink: sink
+            subId: subId, relays: relayReqs, account: RelayLogins.shared.requestAccount, sink: sink,
+            reconnectNow: reconnectNow
         )
 
         // Same cutoff semantics as before: fast path breaks shortly after the
@@ -143,7 +151,8 @@ enum RelayPool {
         return RelayQueryOutcome(
             events: collector.events,
             relaysResponded: collector.eoseCount,
-            authChallenged: collector.authChallenged
+            authChallenged: collector.authChallenged,
+            blocked: collector.blocked
         )
     }
 
@@ -367,6 +376,9 @@ nonisolated struct RelayQueryOutcome: Sendable {
     var events: [NostrEvent]
     var relaysResponded: Int
     var authChallenged: Bool
+    /// Dates by id of events the relays sent that the app blocks. A caller that counts a
+    /// page needs them: the relays counted them.
+    var blocked: [String: Int] = [:]
 }
 
 /// One (relay, filters) pair for `RelayPool.stream` / `subscribe(queries:)`.
@@ -496,6 +508,7 @@ private final class QueryCollector: @unchecked Sendable {
     private let lock = NSLock()
     private var _events: [NostrEvent] = []
     private var seen = Set<String>()
+    private var _blocked: [String: Int] = [:]
     private var _eose = 0
     private var _auth = false
     private let eachRelayOnce: Bool
@@ -506,6 +519,14 @@ private final class QueryCollector: @unchecked Sendable {
     func add(_ event: NostrEvent) {
         lock.lock(); defer { lock.unlock() }
         if seen.insert(event.id).inserted { _events.append(event) }
+    }
+    func addBlocked(_ id: String, _ createdAt: Int) {
+        lock.lock(); defer { lock.unlock() }
+        _blocked[id] = createdAt
+    }
+    var blocked: [String: Int] {
+        lock.lock(); defer { lock.unlock() }
+        return _blocked
     }
     func markEose(_ relay: String) {
         lock.lock(); defer { lock.unlock() }
@@ -563,17 +584,21 @@ final class RelaySink: @unchecked Sendable {
     let onEose: @Sendable (_ relayUrl: String) -> Void
     let onClosed: @Sendable (_ relayUrl: String, _ reason: String) -> Void
     let onAuth: @Sendable (_ relayUrl: String) -> Void
+    /// The relay sent an event the app blocks. Only its id and date are passed on.
+    let onBlocked: @Sendable (_ id: String, _ createdAt: Int) -> Void
 
     init(
         onEvent: @escaping @Sendable (_ event: NostrEvent, _ relayUrl: String) -> Void,
         onEose: @escaping @Sendable (_ relayUrl: String) -> Void = { _ in },
         onClosed: @escaping @Sendable (_ relayUrl: String, _ reason: String) -> Void = { _, _ in },
-        onAuth: @escaping @Sendable (_ relayUrl: String) -> Void = { _ in }
+        onAuth: @escaping @Sendable (_ relayUrl: String) -> Void = { _ in },
+        onBlocked: @escaping @Sendable (_ id: String, _ createdAt: Int) -> Void = { _, _ in }
     ) {
         self.onEvent = onEvent
         self.onEose = onEose
         self.onClosed = onClosed
         self.onAuth = onAuth
+        self.onBlocked = onBlocked
     }
 }
 
@@ -602,6 +627,13 @@ actor RelayConn {
     /// Consecutive connect/receive failures with zero events in between.
     /// Drives the circuit breaker so a dead relay stops being re-dialed.
     private var consecutiveFailures = 0
+    private let waits: RelayWaits
+    /// The wait before the next connection, while there is one.
+    private var pause: Task<Void, Never>?
+    /// Skip the wait before the next connection.
+    private var hurry = false
+    /// When the connection that isn't open yet was started.
+    private var dialed = Date()
     private(set) var lastActive = Date()
     /// NIP-42 state. One AUTH per connection: some relays (damus.io) send
     /// a fresh challenge for every REQ, and signing each one floods a
@@ -614,7 +646,8 @@ actor RelayConn {
     private var authSignTimes: [Date] = []
     private static let authSignMinInterval: TimeInterval = 10
 
-    init(url: URL, account: String?, logins: RelayLogins, session: URLSession) {
+    init(url: URL, account: String?, logins: RelayLogins, session: URLSession, waits: RelayWaits) {
+        self.waits = waits
         self.url = url
         self.account = account
         self.logins = logins
@@ -624,13 +657,39 @@ actor RelayConn {
 
     var subCount: Int { subs.count }
 
-    func addSub(id: String, req: String, sink: RelaySink) {
+    func addSub(id: String, req: String, sink: RelaySink, reconnectNow: Bool = false) {
         subs[id] = (req, sink)
         lastActive = Date()
         // If already connected, issue the REQ immediately; otherwise the run
         // loop will send it on (re)connect.
         if connected, let ws { Task { try? await ws.send(.string(req)) } }
+        if reconnectNow, !isOpen {
+            if let ws {
+                if Date().timeIntervalSince(dialed) >= waits.opening { redial(ws) }
+            } else {
+                hurry = true
+                pause?.cancel()
+            }
+        }
         ensureRunLoop()
+    }
+
+    /// Starts a connection that hasn't opened again. When a relay refuses one, iOS reports no
+    /// error: it holds on to it until the phone's network changes (`waitsForConnectivity`). So
+    /// without this, a relay that's back would never be reached.
+    private func redial(_ socket: URLSessionWebSocketTask) {
+        guard ws === socket, !isOpen else { return }
+        hurry = true
+        socket.cancel(with: .normalClosure, reason: nil)
+    }
+
+    /// Waits before the next connection, unless `hurry`.
+    private func wait(_ seconds: TimeInterval) async {
+        guard !hurry, !Task.isCancelled else { return }
+        let pause = Task { _ = try? await Task.sleep(for: .seconds(seconds)) }
+        self.pause = pause
+        await withTaskCancellationHandler { await pause.value } onCancel: { pause.cancel() }
+        self.pause = nil
     }
 
     func removeSub(id: String) {
@@ -674,13 +733,20 @@ actor RelayConn {
             // Circuit breaker: after several straight failures, wait longer so a
             // dead/unreachable relay stops churning connect attempts.
             if consecutiveFailures >= 5 {
-                try? await Task.sleep(for: .seconds(60))
+                await wait(waits.afterFiveFailures)
                 if Task.isCancelled || subs.isEmpty { runLoop = nil; return }
             }
 
+            hurry = false
             let socket = session.webSocketTask(with: url)
             ws = socket
             socket.resume()
+            dialed = Date()
+            let again = Task { [weak self, waits] in
+                try? await Task.sleep(for: .seconds(waits.unopened))
+                if !Task.isCancelled { await self?.redial(socket) }
+            }
+            defer { again.cancel() }
             connected = true
             didAuthThisConnection = false
             pendingAuthEventIds.removeAll()
@@ -700,9 +766,9 @@ actor RelayConn {
 
             if hadError {
                 consecutiveFailures += 1
-                let delay = min(30.0, pow(2.0, Double(attempt)))
+                let delay = min(waits.longest, waits.first * pow(2.0, Double(attempt)))
                 attempt += 1
-                try? await Task.sleep(for: .seconds(delay))
+                await wait(delay)
             }
         }
         runLoop = nil
@@ -730,6 +796,11 @@ actor RelayConn {
                       let obj = arr[2] as? [String: Any],
                       let event = NostrEvent(json: obj),
                       let sub = subs[subId] else { continue }
+                // Accounts the app blocks for everyone never reach a screen or the disk.
+                if MuteRepository.isAppBlocked(event: event) {
+                    sub.sink.onBlocked(event.id, event.createdAt)
+                    continue
+                }
                 attempt = 0
                 consecutiveFailures = 0
                 lastActive = Date()
@@ -835,6 +906,20 @@ actor RelayConn {
     }
 }
 
+/// How long a relay that failed is left alone, in seconds. Tests use shorter waits.
+nonisolated struct RelayWaits: Sendable {
+    /// After the first failure. It doubles with each one after that.
+    var first: TimeInterval = 1
+    var longest: TimeInterval = 30
+    /// On top of that, after five failures in a row.
+    var afterFiveFailures: TimeInterval = 60
+    /// A connection that isn't open after this long is started again.
+    var unopened: TimeInterval = 60
+    /// The same when a person is waiting. Before that, it may just be slow, and starting it again
+    /// loses what it did so far: a relay that needs longer than this would never open.
+    var opening: TimeInterval = 10
+}
+
 /// Process-wide pool of persistent relay connections. Replaces the old model
 /// where every `RelayPool.query`/`subscribe` opened a brand-new `URLSession`
 /// and WebSocket per relay — which, during scroll, exhausted the OS network-
@@ -878,6 +963,7 @@ actor RelayConnectionPool {
     private let idleTTL: TimeInterval = 45
 
     nonisolated let logins: RelayLogins
+    private let waits: RelayWaits
     /// Set by `accountChanged`. Other accounts' connections close once unused.
     private var activeAccount: String?
     private var conns: [Key: RelayConn] = [:]
@@ -893,8 +979,9 @@ actor RelayConnectionPool {
     private var cancelledSubs: Set<String> = []
     private var reaper: Task<Void, Never>?
 
-    init(logins: RelayLogins) {
+    init(logins: RelayLogins, waits: RelayWaits = RelayWaits()) {
         self.logins = logins
+        self.waits = waits
         let cfg = URLSessionConfiguration.default
         // Matches the old per-call `.default` behavior. A genuinely dropped
         // socket errors immediately (TCP RST/FIN) and triggers reconnect; this
@@ -920,11 +1007,16 @@ actor RelayConnectionPool {
     /// `account` is the one the request belongs to (`RelayLogins.requestAccount`). Take it
     /// when the request starts: by the time this runs, another one may be active.
     ///
+    /// `reconnectNow`: a relay that failed is normally left alone for up to 90 seconds.
+    /// Set it when a person is waiting for the answer, so a relay that's back is used
+    /// at once. Leave it off for the feed and other work nobody asked for: the wait is
+    /// what keeps dead relays from being tried over and over.
+    ///
     /// Returns the number of relays actually registered. Can be less than
     /// `relays.count` (or zero) when the connection cap refuses new sockets.
     @discardableResult
     func register(subId: String, relays: [(url: URL, req: String)], account: String?, sink: RelaySink,
-                  bypassConnectionCap: Bool = false) async -> Int {
+                  bypassConnectionCap: Bool = false, reconnectNow: Bool = false) async -> Int {
         startReaperIfNeeded()
         // The same id again, for another account. The old one would stay open on its
         // own connection.
@@ -946,7 +1038,7 @@ actor RelayConnectionPool {
             relayRefCount[key, default: 0] += 1
             relayTouched[key] = Date()
             registered.append(key)
-            await conn.addSub(id: subId, req: entry.req, sink: sink)
+            await conn.addSub(id: subId, req: entry.req, sink: sink, reconnectNow: reconnectNow)
         }
         subToRelays[subId] = registered
         #if DEBUG
@@ -1030,7 +1122,7 @@ actor RelayConnectionPool {
         if conns.count >= maxConnections, !evictOneIdle(), !bypassCap {
             return nil
         }
-        let conn = RelayConn(url: url, account: key.account, logins: logins, session: session)
+        let conn = RelayConn(url: url, account: key.account, logins: logins, session: session, waits: waits)
         conns[key] = conn
         return conn
     }

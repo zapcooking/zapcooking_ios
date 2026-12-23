@@ -83,6 +83,8 @@ struct wispApp: App {
                 EmojiReactionHarness()
             } else if ProcessInfo.processInfo.arguments.contains("-WalletAddressHarness") {
                 WalletAddressHarness()
+            } else if ProcessInfo.processInfo.arguments.contains("-WalletPhraseHarness") {
+                WalletPhraseHarness()
             } else if ProcessInfo.processInfo.arguments.contains("-RecipeGridHarness") {
                 RecipeGridHarness()
             } else if let scenario = Self.launchValue(of: "-RecipeFeedSpreadHarness")
@@ -135,6 +137,9 @@ struct wispApp: App {
             } else if let scenario = Self.launchValue(of: "-InboxNoticeHarness")
                 .flatMap(InboxNoticeHarness.Scenario.init(rawValue:)) {
                 InboxNoticeHarness(scenario: scenario)
+            } else if let scenario = Self.launchValue(of: "-LogoutQuestionHarness")
+                .flatMap(LogoutQuestionHarness.Scenario.init(rawValue:)) {
+                LogoutQuestionHarness(scenario: scenario)
             } else if ProcessInfo.processInfo.arguments.contains("-VideoCardHarness") {
                 VideoCardHarness()
                     .environment(settings)

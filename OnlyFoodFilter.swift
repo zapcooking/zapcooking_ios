@@ -49,12 +49,12 @@ nonisolated struct OnlyFoodFilter: Sendable {
 
     /// App-level OnlyFood blocklist (curation). Applies to ALL users' OnlyFood
     /// feed and is SEPARATE from each user's personal mute list.
-    static let blockedPubkeys: Set<String> = [
+    static let blockedPubkeys: Set<String> = Set([
         // npub1m354es2t3hpx0wslegv7qrrpt4dmjyzh6feazktpuze0vnqw6jcqx5ps3x
         "dc695cc14b8dc267ba1fca19e00c615d5bb91057d273d15961e0b2f64c0ed4b0",
         // npub1qvv7xqpkeugn4qsa9lqjuypjttpx6gewk3gzz80mew07lgpw57sq2u5jtf
         "0319e30036cf113a821d2fc12e10325ac26d232eb450211dfbcb9fefa02ea7a0",
-    ]
+    ]).union(MuteRepository.appBlockedPubkeys)
 
     var nowSeconds: @Sendable () -> Int
     var blockedPubkeys: Set<String>
@@ -92,7 +92,7 @@ nonisolated struct OnlyFoodFilter: Sendable {
         OnlyFoodFilter(
             isUserBlocked: {
                 let s = SafetyFilter.shared.snapshot
-                return s.blockedPubkeys.contains($0) || s.reportedPubkeys.contains($0)
+                return s.isBlocked($0) || s.reportedPubkeys.contains($0)
             },
             containsMutedWord: { content in
                 let words = SafetyFilter.shared.snapshot.mutedWords
@@ -107,9 +107,13 @@ nonisolated struct OnlyFoodFilter: Sendable {
         )
     }
 
+    private func isAppListed(_ pubkey: String) -> Bool {
+        blockedPubkeys.contains(pubkey) || blockedPubkeys.contains(pubkey.lowercased())
+    }
+
     func decideKind1(_ event: NostrEvent) -> Decision {
         if event.createdAt > nowSeconds() + Self.futureSkewSeconds { return .futureDated }
-        if blockedPubkeys.contains(event.pubkey) { return .blockedPubkey }
+        if isAppListed(event.pubkey) { return .blockedPubkey }
         if isUserBlocked(event.pubkey) { return .userBlocked }
         if isDeleted(event.id) { return .deleted }
         if containsMutedWord(event.content) { return .mutedWord }
@@ -148,7 +152,7 @@ nonisolated struct OnlyFoodFilter: Sendable {
         guard !trimmed.isEmpty, let inner = NostrEvent.fromJSON(trimmed), inner.kind == 1 else {
             return (.unparseable, nil)
         }
-        if blockedPubkeys.contains(inner.pubkey) { return (.blockedPubkey, inner) }
+        if isAppListed(inner.pubkey) { return (.blockedPubkey, inner) }
         if isUserBlocked(inner.pubkey) { return (.userBlocked, inner) }
         if containsMutedWord(inner.content) { return (.mutedWord, inner) }
         if Self.isStructuralSpam(inner) { return (.structuralSpam, inner) }
@@ -159,7 +163,7 @@ nonisolated struct OnlyFoodFilter: Sendable {
     /// The checks Android runs on every event before switching on kind.
     private func preCheck(_ event: NostrEvent) -> Decision? {
         if event.createdAt > nowSeconds() + Self.futureSkewSeconds { return .futureDated }
-        if blockedPubkeys.contains(event.pubkey) { return .blockedPubkey }
+        if isAppListed(event.pubkey) { return .blockedPubkey }
         if isUserBlocked(event.pubkey) { return .userBlocked }
         if isDeleted(event.id) { return .deleted }
         return nil

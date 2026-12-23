@@ -852,7 +852,8 @@ struct QuotedNoteView: View {
     /// any of the note's content, so ordering them this way costs nothing and
     /// gives the accurate reason.
     private func present(_ resolved: NostrEvent) async {
-        if SafetyFilter.shared.snapshot.blockedPubkeys.contains(resolved.pubkey) {
+        let author = Nip57.zapperPubkey(receipt: resolved) ?? resolved.pubkey // a zap receipt's real sender
+        if SafetyFilter.shared.snapshot.isBlocked(author) {
             blocked = true
             loaded = true
             return

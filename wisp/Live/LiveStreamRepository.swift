@@ -89,6 +89,7 @@ final class LiveStreamRepository {
     /// LIVE row indefinitely.
     func addActivity(_ event: NostrEvent) {
         guard event.kind == Nip53.kindLiveActivity,
+              !MuteRepository.isAppBlocked(event: event),
               let activity = Nip53.parseLiveActivity(event) else { return }
         let aTag = Nip53.aTagValue(host: activity.hostPubkey, dTag: activity.dTag)
 
@@ -183,7 +184,7 @@ final class LiveStreamRepository {
 
     /// Synthetic chat bubble for a stream-level zap (kind 9735 referencing the activity's a-tag).
     func addStreamZap(_ event: NostrEvent, aTag: String) {
-        guard event.kind == 9735 else { return }
+        guard event.kind == 9735, !Self.isZapFromAppBlocked(event) else { return }
         guard seenZapIds.insert(event.id).inserted else { return }
 
         let amount = Nip57.zapAmountSats(receipt: event)
@@ -207,7 +208,7 @@ final class LiveStreamRepository {
         }
         messagesByStream[aTag] = list
 
-        streamZapTotalsSats[aTag, default: 0] += amount
+        streamZapTotalsSats[aTag, default: 0].addSats(amount)
     }
 
     /// Archive receipts from the one-shot total scan: summed into the stream's
@@ -216,11 +217,11 @@ final class LiveStreamRepository {
     /// Recent receipts (`announceFrom` or newer) take the normal chat path.
     func addArchivedZaps(_ events: [NostrEvent], aTag: String, announceFrom: Int) {
         for event in events {
-            guard event.kind == 9735 else { continue }
+            guard event.kind == 9735, !Self.isZapFromAppBlocked(event) else { continue }
             if event.createdAt >= announceFrom {
                 addStreamZap(event, aTag: aTag)
             } else if seenZapIds.insert(event.id).inserted {
-                streamZapTotalsSats[aTag, default: 0] += Nip57.zapAmountSats(receipt: event)
+                streamZapTotalsSats[aTag, default: 0].addSats(Nip57.zapAmountSats(receipt: event))
             }
         }
     }
@@ -244,6 +245,11 @@ final class LiveStreamRepository {
     }
 
     // MARK: - Helpers
+
+    /// The wallet service signs a zap receipt, so the relay connection can't tell who sent it.
+    private static func isZapFromAppBlocked(_ receipt: NostrEvent) -> Bool {
+        Nip57.zapperPubkey(receipt: receipt).map { MuteRepository.isAppBlocked($0) } ?? false
+    }
 
     /// Pull NIP-30 custom-emoji shortcode → URL map from event tags (`["emoji", shortcode, url]`).
     private func parseEmojiTags(_ tags: [[String]]) -> [String: String] {

@@ -2710,7 +2710,7 @@ private struct NoteDetailsPanel: View {
             if totals[z.pubkey] == nil {
                 order.append(z.pubkey)
             }
-            totals[z.pubkey, default: 0] += z.sats
+            totals[z.pubkey, default: 0].addSats(z.sats)
             counts[z.pubkey, default: 0] += 1
             if messages[z.pubkey]?.isEmpty != false, !z.message.isEmpty {
                 messages[z.pubkey] = z.message

@@ -107,14 +107,13 @@ final class NotificationsViewModel {
         let hidden = hiddenSpamPubkeys
         let allowed = enabledTypes
         let snap = SafetyFilter.shared.snapshot
-        let blocked = snap.blockedPubkeys
         let reportedIds = snap.reportedEventIds
         let reportedPks = snap.reportedPubkeys
         var result: [FlatNotificationItem] = []
         var zapIndexByKey: [String: Int] = [:]
         for item in repo.flatItems {
             if hidden.contains(item.actorPubkey) { continue }
-            if blocked.contains(item.actorPubkey) { continue }
+            if snap.isBlocked(item.actorPubkey) { continue }
             if reportedPks.contains(item.actorPubkey) { continue }
             if reportedIds.contains(item.id) { continue }
             if !item.referencedEventId.isEmpty, reportedIds.contains(item.referencedEventId) { continue }
@@ -209,6 +208,7 @@ final class NotificationsViewModel {
             selfEventIds: selfIds,
             limit: 500
         )
+        guard isCurrent else { return }
         for e in cached {
             // Match the live ingestion's safety filtering — without this, cached
             // notifications from blocked / muted authors render on cold launch
@@ -219,6 +219,7 @@ final class NotificationsViewModel {
         // Votes on my polls, which the query above cannot find (a vote need
         // not p-tag me). `ingest` folds them into the per-poll row.
         let votes = await EventStore.shared.loadPollVotes(pollIds: selfIds, limit: 500)
+        guard isCurrent else { return }
         for e in votes {
             _ = repo.ingest(e, relayUrl: "", isFromDmRelay: false, persist: false)
         }
@@ -752,7 +753,7 @@ final class NotificationsViewModel {
     /// notification row: extract sats + payment hash from bolt11, resolve the
     /// real sender via DIP-03 decode (with fallback to the embedded kind-9734's
     /// pubkey), and bump the per-event engagement box.
-    private func fanInZapReceiptToEngagement(_ receipt: NostrEvent) {
+    func fanInZapReceiptToEngagement(_ receipt: NostrEvent) {
         guard let eTag = receipt.tags.first(where: { $0.first == "e" && $0.count >= 2 })?[1] else { return }
         var sats: Int64 = 0
         var paymentHash = ""
@@ -765,6 +766,7 @@ final class NotificationsViewModel {
         let privkey32 = Hex.decode(keypair.privkey)
         let resolved = Nip57.resolveZapSender(receipt: receipt, recipientPrivkey32: privkey32)
         let zapperPubkey = resolved?.pubkey ?? receipt.pubkey
+        if SafetyFilter.shared.snapshot.isBlocked(zapperPubkey) { return }
         let message = resolved?.message ?? ""
         EngagementRepository.shared.applyOptimisticZap(
             eventId: eTag,
