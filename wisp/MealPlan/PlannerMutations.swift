@@ -2,7 +2,7 @@ import Foundation
 
 /// One change the cook made, kept as a value so it can be applied again to a newer
 /// version of the week. Applying one twice gives the same plan.
-nonisolated enum PlannerEdit: Equatable {
+nonisolated enum PlannerEdit: Equatable, Codable {
     case setSlot(MealPlanDayKey, MealSlotKey, MealPlanJSON.Object)
     /// Only fills an empty meal. Checked again each time it's applied, so it never
     /// replaces a meal another device added in the meantime.
@@ -10,6 +10,21 @@ nonisolated enum PlannerEdit: Equatable {
     case clearSlot(MealPlanDayKey, MealSlotKey)
     case dayNotes(MealPlanDayKey, String)
     case weekNotes(String)
+
+    /// The meal or note it changes.
+    var spot: PlannerSpot {
+        switch self {
+        case .setSlot(let day, let slot, _), .fillSlot(let day, let slot, _), .clearSlot(let day, let slot):
+            .meal(day, slot)
+        case .dayNotes(let day, _): .dayNotes(day)
+        case .weekNotes: .weekNotes
+        }
+    }
+
+    var isFill: Bool {
+        if case .fillSlot = self { return true }
+        return false
+    }
 
     func apply(to plan: MealPlan) -> MealPlan {
         switch self {

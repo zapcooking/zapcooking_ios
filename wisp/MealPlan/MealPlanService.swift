@@ -30,7 +30,7 @@ nonisolated enum MealPlanReply: Equatable, Sendable {
 
 /// `POST /api/zappy/meal-plan`. Contract read from
 /// `src/routes/api/zappy/meal-plan/+server.ts` on `zapcooking/frontend` main,
-/// 2026-12-19. Errors are `{ ok: false, error, code? }`, and their text is never shown.
+/// 2026-12-23. Errors are `{ ok: false, error, code? }`, and their text is never shown.
 struct MealPlanService {
     var client: URLSession = HttpClientFactory.computeClient
 
@@ -79,6 +79,8 @@ struct MealPlanService {
         case 429: return .problem(.busy)
         default:
             if code == "no-candidates" { return .noneFit }
+            // A 503: the server couldn't count this request, so it didn't ask Cheffy.
+            if code == "TRY_AGAIN" { return .problem(.unavailable) }
             let reason = [code, json?["error"] as? String].compactMap { $0 }.joined(separator: " ")
             return .problem(reason.localizedCaseInsensitiveContains("membership") ? .unavailable : .noPlan)
         }

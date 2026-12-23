@@ -459,6 +459,50 @@ struct CheffyPlanModelTests {
         #expect(world.sent.count == 1)
     }
 
+    /// #301: the week was changed on another device too, and the cook hasn't chosen yet.
+    @Test func weekWithAChoiceToMake_plansAndAddsNothing() async throws {
+        let world = try CheffyWorld()
+        try await world.load(.text(.mon, .dinner, "Old"))
+        world.reply = .plan([meal("tue", "two")])
+        let model = await world.preview()
+        world.planner.put(try await world.planner.record(world.me, at: 300, .text(.mon, .dinner, "Web")))
+        world.store.edit(week, .text(.mon, .dinner, "Phone"))
+        await world.planner.time.run(until: { world.store.conflicts[week] != nil })
+        model.add()
+        #expect(model.step == .preview && model.message == CheffyPlanText.cannotAdd)
+        model.editPreferences()
+        model.submit()
+        #expect(model.step == .form && model.message == CheffyPlanText.chooseFirst)
+        #expect(world.sent.count == 1 && world.planner.publishAttempts == 0)
+
+        await world.planner.time.finish { await world.store.keepMine(week) }
+        await world.submit(model)
+        #expect(model.step == .preview && model.message == nil)
+        model.add()
+        let plan = try await world.saved()
+        #expect(plan.text(.mon, .dinner) == "Phone" && plan.address(.tue) == address("two"))
+    }
+
+    /// Meals that were added but not sent yet survive the app closing, and still only fill
+    /// empty meals when they're sent.
+    @Test func addedMeals_surviveClosing_andStillOnlyFill() async throws {
+        let world = try CheffyWorld()
+        try await world.load()
+        world.reply = .plan([meal("mon"), meal("tue", "two")])
+        let model = await world.preview()
+        for relay in world.planner.relays.values { relay.reading = .down }
+        model.add()
+        world.store.end()
+        for relay in world.planner.relays.values { relay.reading = .answers }
+        world.planner.put(try await world.planner.record(world.me, at: 300, .text(.tue, .dinner, "Mum's pie")))
+        let store = world.planner.store(world.me)
+        await world.planner.time.finish { await store.load() }
+        await world.planner.time.run(until: { !store.hasUnsaved })
+        let plan = try #require(store.weeks[week]?.plan)
+        #expect(plan.address(.mon) == address("one") && plan.text(.tue, .dinner) == "Mum's pie")
+        #expect(store.conflicts.isEmpty && world.planner.published.count == 1)
+    }
+
     /// C28
     @Test func aFailedSave_keepsTheMealsOnScreen() async throws {
         let world = try CheffyWorld()
@@ -691,6 +735,7 @@ struct MealPlanServiceTests {
         #expect(map(429) == .problem(.busy))
         #expect(map(422, #"{"ok":false,"error":"x","code":"no-candidates"}"#) == .noneFit)
         #expect(map(500, #"{"ok":false,"error":"Unable to verify membership"}"#) == .problem(.unavailable))
+        #expect(map(503, #"{"ok":false,"error":"x","code":"TRY_AGAIN"}"#) == .problem(.unavailable))
         #expect(map(502, "<html>") == .problem(.noPlan) && map(400) == .problem(.noPlan))
         for body in ["", "[]", #"{"ok":true}"#, #"{"ok":true,"plan":{}}"#, #"{"ok":true,"plan":{"meals":[1]}}"#,
                      Self.success.replacingOccurrences(of: "true", with: "false")] {

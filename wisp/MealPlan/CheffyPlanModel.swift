@@ -148,8 +148,9 @@ final class CheffyPlanModel: Identifiable {
         default: return
         }
         guard goOn(), env.isVisible(keypair) else { return close() }
-        guard let state = store?.weeks[weekId], state.canMutate, let plan = state.plan else {
-            return backToForm(PlannerText.cannotEdit(store?.weeks[weekId]))
+        guard let store, store.canEdit(weekId), let plan = store.weeks[weekId]?.plan else {
+            return backToForm(store?.conflicts[weekId] == nil
+                ? PlannerText.cannotEdit(store?.weeks[weekId]) : CheffyPlanText.chooseFirst)
         }
         let preferences = form.preferences
         let taken = MealPlanGeneration.occupied(in: plan, days: form.days, meals: form.meals)
@@ -270,7 +271,7 @@ final class CheffyPlanModel: Identifiable {
             return replaces ? .setSlot(meal.day, meal.slot, entry) : .fillSlot(meal.day, meal.slot, entry)
         }
         if store.edit(weekId, edits) { return close() }
-        message = store.weeks[weekId]?.canMutate == true ? CheffyPlanText.alreadyPlanned : CheffyPlanText.cannotAdd
+        message = store.canEdit(weekId) ? CheffyPlanText.alreadyPlanned : CheffyPlanText.cannotAdd
     }
 
     // MARK: - Ending
@@ -344,6 +345,8 @@ nonisolated enum CheffyPlanText {
     static let someNotLoaded = "Some recipes couldn't be loaded, so Cheffy chose from the rest."
     static let alreadyPlanned = "Those meals are already planned now, so nothing was added."
     static let cannotAdd = "This week can't be edited right now, so nothing was added."
+    /// Another device changed the same meal, and the planner asks about it behind this sheet.
+    static let chooseFirst = "This week was changed here and somewhere else. Close this and choose which version to keep first."
     static let previewEmpty = "Cheffy did not keep any meals in this preview."
 
     static func problem(_ problem: CheffyPlanProblem) -> String {

@@ -47,7 +47,7 @@ struct PlannerEditorSheet: View {
         _text = State(initialValue: original)
     }
 
-    private var canEdit: Bool { store.weeks[target.weekId]?.canMutate == true }
+    private var canEdit: Bool { store.canEdit(target.weekId) }
     private var cleaned: String { PlannerText.clean(text) }
     private var isChanged: Bool { text != original }
 
@@ -70,7 +70,7 @@ struct PlannerEditorSheet: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
-                    if !canEdit { PlannerNoticeRow(text: PlannerText.cannotEdit(store.weeks[target.weekId]), symbol: "lock.fill") }
+                    if !canEdit { PlannerNoticeRow(text: cannotEditText, symbol: "lock.fill") }
                     if case .meal = target.part { mealFields } else { noteField }
                 }
                 .padding(16)
@@ -103,6 +103,10 @@ struct PlannerEditorSheet: View {
             Button("Discard changes", role: .destructive) { dismiss() }
             Button("Keep editing", role: .cancel) {}
         }
+    }
+
+    private var cannotEditText: String {
+        PlannerText.cannotEdit(store.weeks[target.weekId], hasToChoose: store.conflicts[target.weekId] != nil)
     }
 
     // MARK: - Fields

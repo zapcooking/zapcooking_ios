@@ -1,11 +1,13 @@
 import Foundation
+import Network
 import UIKit
 
 /// Holds the active account's `PlannerStore` outside any view: My Kitchen is rebuilt
 /// on every tab change, and a pending save must survive that.
 ///
-/// Does nothing until a screen asks for a store, so it's safe to call from the app's
-/// account and scene changes while the planner is off.
+/// Does nothing until a screen asks for a store, or an earlier run left changes that
+/// weren't sent, so it's safe to call from the app's account and scene changes while
+/// the planner is off.
 @MainActor
 final class PlannerSession {
 
@@ -23,16 +25,24 @@ final class PlannerSession {
         var isWatchOnly: @MainActor (Keypair) -> Bool
         /// Keeps the app running for a moment in the background. Returns what ends it.
         var keepRunning: @MainActor () -> @MainActor () -> Void
+        var isOn: @MainActor () -> Bool = { FeatureFlags.mealPlannerEnabled }
+        /// Did an earlier run leave changes that weren't sent?
+        var hasUnsent: @MainActor (String) -> Bool = { _ in false }
+        /// Calls back each time the phone is online again. Asked for once.
+        var watchConnection: @MainActor (@escaping @MainActor () -> Void) -> Void = { _ in }
     }
 
     private let hooks: Hooks
+    private var watchesConnection = false
 
     init(hooks: Hooks? = nil) {
         self.hooks = hooks ?? Hooks(
             makeStore: { PlannerStore(keypair: $0) },
             isSignedIn: { NostrKey.accounts().contains($0) },
             isWatchOnly: { $0.isWatchOnly },
-            keepRunning: Self.backgroundTask
+            keepRunning: Self.backgroundTask,
+            hasUnsent: { MealPlanUnsent.exists($0) },
+            watchConnection: Self.watchConnection
         )
     }
 
@@ -44,8 +54,27 @@ final class PlannerSession {
         if let active { return active }
         let store = parked.removeValue(forKey: keypair.pubkey) ?? hooks.makeStore(keypair)
         active = store
+        if !watchesConnection {
+            watchesConnection = true
+            hooks.watchConnection { [weak self] in self?.sendWaiting() }
+        }
         return store
     }
+
+    /// Call when the app starts and when the account changes. Sends what an earlier run
+    /// couldn't, without waiting for the cook to open the planner. Another account's
+    /// changes wait until it's active again.
+    func sendUnsent(for keypair: Keypair) {
+        guard hooks.isOn(), hooks.hasUnsent(keypair.pubkey), let store = store(for: keypair) else { return }
+        Task { await store.sendUnsent() }
+    }
+
+    /// Every store that has something to save tries now.
+    private func sendWaiting() {
+        for store in stores where store.hasUnsaved { Task { await store.flush() } }
+    }
+
+    private var stores: [PlannerStore] { [active].compactMap { $0 } + parked.values }
 
     /// Call when the active account changes, or with nil on sign-out. An account
     /// still on this device gets one try to finish saving. One that was signed out
@@ -72,7 +101,7 @@ final class PlannerSession {
 
     /// iOS suspends the app soon after this, so save now instead of after the delay.
     func appDidEnterBackground() {
-        let stores = ([active].compactMap { $0 } + parked.values).filter(\.hasUnsaved)
+        let stores = self.stores.filter(\.hasUnsaved)
         guard !stores.isEmpty else { return }
         let done = hooks.keepRunning()
         Task {
@@ -82,8 +111,21 @@ final class PlannerSession {
     }
 
     func appDidBecomeActive() {
+        for store in parked.values { Task { await store.flush() } }
         guard let active else { return }
         Task { await active.resume() }
+    }
+
+    private static func watchConnection(_ isBack: @escaping @MainActor () -> Void) {
+        let monitor = NWPathMonitor()
+        Task { @MainActor in
+            var wasOnline = true
+            for await path in monitor {
+                let isOnline = path.status == .satisfied
+                if isOnline, !wasOnline { isBack() }
+                wasOnline = isOnline
+            }
+        }
     }
 
     private static func backgroundTask() -> @MainActor () -> Void {
