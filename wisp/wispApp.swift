@@ -145,6 +145,11 @@ struct wispApp: App {
                     .environment(settings)
                     .environment(powPrefs)
                     .environment(audioPlayer)
+            } else if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil {
+                // Hosting the unit tests: the real screen would load pictures and
+                // hold up the main thread under them. Not set in UI tests, where
+                // the app is a separate process.
+                Color.clear
             } else {
                 rootContent
             }
