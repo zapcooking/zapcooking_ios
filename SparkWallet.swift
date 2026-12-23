@@ -681,6 +681,13 @@ final class SparkWallet: Wallet {
     }
 
     private static func friendlyPayError(_ error: Error) -> String {
+        // Matched by case: the Swift bindings describe an SDK error as a dump of
+        // its fields, which carries no readable text for this one.
+        if case SdkError.ConversionAmountOutOfRange(_, let tooSmall, _, _) = error {
+            return tooSmall
+                ? "The amount to convert from your USD balance is below the minimum."
+                : "The amount to convert from your USD balance is above the maximum. Try a smaller payment."
+        }
         let raw = error.localizedDescription
         let lower = raw.lowercased()
         if lower.contains("alreadyexists") || lower.contains("preimage request already exists") {
