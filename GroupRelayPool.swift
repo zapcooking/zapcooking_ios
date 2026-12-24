@@ -7,6 +7,8 @@ import Foundation
 /// frame ordering (REQ / AUTH / OK / CLOSED) can be driven deterministically.
 nonisolated protocol GroupRelaySocket: AnyObject, Sendable {
     func resume()
+    /// Waits until the connection is open. False if it ends without opening.
+    func opened() async -> Bool
     /// Fire-and-forget; the reader detects drops.
     func send(_ text: String)
     /// Next text frame. Throws when the connection is gone.
@@ -18,16 +20,55 @@ nonisolated protocol GroupRelayTransport: Sendable {
     func open(url: URL) -> GroupRelaySocket
 }
 
+/// Whether a socket opened. The first answer stays.
+nonisolated final class SocketOpening: NSObject, URLSessionWebSocketDelegate, @unchecked Sendable {
+    private let lock = NSLock()
+    private var answer: Bool?
+    private var waiting: [CheckedContinuation<Bool, Never>] = []
+
+    func settle(_ opened: Bool) {
+        lock.lock()
+        guard answer == nil else { lock.unlock(); return }
+        answer = opened
+        let waiters = waiting
+        waiting = []
+        lock.unlock()
+        for waiter in waiters { waiter.resume(returning: opened) }
+    }
+
+    func value() async -> Bool {
+        await withCheckedContinuation { continuation in
+            lock.lock()
+            let known = answer
+            if known == nil { waiting.append(continuation) }
+            lock.unlock()
+            if let known { continuation.resume(returning: known) }
+        }
+    }
+
+    func urlSession(_ session: URLSession, webSocketTask: URLSessionWebSocketTask,
+                    didOpenWithProtocol protocol: String?) {
+        settle(true)
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        settle(false)
+    }
+}
+
 nonisolated final class URLSessionGroupRelaySocket: GroupRelaySocket, @unchecked Sendable {
     private let session: URLSession
     private let task: URLSessionWebSocketTask
+    private let opening = SocketOpening()
 
     init(url: URL) {
-        session = URLSession(configuration: .default)
+        session = URLSession(configuration: .default, delegate: opening, delegateQueue: nil)
         task = session.webSocketTask(with: url)
     }
 
     func resume() { task.resume() }
+
+    func opened() async -> Bool { await opening.value() }
 
     func send(_ text: String) {
         task.send(.string(text)) { _ in /* fire and forget; reader will detect drops */ }
@@ -45,6 +86,7 @@ nonisolated final class URLSessionGroupRelaySocket: GroupRelaySocket, @unchecked
         // The old per-connect URLSession was never invalidated and leaked one
         // session per reconnect; the socket owns its session now.
         session.finishTasksAndInvalidate()
+        opening.settle(false)
     }
 }
 
@@ -122,7 +164,9 @@ actor GroupRelayPool {
         case duplicate
         case authRequired(challenge: String?)
         case rejected(message: String)
+        /// Sent, but no answer came. The relay may have the event.
         case timeout
+        /// There was no open connection, so the event was not sent.
         case network
     }
 
@@ -149,6 +193,8 @@ actor GroupRelayPool {
         var subscriptionFilters: [String: String] = [:]
         /// id -> continuation, for in-flight `publish` calls awaiting an `OK` frame.
         var pendingPublishes: [String: AsyncStream<PublishResult>.Continuation] = [:]
+        /// Ids in `pendingPublishes` that wait for the connection to open.
+        var unsentPublishes: Set<String> = []
         var isConnecting: Bool = false
         var auth: GroupRelayAuthState = .idle
         var lastChallenge: String?
@@ -267,24 +313,45 @@ actor GroupRelayPool {
     }
 
     /// Publish an event to a single relay. Awaits the OK reply (or AUTH challenge / timeout).
+    /// The event goes out only once the connection is open. A socket that is still opening keeps
+    /// what it is given, then drops it if opening fails, or sends it after the caller gave up.
     func publish(_ event: NostrEvent, to relayUrl: String,
                  timeout: TimeInterval = 10) async -> PublishResult {
-        guard let state = relays[relayUrl] else { return .network }
+        guard let state = relays[relayUrl], let socket = state.socket else { return .network }
         let stream = AsyncStream<PublishResult> { continuation in
             state.pendingPublishes[event.id] = continuation
         }
-        send(state: state, payload: "[\"EVENT\",\(event.toJSON())]")
-        let timeoutTask = Task {
-            try? await Task.sleep(for: .seconds(timeout))
-            if let cont = state.pendingPublishes.removeValue(forKey: event.id) {
-                cont.yield(.timeout)
-                cont.finish()
-            }
-        }
+        state.unsentPublishes.insert(event.id)
+        Task { await self.sendOnceOpen(event, state: state, socket: socket) }
+        let timeoutTask = Task { await self.giveUp(on: event.id, state: state, after: timeout) }
         var iterator = stream.makeAsyncIterator()
         let result = await iterator.next() ?? .timeout
         timeoutTask.cancel()
         return result
+    }
+
+    private func sendOnceOpen(_ event: NostrEvent, state: RelayState, socket: GroupRelaySocket) async {
+        let isOpen = await socket.opened()
+        // Gone if the caller gave up while waiting.
+        guard state.unsentPublishes.remove(event.id) != nil else { return }
+        guard isOpen, state.socket === socket else {
+            endPublish(event.id, state: state, with: .network)
+            return
+        }
+        send(state: state, payload: "[\"EVENT\",\(event.toJSON())]")
+    }
+
+    private func giveUp(on eventId: String, state: RelayState, after timeout: TimeInterval) async {
+        try? await Task.sleep(for: .seconds(timeout))
+        guard !Task.isCancelled else { return }
+        let wasNotSent = state.unsentPublishes.remove(eventId) != nil
+        endPublish(eventId, state: state, with: wasNotSent ? .network : .timeout)
+    }
+
+    private func endPublish(_ eventId: String, state: RelayState, with result: PublishResult) {
+        guard let cont = state.pendingPublishes.removeValue(forKey: eventId) else { return }
+        cont.yield(result)
+        cont.finish()
     }
 
     /// Publish then, on `auth-required:` rejection, wait for AUTH and retry once.
@@ -408,6 +475,7 @@ actor GroupRelayPool {
             cont.yield(.network); cont.finish()
         }
         state.pendingPublishes.removeAll()
+        state.unsentPublishes.removeAll()
         for cont in state.authCompletionContinuations { cont.resume() }
         state.authCompletionContinuations.removeAll()
     }

@@ -134,6 +134,7 @@ struct ComposeView: View {
                     // nor the attachment strip (it inherits this) may start a
                     // scroll pan under a reorder drag and cancel it.
                     .scrollDisabled(reorder != nil)
+                    .disabled(viewModel.isCommentInFlight)
                     .onChange(of: viewModel.countdownSeconds) { oldValue, newValue in
                         // When the undo countdown starts, bring the post
                         // preview into view (top-aligned) so the user can
@@ -151,6 +152,9 @@ struct ComposeView: View {
                     }
                     if let notice = viewModel.scheduleNotice {
                         scheduleNoticeBanner(notice)
+                    }
+                    if viewModel.lastError == ComposeViewModel.commentNotSentMessage {
+                        commentNotSentBanner
                     }
 
                     Divider().overlay(Color.wispSurfaceVariant.opacity(0.5))
@@ -328,6 +332,8 @@ struct ComposeView: View {
             viewModel.scheduleLocalAutosave()
         }
         .onDisappear {
+            // A comment still being mined isn't sent after the composer is gone.
+            viewModel.commentSender.stopMining()
             // The local autosave is debounced off the keystroke, so the last
             // few characters may not be persisted yet. Flush them now — unless
             // an explicit discard / publish already cleared the bucket.
@@ -472,7 +478,7 @@ struct ComposeView: View {
             .id(previewAnchorID)
         }
 
-        if let error = viewModel.lastError {
+        if let error = viewModel.lastError, error != ComposeViewModel.commentNotSentMessage {
             Text(error)
                 .font(.caption)
                 .foregroundStyle(.red)
@@ -1223,6 +1229,20 @@ struct ComposeView: View {
         .accessibilityIdentifier("schedule-notice")
     }
 
+    /// Beside the Publish button, because under the preview it's behind the keyboard, and
+    /// the composer would look as if nothing had happened.
+    private var commentNotSentBanner: some View {
+        Text(ComposeViewModel.commentNotSentMessage)
+            .font(.caption.weight(.medium))
+            .foregroundStyle(.red)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color.red.opacity(0.12))
+            .accessibilityIdentifier("comment-not-sent")
+            .onAppear { AccessibilityNotification.Announcement(ComposeViewModel.commentNotSentMessage).post() }
+    }
+
     private var nsfwBanner: some View {
         HStack(spacing: 8) {
             Image(systemName: ComposeActionsRow.sensitiveGlyph(marked: true))
@@ -1367,6 +1387,21 @@ struct ComposeView: View {
                 let inFlight = viewModel.isPublishing || viewModel.isMining
                 let blocker = viewModel.publishBlocker
                 let isInactive = blocker != nil
+                // Only a recipe comment is mined with the composer open.
+                if viewModel.isMining {
+                    Button(role: .destructive) {
+                        viewModel.cancelPublish()
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 15, weight: .bold))
+                            .foregroundStyle(.white)
+                            .frame(width: 44, height: 44)
+                            .background(Color.red, in: Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Cancel")
+                    .accessibilityIdentifier("compose-stop-mining")
+                }
                 Button {
                     if viewModel.needsFoodTagConfirm {
                         showFoodTagConfirm = true
@@ -1495,7 +1530,7 @@ struct ComposeView: View {
         case .new:
             if viewModel.galleryMode { return "Add a caption…" }
             return viewModel.suggestedHashtags.isEmpty ? "What's on your mind?" : OnlyFoodCompose.placeholder
-        case .reply: return "Write your reply…"
+        case .reply: return viewModel.isRecipeReply ? RecipeCommentsText.write : "Write your reply…"
         case .quote: return "Add a comment…"
         }
     }
