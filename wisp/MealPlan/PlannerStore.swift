@@ -656,5 +656,5 @@ final class PlannerStore {
 
 private extension PlannerWeekRead {
     /// No answer at all.
-    static let nothing = PlannerWeekRead(event: nil, complete: false, foundOnOwn: false, unfinished: [])
+    static let nothing = PlannerWeekRead(events: [], complete: false, foundOnOwn: false, unfinished: [])
 }
