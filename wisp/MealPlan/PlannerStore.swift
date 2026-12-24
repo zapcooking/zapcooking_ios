@@ -106,6 +106,9 @@ final class PlannerStore {
     private(set) var conflicts: [String: PlannerConflict] = [:]
     /// Weeks that are shown, but whose last refresh failed.
     private(set) var refreshFailed: Set<String> = []
+    /// Plan with Cheffy, while it's open. Kept here so a preview survives leaving the
+    /// tab to look at a recipe, and never outlives the account.
+    var cheffy: CheffyPlanModel?
 
     private struct Pending {
         let id: Int
@@ -476,6 +479,7 @@ final class PlannerStore {
     /// kept on the phone goes with the account (`NostrKey.deleteAccount`).
     func end() {
         ended = true
+        cheffy?.close()
         timers.values.forEach { $0.cancel() }
         saves.values.forEach { $0.cancel() }
         timers.removeAll()

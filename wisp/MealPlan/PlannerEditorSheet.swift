@@ -106,12 +106,7 @@ struct PlannerEditorSheet: View {
     }
 
     private var cannotEditText: String {
-        if store.conflicts[target.weekId] != nil { return PlannerText.choiceNeeded }
-        return switch store.weeks[target.weekId] {
-        case .loaded: PlannerText.readOnly
-        case .decryptFailed: PlannerText.locked
-        default: PlannerText.notConfirmedWithPlan
-        }
+        PlannerText.cannotEdit(store.weeks[target.weekId], hasToChoose: store.conflicts[target.weekId] != nil)
     }
 
     // MARK: - Fields

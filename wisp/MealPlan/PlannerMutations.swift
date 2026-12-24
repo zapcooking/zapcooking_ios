@@ -40,8 +40,8 @@ nonisolated enum PlannerEdit: Equatable, Codable {
 
 /// Pure edits to a `MealPlan`. Each returns a new plan and leaves every field it
 /// doesn't own untouched (contract rule 8). Port of Android
-/// `mealplan/PlannerMutations.kt`; `applyGeneratedPlan` comes with Plan with
-/// Cheffy, whose types it needs.
+/// `mealplan/PlannerMutations.kt`, without `applyGeneratedPlan`: `CheffyPlanModel.add`
+/// makes ordinary edits instead.
 nonisolated enum PlannerMutations {
 
     static func recipeSlot(a: String, title: String? = nil) -> MealPlanJSON.Object {

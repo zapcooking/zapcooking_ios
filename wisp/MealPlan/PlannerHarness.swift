@@ -6,6 +6,9 @@ import UIKit
 /// `-PlannerHarness <scenario>`. No login and no network: the account is a new key,
 /// the relays are made up here, and the recipes and photos are seeded. Encrypting,
 /// signing, loading and saving are the real thing.
+///
+/// `-CheffyHarness <answer>` adds Plan with Cheffy, which is never there without it.
+/// The recipes, the membership and Cheffy's answer are made up here too.
 struct PlannerHarness: View {
     enum Scenario: String {
         case week, empty, notConfirmed, notConfirmedPlan, locked, readOnly, notSaved, signerRefused
@@ -21,11 +24,27 @@ struct PlannerHarness: View {
         case switching
     }
 
+    enum CheffyAnswer: String {
+        /// A meal for everything asked.
+        case plan
+        /// Two meals fewer, and some recipes that couldn't be loaded.
+        case partial
+        /// Never answers.
+        case slow
+        case problem
+        case notMember
+        /// Like `plan`, for someone who hasn't allowed AI yet.
+        case consent
+    }
+
     static let weekId = "2026-W51"
     /// Friday of that week.
     static let today = MealPlanWeek.Day(year: 2026, month: 12, day: 18)
 
     private let scenario: Scenario
+    private let cheffy: CheffyPlanModel.Environment?
+    /// Opened from Cheffy's preview.
+    @State private var openRecipe: RecipeRoute?
     @State private var store: PlannerStore
     @State private var recipes: RecipeRepository
     @State private var bookmarks: RecipeBookmarkRepository
@@ -37,7 +56,7 @@ struct PlannerHarness: View {
     @Environment(\.colorScheme) private var systemColorScheme
     @Environment(\.colorSchemeContrast) private var contrast
 
-    init(scenario: Scenario) {
+    init(scenario: Scenario, cheffy answer: CheffyAnswer? = nil) {
         self.scenario = scenario
         // The same made-up key each time, for the account that comes back.
         let returns = scenario == .closed || scenario == .reopened
@@ -45,6 +64,7 @@ struct PlannerHarness: View {
         let pubkey = (try? Schnorr.xonlyPubkey(privkey32: key)).map(Hex.encode) ?? ""
         if scenario == .closed { MealPlanUnsent.forget(pubkey) }
         let keypair = Keypair(privkey: Hex.encode(key), pubkey: pubkey)
+        cheffy = answer.map { HarnessCheffy.environment($0, pubkey) }
         let relay = HarnessRelay(scenario: scenario)
         _relay = State(initialValue: relay)
         _store = State(initialValue: PlannerStore(keypair: keypair, env: relay.environment, weekId: Self.weekId))
@@ -74,8 +94,20 @@ struct PlannerHarness: View {
             } else if ready {
                 PlannerView(
                     store: store, recipes: recipes, bookmarks: bookmarks, currentDay: { Self.today },
-                    onBrowseRecipes: { went = "browse" }, onCreateRecipe: { went = "create" }
+                    onBrowseRecipes: { went = "browse" }, onCreateRecipe: { went = "create" },
+                    isCovered: openRecipe != nil, onOpenRecipe: { openRecipe = $0 },
+                    cheffy: cheffy ?? CheffyPlanModel.Environment()
                 )
+                .overlay {
+                    if let openRecipe {
+                        VStack {
+                            Text(openRecipe.dTag).accessibilityIdentifier("harness-recipe")
+                            Button("Back to the planner") { self.openRecipe = nil }
+                        }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .background(Color.wispBackground)
+                    }
+                }
             }
         }
         .background(Color.wispBackground)
@@ -93,6 +125,52 @@ struct PlannerHarness: View {
             guard let pubkey = try? Schnorr.xonlyPubkey(privkey32: key) else { return }
             account = Keypair(privkey: Hex.encode(key), pubkey: Hex.encode(pubkey))
             bookmarks.activate(pubkey: account.pubkey)
+        }
+    }
+}
+
+@MainActor
+private enum HarnessCheffy {
+    static func environment(_ answer: PlannerHarness.CheffyAnswer, _ pubkey: String) -> CheffyPlanModel.Environment {
+        CookPlusRegion.shared.apply(countryCode: CookPlusRegion.usCountryCode)
+        let suite = "cheffy-harness"
+        let defaults = UserDefaults(suiteName: suite) ?? .standard
+        defaults.removePersistentDomain(forName: suite)
+        let consent = AiConsentStore(defaults: defaults, version: AiConsent.wording(nourishScoring: false, mealPlan: true).version)
+        if answer != .consent { consent.grant(pubkey: pubkey) }
+        let isMember = answer != .notMember
+        return CheffyPlanModel.Environment(
+            isVisible: { _ in true },
+            activePubkey: { pubkey },
+            consent: consent,
+            readMembership: { _ in MembershipStatus(found: isMember, isActive: isMember, owner: true) },
+            loadRecipes: { _, _ in
+                MealPlanRecipes(
+                    candidates: HarnessRecipes.events.compactMap { MealPlanCandidate($0) },
+                    failed: answer == .partial ? [.explore] : []
+                )
+            },
+            send: { request, _ in
+                switch answer {
+                case .slow:
+                    try? await Task.sleep(for: .seconds(600))
+                    return .problem(.timedOut)
+                case .problem: return .problem(.busy)
+                case .plan, .partial, .consent, .notMember: return .plan(meals(for: request, skipping: answer == .partial ? 2 : 0))
+                }
+            },
+            hold: { _ in }
+        )
+    }
+
+    private static func meals(for request: MealPlanGeneration.Request, skipping: Int) -> [MealPlanGeneration.Suggestion] {
+        let reasons = ["Quick enough for a weeknight.", "Uses up the fennel.", nil, "Good for leftovers tomorrow."]
+        return request.targets.dropLast(skipping).enumerated().compactMap { index, target in
+            let fitting = request.candidates.filter { SlotEligibility.fits(title: $0.title, tags: $0.tags, meal: target.slot) }
+            guard !fitting.isEmpty else { return nil }
+            return MealPlanGeneration.Suggestion(
+                day: target.day, slot: target.slot, a: fitting[index % fitting.count].a, reason: reasons[index % reasons.count]
+            )
         }
     }
 }

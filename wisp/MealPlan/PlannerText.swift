@@ -46,6 +46,17 @@ nonisolated enum PlannerText {
     static let lockedBody = "The plan exists but couldn't be decrypted — your signer may have denied the request."
     static let readOnly = "This week was created by a newer version of Zap Cooking and is read-only here."
 
+    /// Why a week can't be edited. `hasToChoose`: it was changed on another device too, and
+    /// the cook hasn't picked a version yet.
+    static func cannotEdit(_ state: PlannerWeekState?, hasToChoose: Bool = false) -> String {
+        if hasToChoose { return choiceNeeded }
+        return switch state {
+        case .loaded: readOnly
+        case .decryptFailed: locked
+        default: notConfirmedWithPlan
+        }
+    }
+
     static func day(_ key: MealPlanDayKey) -> String {
         switch key {
         case .mon: "Monday"

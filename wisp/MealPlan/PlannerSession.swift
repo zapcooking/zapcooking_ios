@@ -86,6 +86,7 @@ final class PlannerSession {
         }
         guard let store = active, store.pubkey != pubkey else { return }
         active = nil
+        store.cheffy?.close()
         guard pubkey != nil, hooks.isSignedIn(store.pubkey) else {
             store.end()
             return
