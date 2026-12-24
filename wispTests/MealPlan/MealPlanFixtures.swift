@@ -39,6 +39,7 @@ struct MealPlanFixtureChecksumTests {
     @Test(arguments: [
         ("week.vectors", "de5c75e648548f0fe38ebe021a03da17a1f3a977ec7b103642bbf0fd066faf30"),
         ("mealplan-schema.vectors", "d8a34927d30a8a636bbc84ed3a384ee5f975d65827ae3302aceffb0239373e18"),
+        ("mealplan-eligibility.vectors", "36e19caaa2ecc7df9005c1dc6f342a92a7cbe4b685faa3461c236fd3c39f531d"),
     ])
     func fixtureMatchesContractChecksum(name: String, expected: String) throws {
         let digest = SHA256.hash(data: try MealPlanFixtures.data(name))

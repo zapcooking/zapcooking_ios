@@ -390,13 +390,23 @@ struct CheffyTests {
         #expect(abs(tri.boundingRect.minX + 1.5) < 0.01 && abs(tri.boundingRect.minY + 3) < 0.01)
     }
 
-    @Test func iconGeometry_everyExpressionHasFaceMouthBrow() {
-        #expect(!CheffyIconGeometry.face.isEmpty && !CheffyIconGeometry.band.isEmpty && !CheffyIconGeometry.zap.isEmpty)
-        for expression in Cheffy.Expression.allCases {
-            let g = CheffyIconGeometry.geometry(for: expression)
-            #expect(!g.mouth.isEmpty && !g.brow.isEmpty, "\(expression)")
+    @Test func iconGeometry_everyPartParsesInsideTheViewBox() {
+        let viewBox = CGRect(x: 0, y: 0, width: 64, height: 64)
+        let parts: [(String, Path)] = [
+            ("head", CheffyIconGeometry.head), ("band", CheffyIconGeometry.band),
+            ("crown", CheffyIconGeometry.crown), ("bolt", CheffyIconGeometry.bolt),
+            ("leftEye", CheffyIconGeometry.leftEye), ("rightEye", CheffyIconGeometry.rightEye),
+            ("wink", CheffyIconGeometry.wink), ("smile", CheffyIconGeometry.smile),
+            ("frown", CheffyIconGeometry.frown),
+        ]
+        #expect(!CheffyIconGeometry.brim.isEmpty)
+        for (name, path) in parts {
+            #expect(!path.isEmpty, "\(name)")
+            #expect(viewBox.contains(path.boundingRect), "\(name): \(path.boundingRect)")
         }
-        #expect(CheffyIconGeometry.geometry(for: .excited).mouthFilled)
-        #expect(CheffyIconGeometry.geometry(for: .happy).eyeStyle == .happy)
+        // The bolt went through its transform and landed on the toque, centred.
+        let bolt = CheffyIconGeometry.bolt.boundingRect
+        #expect(abs(bolt.midX - 32) < 0.5 && abs(bolt.height - 24) < 0.5, "\(bolt)")
+        #expect(bolt.maxY < CheffyIconGeometry.band.boundingRect.maxY, "\(bolt)")
     }
 }
