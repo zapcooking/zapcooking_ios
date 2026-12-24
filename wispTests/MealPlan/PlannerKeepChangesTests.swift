@@ -120,6 +120,33 @@ struct PlannerKeepChangesTests {
         }
     }
 
+    @Test("Changed and changed back here, changed there: that isn't undone by the choice about another meal",
+          arguments: [true, false], [true, false])
+    func changedBackBesideAConflict(keepsMine: Bool, reopened: Bool) async throws {
+        let world = PlannerWorld(), me = try world.account()
+        world.put(try await world.record(me, at: 100, .text(.mon, .dinner, "Old"), .text(.tue, .lunch, "Old lunch")))
+        var store = await loaded(world, me)
+        world.put(try await world.record(me, at: 200, .text(.mon, .dinner, "Web"), .text(.tue, .lunch, "Web lunch")))
+        store.edit(week, .text(.tue, .lunch, "Phone lunch"))
+        store.edit(week, .text(.tue, .lunch, "Old lunch"))
+        store.edit(week, .text(.mon, .dinner, "Phone"))
+        await world.time.run(until: { store.conflicts[week] != nil })
+        if reopened {
+            store = world.store(me)
+            await world.time.finish { await store.sendUnsent() }
+        }
+        #expect(store.conflicts[week]?.spots == [monDinner])
+        for other in [true, false] {
+            store.showOther(week, other)
+            #expect(store.weeks[week]?.plan?.text(.tue, .lunch) == "Web lunch")
+        }
+        await world.time.finish { await (keepsMine ? store.keepMine(week) : store.useOther(week)) }
+        #expect(store.weeks[week]?.plan?.text(.mon, .dinner) == (keepsMine ? "Phone" : "Web"))
+        #expect(store.weeks[week]?.plan?.text(.tue, .lunch) == "Web lunch")
+        #expect(!store.hasUnsaved)
+        #expect(world.publishAttempts == (keepsMine ? 1 : 0))
+    }
+
     @Test("Cleared on one side and changed on the other", arguments: [true, false], [true, false])
     func clearedAndChanged(clearedHere: Bool, keepsMine: Bool) async throws {
         let world = PlannerWorld(), me = try world.account()
@@ -216,6 +243,90 @@ struct PlannerKeepChangesTests {
         await world.time.run(until: { !store.hasUnsaved || store.conflicts[week] != nil })
         #expect(store.conflicts.isEmpty)
         #expect(try await last(world, me).text(.mon, .dinner) == "Second")
+    }
+
+    enum LateSave: CaseIterable { case staysAway, whileChoosing, afterAFailedSave, builtOnElsewhere }
+
+    /// Relay A stored a save without answering and went away. Then the web saved on B.
+    @Test("The phone's own late save doesn't undo the choice, or what another device added",
+          arguments: LateSave.allCases, [true, false])
+    func ownLateSave(_ late: LateSave, keepsMine: Bool) async throws {
+        let a = FakeRelay("wss://a.example", .answers), b = FakeRelay("wss://b.example", .answers)
+        let world = PlannerWorld(own: [a, b]), me = try world.account()
+        world.put(try await world.record(me, at: 100, .text(.mon, .dinner, "Old"), .text(.sun, .lunch, "Roast")))
+        var store = await loaded(world, me)
+        a.saving = .keepsButNeverAnswers
+        b.saving = .rejects
+        store.edit(week, .text(.mon, .dinner, "Phone"))
+        await world.time.run(until: { store.unsaved[week] == .failed })
+        let own = try #require(world.published.last)
+        a.reading = .down
+        // The web clears Sunday, adds Tuesday and writes notes.
+        world.put(try await world.record(
+            me, at: 200, .text(.mon, .dinner, "Web"), .text(.tue, .lunch, "Web lunch"),
+            .dayNotes(.wed, "Guests"), .weekNotes("Use up the fennel")
+        ), on: [b.url])
+        await world.time.finish { await store.flush() }
+        #expect(store.conflicts[week]?.spots == [monDinner])
+
+        switch late {
+        case .staysAway:
+            break
+        case .whileChoosing:
+            a.reading = .answers
+        case .afterAFailedSave:
+            await world.time.finish { await (keepsMine ? store.keepMine(week) : store.useOther(week)) }
+            #expect(store.unsaved[week] == .failed)
+            store = world.store(me)
+            a.reading = .answers
+        case .builtOnElsewhere:
+            // The web read relay A, and added a meal to what it found there.
+            let found = try #require(try await world.plan(own, me))
+            let plan = PlannerMutations.stampForPublish(
+                PlannerEdit.text(.fri, .dinner, "Late").apply(to: found), now: 0, replacing: own.createdAt
+            )
+            b.records.append(try await world.raw(me, at: plan.updatedAt, MealPlanSchema.serialize(plan)))
+        }
+        a.saving = .accepts
+        b.saving = .accepts
+        await world.time.finish {
+            await store.sendUnsent()
+            if store.conflicts[week] != nil { await (keepsMine ? store.keepMine(week) : store.useOther(week)) }
+        }
+        await world.time.run(until: { !store.hasUnsaved })
+
+        let shown = try #require(store.weeks[week]?.plan)
+        #expect(shown.text(.mon, .dinner) == (keepsMine ? "Phone" : "Web"))
+        #expect(shown.text(.tue, .lunch) == "Web lunch")
+        #expect(shown.slot(.sun, .lunch) == nil)
+        #expect(shown.dayNotes(.wed) == "Guests")
+        #expect(shown.notes == "Use up the fennel")
+        #expect(shown.text(.fri, .dinner) == (late == .builtOnElsewhere ? "Late" : nil))
+        // And that's what the relays' newest version says.
+        let saved = try await last(world, me)
+        #expect(PlannerCombine.sameContent(saved, shown))
+        #expect(try #require(world.published.last).createdAt > own.createdAt)
+    }
+
+    @Test("Another device's own change isn't undone because an older save here never arrived")
+    func deletedElsewhere() async throws {
+        let world = PlannerWorld(), me = try world.account()
+        world.put(try await world.record(me, at: 100))
+        let store = await loaded(world, me)
+        setSaving(world, .rejects)
+        store.edit(week, .text(.mon, .dinner, "Phone"))
+        await world.time.run(until: { store.unsaved[week] == .failed })
+        // Takes in the web's Tuesday, which the save that failed didn't have.
+        world.put(try await world.record(me, at: world.now + 100, .text(.tue, .lunch, "Web lunch")))
+        await world.time.finish { await store.flush() }
+        // Then the web deletes it again.
+        setSaving(world, .accepts)
+        world.put(try await world.record(me, at: world.now + 200))
+        await world.time.finish { await store.flush() }
+        await world.time.run(until: { !store.hasUnsaved })
+        let saved = try await last(world, me)
+        #expect(saved.text(.mon, .dinner) == "Phone")
+        #expect(saved.slot(.tue, .lunch) == nil)
     }
 
     @Test("Changed back after such a save: the change back is saved too, even if no relay shows it yet",

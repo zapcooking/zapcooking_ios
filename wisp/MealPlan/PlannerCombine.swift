@@ -14,6 +14,15 @@ nonisolated enum PlannerSpot: Hashable {
         }
     }
 
+    /// The edit that puts `value` back here.
+    func edit(to value: MealPlanJSON?) -> PlannerEdit {
+        switch self {
+        case .meal(let day, let slot): value?.objectValue.map { .setSlot(day, slot, $0) } ?? .clearSlot(day, slot)
+        case .dayNotes(let day): .dayNotes(day, value?.stringValue ?? "")
+        case .weekNotes: .weekNotes(value?.stringValue ?? "")
+        }
+    }
+
     /// By day, a day's notes after its meals, and the week's notes last.
     static let inOrder: [PlannerSpot] = MealPlanDayKey.allCases.flatMap { day in
         MealSlotKey.allCases.map { .meal(day, $0) } + [.dayNotes(day)]
@@ -21,9 +30,9 @@ nonisolated enum PlannerSpot: Hashable {
 }
 
 /// Decides what happens to the cook's changes when a newer version of the week turns
-/// up, saved somewhere else. Same rules as Android `mealplan/PlanCombine.kt`, except
-/// that this only looks at what the cook changed: the edits are applied to the newer
-/// version, so everything else in it is kept without being compared.
+/// up, saved somewhere else. Same rules as Android `mealplan/PlanCombine.kt`: the edits
+/// are applied to the newer version, and everything else in it is kept, apart from
+/// `restores`.
 nonisolated enum PlannerCombine {
 
     nonisolated enum Outcome: Equatable {
@@ -64,6 +73,23 @@ nonisolated enum PlannerCombine {
             }
         }
         return outcomes
+    }
+
+    /// Edits that put back what `newer` undoes without anybody having changed it. An
+    /// earlier save from this phone can turn up after the week moved on: it lacks what
+    /// other devices saved since, and holds what the cook has decided against.
+    ///
+    /// - Parameters:
+    ///   - base: the version the week moved on to.
+    ///   - late: saves from this phone that no relay confirmed, dated after `base`.
+    static func restores(base: MealPlan, edits: [PlannerEdit], newer: MealPlan, late: [MealPlan]) -> [PlannerEdit] {
+        guard !late.isEmpty else { return [] }
+        let edited = Set(edits.map(\.spot))
+        return PlannerSpot.inOrder.filter { !edited.contains($0) }.compactMap { spot in
+            let was = spot.value(in: base), there = spot.value(in: newer)
+            guard !same(there, was), late.contains(where: { same(spot.value(in: $0), there) }) else { return nil }
+            return spot.edit(to: was)
+        }
     }
 
     /// Would the cook call these the same? A recipe is its address: the title is only

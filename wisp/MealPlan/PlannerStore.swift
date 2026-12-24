@@ -553,13 +553,25 @@ final class PlannerStore {
                     saved[week] = .loaded(plan)
                     return .dropped
                 }
+                let mine = (edits[week] ?? []).map(\.edit), unconfirmed = sent[week] ?? []
                 let outcomes = PlannerCombine.outcomes(
-                    base: base, edits: (edits[week] ?? []).map(\.edit), newer: plan,
-                    sent: (sent[week] ?? []).map { MealPlan(json: $0.plan) }
+                    base: base, edits: mine, newer: plan, sent: unconfirmed.map { MealPlan(json: $0.plan) }
                 )
-                let asks = PlannerSpot.inOrder.filter { outcomes[$0] == .ask }
-                guard asks.isEmpty else { return .conflict(Newer(event: newest, plan: plan), asks) }
+                let restores = PlannerCombine.restores(
+                    base: base, edits: mine, newer: plan,
+                    late: unconfirmed.filter { $0.createdAt > records[week]?.createdAt ?? 0 }
+                        .map { MealPlan(json: $0.plan) }
+                )
+                // Before asking about the rest, so both versions show it and neither
+                // choice brings back what lost to the newer version.
                 edits[week]?.removeAll { outcomes[$0.edit.spot] == .newer }
+                let last = lastEdit(week)
+                edits[week]?.append(contentsOf: restores.map { Pending(id: last, edit: $0) })
+                let asks = PlannerSpot.inOrder.filter { outcomes[$0] == .ask }
+                guard asks.isEmpty else {
+                    keepUnsent()
+                    return .conflict(Newer(event: newest, plan: plan), asks)
+                }
                 records[week] = newest
                 saved[week] = .loaded(plan)
                 base = plan
