@@ -13,6 +13,15 @@ final class PlannerSession {
 
     static let shared = PlannerSession()
 
+    /// What an account would lose by logging out.
+    nonisolated enum Unsent: Equatable {
+        case none
+        /// Changes that no relay has confirmed.
+        case unsaved
+        /// Something is kept, but it can't be opened.
+        case unopened
+    }
+
     private(set) var active: PlannerStore?
     /// Stores of other accounts on this device that still have something to save. A
     /// failed save stays here, so it's still there after switching back.
@@ -28,6 +37,8 @@ final class PlannerSession {
         var isOn: @MainActor () -> Bool = { FeatureFlags.mealPlannerEnabled }
         /// Did an earlier run leave changes that weren't sent?
         var hasUnsent: @MainActor (String) -> Bool = { _ in false }
+        /// The same, and whether they can be read.
+        var kept: @MainActor (String) -> Unsent = { _ in .none }
         /// Calls back each time the phone is online again. Asked for once.
         var watchConnection: @MainActor (@escaping @MainActor () -> Void) -> Void = { _ in }
     }
@@ -42,6 +53,7 @@ final class PlannerSession {
             isWatchOnly: { $0.isWatchOnly },
             keepRunning: Self.backgroundTask,
             hasUnsent: { MealPlanUnsent.exists($0) },
+            kept: { MealPlanUnsent.state($0) },
             watchConnection: Self.watchConnection
         )
     }
@@ -67,6 +79,26 @@ final class PlannerSession {
     func sendUnsent(for keypair: Keypair) {
         guard hooks.isOn(), hooks.hasUnsent(keypair.pubkey), let store = store(for: keypair) else { return }
         Task { await store.sendUnsent() }
+    }
+
+    // MARK: - Logging out
+
+    /// Asked about the account that's leaving, whichever one is active. Sends nothing.
+    func unsent(_ pubkey: String) -> Unsent {
+        stores.contains { $0.pubkey == pubkey && $0.hasUnsaved } ? .unsaved : hooks.kept(pubkey)
+    }
+
+    func unsavedWeeks(_ pubkey: String) -> Int {
+        stores.filter { $0.pubkey == pubkey }.reduce(0) { $0 + $1.unsaved.count }
+    }
+
+    /// The cook asked for it, so signers and silent relays are tried again too. Weeks
+    /// that wait for a choice between two versions stay unsaved.
+    func saveAll(for keypair: Keypair) async { await store(for: keypair)?.saveAll() }
+
+    /// The account is about to be removed. Nothing more is sent or stored for it.
+    func end(_ pubkey: String) {
+        for store in stores where store.pubkey == pubkey { store.end() }
     }
 
     /// Every store that has something to save tries now.
