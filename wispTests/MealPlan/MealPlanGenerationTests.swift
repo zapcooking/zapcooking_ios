@@ -327,6 +327,10 @@ private final class RecipeWorld {
     var blocked: Set<String> = []
     /// The relay isn't there for these requests only.
     var silentFor: (NostrFilter) -> Bool = { _ in false }
+    /// These connect, but never send anything.
+    var silentRelays: Set<String> = []
+    /// How long the read relays and the saved lists take.
+    var slowness: TimeInterval = 0
     private(set) var requests: [[NostrFilter]] = []
     private(set) var relays: Set<String> = []
     private(set) var listFetches = 0
@@ -367,7 +371,10 @@ private final class RecipeWorld {
         MealPlanRecipeSource.Environment(
             reader: RelayReader(transport: transport, clock: time.clock),
             clock: time.clock,
-            readRelays: { _ in ["wss://mine.example", "wss://pantry.zap.cooking"] },
+            readRelays: { [self] _ in
+                await beSlow()
+                return ["wss://mine.example", "wss://pantry.zap.cooking"]
+            },
             deviceMine: { [self] _ in deviceMine },
             deviceExplore: { [self] in deviceExplore },
             deviceRecipe: { [self] pubkey, dTag in
@@ -376,11 +383,16 @@ private final class RecipeWorld {
             savedLists: { [self] _ in .init(lists: lists.map(RecipeBookmarkRepository.toModel), isKnown: listsAreKnown) },
             fetchLists: { [self] _ in
                 listFetches += 1
+                await beSlow()
                 return fetched
             },
             isDeleted: { [self] in deleted.contains($0.id) },
             visible: { [self] events in events.filter { !blocked.contains($0.pubkey) } }
         )
+    }
+
+    private func beSlow() async {
+        if slowness > 0 { try? await time.sleep(slowness) }
     }
 
     private var transport: RelayReadTransport {
@@ -391,8 +403,10 @@ private final class RecipeWorld {
                 let isDown = filters.contains(where: silentFor)
                 open[subId] = !isDown
                 guard !isDown, case .answers = reading else { return }
-                for event in records where filters.contains(where: { Self.matches(event, $0) }) { sink.onEvent(event, urls[0]) }
-                for url in urls { sink.onEose(url) }
+                let answering = urls.filter { !silentRelays.contains($0) }
+                guard let first = answering.first else { return }
+                for event in records where filters.contains(where: { Self.matches(event, $0) }) { sink.onEvent(event, first) }
+                for url in answering { sink.onEose(url) }
             },
             connected: { [self] subId in
                 if case .down = reading { return [] }
@@ -528,6 +542,74 @@ struct MealPlanRecipeSourceTests {
         let found = try await world.load(.saved)
         #expect(names(found) == (0..<64).map { "r\($0)" })
         #expect(world.requests.map(\.count) == Array(repeating: 8, count: 8))
+        #expect(found.failed.isEmpty)
+    }
+
+    /// A world with `count` saved recipes that aren't on the device. Only the first
+    /// `answering` relays answer; the others connect and stay silent.
+    private func slowWorld(_ count: Int, online: Bool = true, answering: Int) async throws -> RecipeWorld {
+        let world = RecipeWorld()
+        var recipes: [NostrEvent] = []
+        for i in 0..<count { recipes.append(try await world.recipe("r\(i)")) }
+        world.lists = [try await world.list(recipes)]
+        if online { world.records = recipes }
+        _ = try await world.load(.explore)
+        world.silentRelays = Set(world.relays.sorted().dropFirst(answering))
+        return world
+    }
+
+    private func timed(_ world: RecipeWorld, _ source: MealPlanGeneration.Source) async throws -> (MealPlanRecipes, TimeInterval) {
+        let start = world.time.time
+        return (try await world.load(source), world.time.time - start)
+    }
+
+    /// Issue #338. It took 64 seconds.
+    @Test func mostRelaysSilent_oneLimitForTheWholeLoad() async throws {
+        let world = try await slowWorld(64, online: false, answering: 1)
+        let (found, seconds) = try await timed(world, .saved)
+        #expect(seconds <= MealPlanRecipeSource.wholeWait + 0.2, "\(seconds)")
+        #expect(found.candidates.isEmpty)
+        #expect(found.failed == [.saved], "not the same as having none")
+        let (all, longer) = try await timed(world, .all)
+        #expect(longer <= MealPlanRecipeSource.wholeWait + 0.2, "\(longer)")
+        #expect(all.failed.contains(.saved))
+    }
+
+    @Test func outOfTime_keepsWhatArrived() async throws {
+        let world = try await slowWorld(64, answering: 6)
+        world.silentRelays = [try #require(world.relays.sorted().last)]
+        let (found, seconds) = try await timed(world, .saved)
+        #expect(seconds <= MealPlanRecipeSource.wholeWait + 0.2, "\(seconds)")
+        #expect(names(found).count >= 32 && names(found).count < 64, "\(found.candidates.count)")
+        #expect(names(found) == names(found).indices.map { "r\($0)" }, "in the order of the list")
+        #expect(found.failed == [.saved])
+    }
+
+    @Test func aSlowRelay_withinTheLimit_isNoProblem() async throws {
+        let world = try await slowWorld(32, online: false, answering: 1)
+        world.silentRelays = [try #require(world.relays.sorted().last)]
+        let (found, seconds) = try await timed(world, .saved)
+        #expect(seconds > MealPlanRecipeSource.wait && seconds < MealPlanRecipeSource.wholeWait, "\(seconds)")
+        #expect(found.candidates.isEmpty && found.failed.isEmpty, "answered: they aren't there")
+    }
+
+    @Test func slowLists_leaveTimeForTheRecipes() async throws {
+        let world = try await slowWorld(8, answering: 100)
+        world.fetched = .init(events: world.lists, confirmed: true)
+        world.lists = []
+        world.listsAreKnown = false
+        world.slowness = 7
+        let (found, seconds) = try await timed(world, .saved)
+        #expect(names(found).count == 8 && found.failed.isEmpty)
+        #expect(seconds < 14, "both at once: \(seconds)")
+    }
+
+    @Test func aFullWait_thenTheLimit_stillAsks() async throws {
+        let world = try await slowWorld(64, answering: 100)
+        world.slowness = 60
+        let (found, seconds) = try await timed(world, .saved)
+        #expect(names(found).count == 64 && found.failed.isEmpty, "the default relays are enough")
+        #expect(seconds <= MealPlanRecipeSource.wholeWait + 0.2, "\(seconds)")
     }
 
     @Test func within_givesUpOnTime() async throws {
