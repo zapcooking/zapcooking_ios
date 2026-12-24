@@ -11,6 +11,9 @@ struct UnsavedLogoutSheet: View {
     /// The buttons move when the step changes. For a moment after that, the one that
     /// deletes takes no taps, so a second tap meant for "Save" can't delete anything.
     @State private var settledStep: UnsavedLogout.Step?
+    /// As tall as what it says, so every choice is on screen without scrolling. When that's
+    /// more than the screen, it scrolls.
+    @State private var contentHeight: CGFloat = 420
     private static let settleTime: Duration = .milliseconds(600)
 
     var body: some View {
@@ -36,9 +39,11 @@ struct UnsavedLogoutSheet: View {
             .padding(20)
             .frame(maxWidth: 640, alignment: .leading)
             .frame(maxWidth: .infinity)
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { contentHeight = $0 }
         }
+        .scrollBounceBehavior(.basedOnSize)
         .background(Color.wispBackground)
-        .presentationDetents([.medium, .large])
+        .presentationDetents([.height(contentHeight)])
         .presentationDragIndicator(.visible)
         .task(id: question.step) {
             let step = question.step

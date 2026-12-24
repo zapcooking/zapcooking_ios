@@ -105,6 +105,7 @@ final class LogoutQuestionUITests: XCTestCase {
         XCTAssertEqual(element(app, "unsaved-logout-save").label, "Try again")
         shoot("logout-unsaved-failed")
         let leave = element(app, "unsaved-logout-leave")
+        XCTAssertLessThan(leave.frame.maxY, app.frame.maxY, "every choice is on screen without scrolling")
         expectation(for: NSPredicate(format: "isEnabled == true"), evaluatedWith: leave)
         waitForExpectations(timeout: 5)
         leave.tap()
@@ -125,10 +126,15 @@ final class LogoutQuestionUITests: XCTestCase {
         shoot("logout-unsaved-largest-text-top")
         XCTAssertGreaterThan(element(app, "unsaved-logout-text").frame.height, 100, "the text grows too, not only the buttons")
         let save = element(app, "unsaved-logout-save"), leave = element(app, "unsaved-logout-leave")
-        for _ in 0..<20 where !leave.isHittable { app.swipeUp(velocity: .slow) }
+        // Inside the sheet. On iPad that is only the middle half of the screen.
+        func drag(_ from: CGFloat, _ to: CGFloat) {
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: from))
+                .press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: to)))
+        }
+        for _ in 0..<20 where !leave.isHittable { drag(0.68, 0.35) }
         shoot("logout-unsaved-largest-text-end")
         XCTAssertTrue(leave.isHittable)
-        for _ in 0..<20 where !save.isHittable { app.swipeDown(velocity: .slow) }
+        for _ in 0..<20 where !save.isHittable { drag(0.5, 0.6) }
         save.tap()
         XCTAssertTrue(app.staticTexts["Removed, saved"].waitForExistence(timeout: 10))
     }
