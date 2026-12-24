@@ -11,6 +11,8 @@ import Foundation
 nonisolated enum Nip37 {
 
     static let kindDraft: Int = 31234
+    /// In a draft's encrypted part only: the reply was set to private. Never published.
+    static let privateReplyTag = "private-reply"
 
     struct Draft: Identifiable {
         let dTag: String          // UUID (addressable identifier)

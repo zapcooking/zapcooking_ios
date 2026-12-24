@@ -56,6 +56,15 @@ nonisolated enum ZapCookingApi {
         return MembershipStatus(batchEntry: batch[lookupKey])
     }
 
+    /// `GET /api/reads/moderation` — the site's public block lists. No account, and
+    /// nothing about what is being read.
+    static func getBlockLists() async throws -> ZapCookingBlockLists {
+        let url = baseURL.appendingPathComponent("api/reads/moderation")
+        let (status, data) = try await get(url: url, client: HttpClientFactory.generalClient)
+        try throwErrorIfNeeded(status: status.statusCode, body: data)
+        return try decode(data, as: ZapCookingBlockLists.self)
+    }
+
     /// `POST /api/membership/check-status` — NIP-98 verified owner lookup.
     /// The backend returns the full owner record only when the signature is
     /// valid AND the signing pubkey equals the queried pubkey. An
@@ -297,6 +306,13 @@ enum ZapCookingApiError: Error, Sendable, Equatable {
     case decoding(String)
     case transport(String)
     case badRequest(String)
+}
+
+/// The part of `/api/reads/moderation` recipe comments use. Both lists are required: an
+/// answer without them is a failure, not two empty lists.
+nonisolated struct ZapCookingBlockLists: Decodable, Equatable, Sendable {
+    let blockedPubkeys: [String]
+    let blockedEventIds: [String]
 }
 
 /// Additive error envelope used by zap.cooking (`{ error, code?, retryAfter? }`).
