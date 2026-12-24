@@ -50,6 +50,8 @@ struct SidebarDrawerView: View {
     /// Settings → Account: Delete Account (Guideline 5.1.1(v) asks that it
     /// be easy to find, so it is the first Settings row).
     var onOpenAccount: () -> Void = {}
+    /// Meal plan changes that logging out would delete.
+    var unsavedMeals: (Keypair) -> UnsavedLogout.Source = { .live($0) }
 
     @Environment(AppSettings.self) private var settings
     @Environment(WalletStore.self) private var walletStore
@@ -58,6 +60,8 @@ struct SidebarDrawerView: View {
     @State private var settingsExpanded = false
     @State private var showAccountSwitcher = false
     @State private var showLogoutConfirm = false
+    @State private var unsavedLogout: UnsavedLogout?
+    @State private var logsOutWhenClosed = false
     @State private var hasSavedMessages = true
     @State private var hasWalletPhrase = true
     @State private var showQRSheet = false
@@ -72,6 +76,9 @@ struct SidebarDrawerView: View {
         if keypair.isRemote { return .signerApp }
         if keypair.isWatchOnly { return .watchOnly }
         return .key
+    }
+    private var logoutText: String {
+        LogoutQuestion.text(for: logoutAccount, hasWalletPhrase: hasWalletPhrase, hasSavedMessages: hasSavedMessages)
     }
     private var displayName: String { profile?.displayString ?? truncatedPubkey }
     private var truncatedPubkey: String {
@@ -194,8 +201,19 @@ struct SidebarDrawerView: View {
             Button("Cancel", role: .cancel) {}
             Button("Logout", role: .destructive) { onLogout() }
         } message: {
-            Text(LogoutQuestion.text(for: logoutAccount, hasWalletPhrase: hasWalletPhrase, hasSavedMessages: hasSavedMessages))
+            Text(logoutText)
         }
+        .sheet(item: $unsavedLogout, onDismiss: {
+            guard logsOutWhenClosed else { return }
+            logsOutWhenClosed = false
+            onLogout()
+        }) { question in
+            UnsavedLogoutSheet(question: question, reminders: logoutText, onStay: { unsavedLogout = nil })
+                // However it's closed: staying, unless the cook chose to leave.
+                .onDisappear { question.stay() }
+        }
+        // It was about the account that was active.
+        .onChange(of: pubkey) { unsavedLogout = nil }
         .alert("Update Status", isPresented: $showStatusEditor) {
             TextField("What are you up to?", text: $statusDraft)
             Button("Cancel", role: .cancel) {}
@@ -446,7 +464,11 @@ struct SidebarDrawerView: View {
             Task {
                 hasWalletPhrase = LogoutQuestion.hasWalletPhrase(pubkey)
                 hasSavedMessages = await LogoutQuestion.hasSavedMessages(pubkey)
-                showLogoutConfirm = true
+                unsavedLogout = UnsavedLogout(unsavedMeals(keypair)) {
+                    logsOutWhenClosed = true
+                    unsavedLogout = nil
+                }
+                if unsavedLogout == nil { showLogoutConfirm = true }
             }
         }
     }
