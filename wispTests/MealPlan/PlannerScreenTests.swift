@@ -73,7 +73,9 @@ struct PlannerScreenTests {
     @Test("Notices: the week on screen comes first, and each kind has its own text")
     func notices() {
         let all = PlannerNotice.all(
-            visible: "2026-W51", unsaved: ["2026-W51": .signerRefused, "2026-W50": .failed, "2026-W52": .saving],
+            visible: "2026-W51", unsaved: [
+                "2026-W51": .signerRefused, "2026-W50": .failed, "2026-W52": .saving, "2026-W49": .blocked, "2026-W47": .blocked,
+            ],
             dropped: ["2026-W49"], refreshFailed: ["2026-W48"]
         )
         #expect(all.map(\.weekId) == ["2026-W51", "2026-W49", "2026-W50"])
@@ -92,10 +94,17 @@ struct PlannerScreenTests {
         await world.time.finish { await store.load() }
         world.put(try await world.record(me, at: 200) { $0["schemaVersion"] = .int(2) })
         store.edit(week, .text(.mon, .lunch, "Salad"))
-        await world.time.run(until: { !store.hasUnsaved })
+        await world.time.run(until: { store.unsaved[week] == .blocked })
         #expect(store.droppedChange == [week])
         store.dismissDropped(week)
         #expect(store.droppedChange.isEmpty)
+        // The app trying again by itself doesn't bring it back. The change is still kept.
+        await world.time.finish { await store.resume() }
+        #expect(store.droppedChange.isEmpty)
+        #expect(store.unsaved[week] == .blocked)
+        // The cook trying again does.
+        await world.time.finish { await store.saveAll() }
+        #expect(store.droppedChange == [week])
     }
 
     @Test("U6, U17: a plan that can't be checked stays on screen while trying again")
