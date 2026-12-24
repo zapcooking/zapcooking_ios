@@ -112,7 +112,8 @@ private final class CheffyWorld {
 
     func saved() async throws -> MealPlan {
         await planner.time.run(until: { [store] in !store.hasUnsaved })
-        return try #require(try await planner.plan(try #require(planner.published.last), me))
+        let last = try #require(planner.published.last)
+        return try #require(try await planner.plan(last, me))
     }
 }
 

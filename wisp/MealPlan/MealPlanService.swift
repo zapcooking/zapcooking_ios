@@ -96,13 +96,13 @@ nonisolated struct ObservedSigner: Nip98Signing {
     var pubkeyHex: String { delegate.pubkeyHex }
 
     func signEvent(kind: Int, content: String, tags: [[String]]) async throws -> NostrEvent {
-        await onSigning(true)
+        onSigning(true)
         do {
             let event = try await delegate.signEvent(kind: kind, content: content, tags: tags)
-            await onSigning(false)
+            onSigning(false)
             return event
         } catch {
-            await onSigning(false)
+            onSigning(false)
             throw error
         }
     }

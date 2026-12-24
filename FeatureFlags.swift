@@ -98,7 +98,7 @@ enum FeatureFlags {
     /// request and nothing stored on the device. Before it's turned on, the new
     /// wording in `PlannerText` needs Seth's approval, and a week has to be
     /// checked by hand across web, iOS and Android.
-    static let mealPlannerEnabled: Bool = false
+    nonisolated static let mealPlannerEnabled: Bool = false
 
     /// Cheffy chat (Concern C-E) — member-gated `POST /api/zappy` behind
     /// NIP-98. **US storefront only (Guideline 2.1(b) / 3.1.3(b))**: App
