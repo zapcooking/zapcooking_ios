@@ -153,6 +153,41 @@ import Testing
         await pool.shutdownAll()
     }
 
+    private func eventsSent(_ transport: FakeGroupTransport) -> Int {
+        transport.opened.flatMap(\.sent).filter { $0.hasPrefix("[\"EVENT\"") }.count
+    }
+
+    @Test func anAccountSwitchDuringTheLogin_keepsTheOldAccountsJoinOffTheNewConnection() async throws {
+        let pantry = Pantry(loginTime: 0.5)
+        let transport = FakeGroupTransport(answer: { pantry.answer($0, $1) })
+        let (rooms, pool, _) = try makeRooms(transport)
+        let (_, _, second) = try makeRooms(transport)
+        let joining = Task { await rooms.joinGroup(relayUrl: relay, groupId: group) }
+        let deadline = Date().addingTimeInterval(8)
+        while Date() < deadline, transport.latest?.sentAuthEventId == nil { try await Task.sleep(for: .milliseconds(10)) }
+
+        // The new account connects before the old one's connections are closed.
+        await pool.ensureRelay(relay, keypair: second)
+
+        guard case .failure(.network) = await joining.value else { Issue.record("The join didn't end"); return }
+        #expect(transport.opened.count == 2)
+        #expect(eventsSent(transport) == 0)
+        await pool.shutdownAll()
+    }
+
+    /// Every try goes through `publish`, also the second one after "auth-required:".
+    @Test func anotherAccountsEvent_isNeverSent() async throws {
+        let transport = FakeGroupTransport()
+        let (_, pool, first) = try makeRooms(transport)
+        let (_, _, second) = try makeRooms(transport)
+        await pool.ensureRelay(relay, keypair: second)
+
+        #expect(await pool.publish(try await change(first), to: relay, timeout: 0.2) == .network)
+
+        #expect(eventsSent(transport) == 0)
+        await pool.shutdownAll()
+    }
+
     @Test func aConnectionLostDuringTheLogin_endsTheWait() async throws {
         let pantry = Pantry(loginTime: 60)
         let transport = FakeGroupTransport(answer: { pantry.answer($0, $1) })

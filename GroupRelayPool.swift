@@ -319,7 +319,10 @@ actor GroupRelayPool {
     /// what it is given, then drops it if opening fails, or sends it after the caller gave up.
     func publish(_ event: NostrEvent, to relayUrl: String,
                  timeout: TimeInterval = 10) async -> PublishResult {
-        guard let state = relays[relayUrl], let socket = state.socket else { return .network }
+        // After an account switch this connection belongs to the new account. Sending the old one's
+        // event there would tell the relay that both are the same person.
+        guard let state = relays[relayUrl], let socket = state.socket,
+              state.keypair?.pubkey == event.pubkey else { return .network }
         let stream = AsyncStream<PublishResult> { continuation in
             state.pendingPublishes[event.id] = continuation
         }
