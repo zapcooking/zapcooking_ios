@@ -194,6 +194,8 @@ enum NostrKey {
             "relay_scoreboard_v1_\(pubkey)",
             "relay_list_repair_done_\(pubkey)",
             MealPlanDeviceCopy.key(pubkey),
+            GroceryDeviceCopy.recordsKey(pubkey),
+            GroceryDeviceCopy.deletionsKey(pubkey),
             "latest_feed_ts_\(pubkey)",  // no longer written (#188); older installs still hold it
             FollowsSyncCursor.key(pubkey),
             // Fresh: the device-local "new since your last visit" mark
