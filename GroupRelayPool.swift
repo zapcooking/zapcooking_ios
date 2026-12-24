@@ -400,8 +400,9 @@ actor GroupRelayPool {
 
     // MARK: - Test / gate observability
 
-    /// Current NIP-42 state for a relay. Observability for tests and live
-    /// gates only — production callers use `subscribe`'s terminal events.
+    /// Current NIP-42 state for a relay. For tests, live gates and
+    /// `GroupListViewModel.leaveGroup`; subscriptions use `subscribe`'s
+    /// terminal events.
     func authState(relayUrl: String) -> GroupRelayAuthState? {
         relays[relayUrl]?.auth
     }

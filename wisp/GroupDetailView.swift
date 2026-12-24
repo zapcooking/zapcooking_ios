@@ -6,6 +6,7 @@ struct GroupDetailView: View {
     @Environment(\.dismiss) private var dismiss
 
     @State private var showLeaveConfirm = false
+    @State private var isLeaving = false
     @State private var showDeleteConfirm = false
     @State private var showInviteSheet = false
     @State private var lastInviteLink: String?
@@ -142,6 +143,7 @@ struct GroupDetailView: View {
                         get: { viewModel.repository.notifiedGroupKeys.contains("\(viewModel.relayUrl)|\(viewModel.groupId)") },
                         set: { viewModel.repository.setNotified($0, relayUrl: viewModel.relayUrl, groupId: viewModel.groupId) }))
                 Button("Leave group", role: .destructive) { showLeaveConfirm = true }
+                    .disabled(isLeaving)
             }
 
             if let s = statusMessage {
@@ -170,8 +172,17 @@ struct GroupDetailView: View {
     private func leaveGroup() async {
         // We need the GroupListViewModel; nudge through a notification so the parent screen tears down.
         // Simpler: invoke directly through a lazily-resolved shared list VM.
-        await GroupListViewModelRegistry.shared?.leaveGroup(relayUrl: viewModel.relayUrl, groupId: viewModel.groupId)
-        dismiss()
+        guard let listVM = GroupListViewModelRegistry.shared, !isLeaving else { return }
+        isLeaving = true
+        statusMessage = nil
+        defer { isLeaving = false }
+        switch await listVM.leaveGroup(relayUrl: viewModel.relayUrl, groupId: viewModel.groupId) {
+        case .success: dismiss()
+        case .failure(.network):
+            statusMessage = "Couldn't leave the group. Check your connection and try again."
+        case .failure:
+            statusMessage = "Couldn't leave the group. Try again in a moment."
+        }
     }
 
     @MainActor
