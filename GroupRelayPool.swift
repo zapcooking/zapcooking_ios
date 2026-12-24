@@ -179,6 +179,8 @@ actor GroupRelayPool {
     /// How long a subscription parked on `CLOSED auth-required` waits for the
     /// auth machine to settle before the connection is marked failed.
     static let authSettleTimeout: TimeInterval = 10
+    /// Subscriptions of `logIn`. They end at the first EOSE.
+    static let loginSubPrefix = "grp-login-"
 
     // MARK: - Private state
 
@@ -356,9 +358,14 @@ actor GroupRelayPool {
 
     /// Publish then, on `auth-required:` rejection, wait for AUTH and retry once.
     /// Mirrors Android's `publishAdminEvent` retry semantics.
+    ///
+    /// Pantry refuses a room change before the login with "restricted:", without asking
+    /// for the login, so this logs in first.
     func publishWithAuthRetry(_ event: NostrEvent, to relayUrl: String,
+                              loginWaitSeconds: TimeInterval = 10,
                               authWaitSeconds: TimeInterval = 5,
                               publishTimeout: TimeInterval = 10) async -> PublishResult {
+        await logIn(relayUrl: relayUrl, timeout: loginWaitSeconds)
         await waitForAuthIfNeeded(relayUrl: relayUrl, timeout: authWaitSeconds)
         let first = await publish(event, to: relayUrl, timeout: publishTimeout)
         switch first {
@@ -368,6 +375,28 @@ actor GroupRelayPool {
         default:
             return first
         }
+    }
+
+    /// On a connection that isn't logged in yet, asks for something that needs a login: chat
+    /// messages by our own key, with no room named. A public room's messages don't need one.
+    /// Returns when the relay has answered, which is after the login if it wants one.
+    private func logIn(relayUrl: String, timeout: TimeInterval) async {
+        guard let state = relays[relayUrl], let socket = state.socket,
+              let keypair = state.keypair, !state.auth.isSettled else { return }
+        let subId = Self.loginSubPrefix + UUID().uuidString.prefix(8)
+        let answers = subscribe(relayUrl: relayUrl,
+                                filter: NostrFilter(kinds: [Nip29.kindChatMessage], authors: [keypair.pubkey], limit: 1),
+                                subId: subId)
+        let noConnection = Task {
+            if await !socket.opened() { self.cancelSubscription(state: state, subId: subId) }
+        }
+        let giveUp = Task {
+            try await Task.sleep(for: .seconds(timeout))
+            self.cancelSubscription(state: state, subId: subId)
+        }
+        for await _ in answers {}
+        noConnection.cancel()
+        giveUp.cancel()
     }
 
     /// Block (up to `timeout`) until the relay's auth machine settles —
@@ -483,6 +512,9 @@ actor GroupRelayPool {
 
     private func scheduleReconnect(_ state: RelayState) {
         guard relays[state.url] != nil else { return } // released
+        // That login ended with the connection.
+        for cont in state.authCompletionContinuations { cont.resume() }
+        state.authCompletionContinuations.removeAll()
         state.reconnectAttempt += 1
         let delay = min(30, pow(2.0, Double(state.reconnectAttempt - 1)))
         state.socket?.cancel()
@@ -536,8 +568,10 @@ actor GroupRelayPool {
             state.subscriptions[subId]?.continuation.yield(.event(event))
 
         case "EOSE":
-            // Persistent stream stays open; nothing to do.
-            break
+            // Other streams stay open.
+            if let subId = arr.dropFirst().first as? String, subId.hasPrefix(Self.loginSubPrefix) {
+                cancelSubscription(state: state, subId: subId)
+            }
 
         case "OK":
             guard arr.count >= 3,
