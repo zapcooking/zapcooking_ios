@@ -5,6 +5,7 @@ struct GroupDetailView: View {
     @State private var prompts = GroupModerationPrompts()
     @Environment(\.dismiss) private var dismiss
 
+    @State private var leaving = GroupLeaving()
     @State private var showLeaveConfirm = false
     @State private var showDeleteConfirm = false
     @State private var showInviteSheet = false
@@ -25,8 +26,6 @@ struct GroupDetailView: View {
         .background(Color.wispBackground)
         .toolbar(.hidden, for: .navigationBar)
         .groupModerationDialogs(prompts, viewModel: viewModel)
-        // Coming back to this screen starts with leaving properly again.
-        .onAppear { viewModel.forgetFailedLeave() }
         .task(id: room?.members) {
             // Batch-fetch any missing profiles for the member + admin lists.
             guard let listVM = GroupListViewModelRegistry.shared else { return }
@@ -144,12 +143,12 @@ struct GroupDetailView: View {
                         get: { viewModel.repository.notifiedGroupKeys.contains("\(viewModel.relayUrl)|\(viewModel.groupId)") },
                         set: { viewModel.repository.setNotified($0, relayUrl: viewModel.relayUrl, groupId: viewModel.groupId) }))
                 Button("Leave group", role: .destructive) { showLeaveConfirm = true }
-                    .disabled(viewModel.isLeaving)
-                if viewModel.couldNotLeave {
+                    .disabled(leaving.isBusy)
+                if leaving.failed {
                     Text("Couldn't leave the group. You may still be a member.")
                         .font(.caption).foregroundStyle(.secondary)
                     Button("Remove from my list", role: .destructive) { Task { await removeFromList() } }
-                        .disabled(viewModel.isLeaving)
+                        .disabled(leaving.isBusy)
                 }
             }
 
@@ -178,12 +177,14 @@ struct GroupDetailView: View {
     @MainActor
     private func leaveGroup() async {
         statusMessage = nil
-        if await viewModel.leave(GroupListViewModelRegistry.shared) { dismiss() }
+        if await leaving.leave(GroupListViewModelRegistry.shared,
+                               relayUrl: viewModel.relayUrl, groupId: viewModel.groupId) { dismiss() }
     }
 
     @MainActor
     private func removeFromList() async {
-        if await viewModel.removeFromList(GroupListViewModelRegistry.shared) { dismiss() }
+        if await leaving.removeFromList(GroupListViewModelRegistry.shared,
+                                        relayUrl: viewModel.relayUrl, groupId: viewModel.groupId) { dismiss() }
     }
 
     @MainActor

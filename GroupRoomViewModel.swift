@@ -28,9 +28,6 @@ final class GroupRoomViewModel: EmojiComposing {
     var sendError: String?
     var replyTarget: GroupMessage?
     var relayError: String?
-    private(set) var isLeaving = false
-    /// The last try to leave failed. Room info then shows an error and offers `removeFromList`.
-    private(set) var couldNotLeave = false
 
     init(keypair: Keypair, relayUrl: String, groupId: String, repository: GroupRepository,
          pool: GroupRelayPool = .shared) {
@@ -115,34 +112,6 @@ final class GroupRoomViewModel: EmojiComposing {
         case .failure(let error): return Self.describe(error)
         }
     }
-
-    // MARK: - Leaving
-
-    /// True once the room is gone.
-    func leave(_ listVM: GroupListViewModel?) async -> Bool {
-        guard let listVM, !isLeaving else { return false }
-        isLeaving = true
-        couldNotLeave = false
-        defer { isLeaving = false }
-        if case .failure = await listVM.leaveGroup(relayUrl: relayUrl, groupId: groupId) {
-            couldNotLeave = true
-            return false
-        }
-        return true
-    }
-
-    /// Only after leaving failed: the relay may still have this account as a member.
-    /// True once the room is gone.
-    func removeFromList(_ listVM: GroupListViewModel?) async -> Bool {
-        guard let listVM, couldNotLeave, !isLeaving else { return false }
-        isLeaving = true
-        defer { isLeaving = false }
-        await listVM.removeFromList(relayUrl: relayUrl, groupId: groupId)
-        couldNotLeave = false
-        return true
-    }
-
-    func forgetFailedLeave() { couldNotLeave = false }
 
     static func describe(_ error: AdminError) -> String {
         switch error {
