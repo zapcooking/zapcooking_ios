@@ -126,6 +126,9 @@ final class CheffyPlanUITests: XCTestCase {
         openForm(app)
         let avoid = element(app, "cheffy-avoid")
         scroll(app, to: avoid)
+        // Past the button at the bottom, which would take the tap, and standing still.
+        while avoid.frame.maxY > element(app, "cheffy-submit").frame.minY - 20 { app.swipeUp(velocity: .slow) }
+        sleep(1)
         avoid.tap()
         avoid.typeText("olives")
         app.buttons["Done"].firstMatch.tap()
