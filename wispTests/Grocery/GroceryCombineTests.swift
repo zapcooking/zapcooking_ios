@@ -226,29 +226,101 @@ struct GroceryCombineTests {
         #expect(combine(twice, twice, twice) == .init(list: twice, kept: [], changed: false))
     }
 
-    // MARK: - C19: our own earlier saves
+    // MARK: - C19 and C21 to C27: our own earlier saves
 
-    @Test func theBaseIsOurOwnSaveOrOneWithAnItemOnlyOursHad() {
+    /// Saves sent one after the other while `confirmed` stayed the same. Only the last ten are kept.
+    private func saves(_ confirmed: GroceryList, _ lists: GroceryList...) -> [SentGroceryList] { saves(confirmed, lists) }
+
+    private func saves(_ confirmed: GroceryList, _ lists: [GroceryList]) -> [SentGroceryList] {
+        lists.enumerated().reduce(into: []) { sent, next in
+            sent.append(SentGroceryList(
+                version: .init(date: 100 + next.offset, id: "save \(next.offset)"), list: next.element,
+                confirmed: confirmed, earlier: sent
+            ))
+            sent = sent.suffix(SentGroceryList.kept)
+        }
+    }
+
+    private func onto(_ newer: GroceryList, _ mine: GroceryList, confirmed: GroceryList, sent: [SentGroceryList],
+                      eventId: String = "other") -> GroceryList {
+        combine(GroceryCombine.base(for: newer, eventId: eventId, confirmed: confirmed, sent: sent), mine, newer).list
+    }
+
+    private func names(_ list: GroceryList) -> [String] { list.items.map(\.name) }
+
+    @Test("C21: built on the first save, so what the second one added is still ours")
+    func builtOnTheFirstSave() {
+        let milk = item("Milk"), eggs = item("Eggs"), tea = item("Tea"), confirmed = list(milk)
+        let mine = list(milk, eggs, tea)
+        let result = onto(list(milk, eggs, item("Bread")), mine, confirmed: confirmed, sent: saves(confirmed, list(milk, eggs), mine))
+        #expect(names(result) == ["Milk", "Eggs", "Bread", "Tea"])
+    }
+
+    @Test("C22: built on the second save, so what it removed is gone")
+    func builtOnTheSecondSave() {
+        let milk = item("Milk"), eggs = item("Eggs"), rice = item("Rice"), confirmed = list(milk)
+        let mine = list(milk, eggs, item("Tea"), rice)
+        let result = onto(list(milk, eggs, rice), mine, confirmed: confirmed, sent: saves(confirmed, list(milk, eggs), mine))
+        #expect(names(result) == ["Milk", "Eggs", "Rice"])
+    }
+
+    @Test("C23: a load found our second save, then Tea was removed somewhere else")
+    func removedAfterALoadFoundOurSave() {
+        let milk = item("Milk"), eggs = item("Eggs"), confirmed = list(milk), mine = list(milk, eggs, item("Tea"))
+        let sent = saves(confirmed, list(milk, eggs), mine)
+        #expect(names(onto(mine, mine, confirmed: confirmed, sent: sent, eventId: "save 1")) == names(mine))
+        #expect(names(onto(list(milk, eggs), mine, confirmed: mine, sent: sent)) == ["Milk", "Eggs"])
+    }
+
+    @Test("C24: a tick in a save that didn't arrive isn't lost")
+    func aTickInTheSecondSave() {
+        let milk = item("Milk"), eggs = item("Eggs"), confirmed = list(milk)
+        let mine = list(item("Milk", checked: true), eggs)
+        let result = onto(list(milk, eggs, item("Bread")), mine, confirmed: confirmed, sent: saves(confirmed, list(milk, eggs), mine))
+        #expect(names(result) == ["Milk", "Eggs", "Bread"])
+        #expect(result.items.map(\.checked) == [true, false, false])
+    }
+
+    @Test("C25: the save it was built on is no longer remembered")
+    func builtOnAForgottenSave() {
+        let milk = item("Milk"), eggs = item("Eggs"), tea = item("Tea"), confirmed = list(milk)
+        let mine = list(milk, eggs, tea)
+        let sent = saves(confirmed, [list(milk, eggs)] + Array(repeating: mine, count: 10))
+        #expect(sent.count == 10)
+        let result = onto(list(milk, eggs, item("Bread")), mine, confirmed: confirmed, sent: sent)
+        #expect(names(result) == ["Milk", "Eggs", "Bread", "Tea"])
+    }
+
+    @Test("C26 and C27: a save that went through isn't the base for a later version")
+    func anOldSaveIsNotTheBase() {
+        let milk = item("Milk"), ticked = item("Milk", checked: true), eggs = item("Eggs"), bread = item("Bread")
+        let sent = saves(list(milk), list(milk, eggs)), confirmed = list(milk, eggs, bread)
+        let c26 = onto(list(ticked, eggs, bread), list(milk, eggs), confirmed: confirmed, sent: sent)
+        let c27 = onto(list(milk, eggs), list(ticked, eggs, bread), confirmed: confirmed, sent: sent)
+        for result in [c26, c27] {
+            #expect(names(result) == ["Milk", "Eggs"])
+            #expect(result.items.first?.checked == true)
+        }
+    }
+
+    @Test func theBaseIsOurOwnSaveOrTheOneThatFirstAddedAnItem() {
         let confirmed = list(item("Milk"))
-        let sent = [
-            SentGroceryList(eventId: "one", list: list(item("Milk"), item("Eggs"))),
-            SentGroceryList(eventId: "two", list: list(item("Milk"), item("Eggs"), item("Tea"))),
-        ]
+        let sent = saves(confirmed, list(item("Milk"), item("Eggs")), list(item("Milk"), item("Eggs"), item("Tea")))
         func base(_ id: String, _ items: GroceryItem...) -> GroceryList {
             GroceryCombine.base(for: list(items), eventId: id, confirmed: confirmed, sent: sent)
         }
-        #expect(base("one") == sent[0].list)
+        #expect(base("save 0") == sent[0].list)
         #expect(base("other", item("Tea")) == sent[1].list)
-        #expect(base("other", item("Eggs")) == sent[1].list)
+        #expect(base("other", item("Eggs")) == sent[0].list)
         #expect(base("other", item("Milk")) == confirmed)
     }
 
     @Test func anItemAddedInASaveThatLookedFailedCanBeRemoved() {
         let confirmed = list(item("Milk")), sent = list(item("Milk"), item("Eggs")), mine = list(item("Milk"))
         let newer = list(item("Milk"), item("Eggs"), item("Tea"))
-        for (id, newer) in [("mine", sent), ("other", newer)] {
+        for (id, newer) in [("save 0", sent), ("other", newer)] {
             let base = GroceryCombine.base(for: newer, eventId: id, confirmed: confirmed,
-                                           sent: [SentGroceryList(eventId: "mine", list: sent)])
+                                           sent: saves(confirmed, sent))
             let result = combine(base, mine, newer)
             #expect(!result.list.items.contains { $0.name == "Eggs" })
             #expect(result.kept.isEmpty)

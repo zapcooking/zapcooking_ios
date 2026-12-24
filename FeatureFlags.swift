@@ -97,6 +97,13 @@ enum FeatureFlags {
     /// checked by hand across web, iOS and Android.
     static let mealPlannerEnabled: Bool = false
 
+    /// Grocery lists (My Kitchen › Grocery): encrypted to the cook and shared with web
+    /// and Android. Operational, not a compliance switch: free, nothing sold. While
+    /// `false` there's no grocery request and nothing stored on the device. It stays
+    /// off until unsaved changes are kept on the phone, Seth has approved the new
+    /// wording, and a list has been checked by hand across web, iOS and Android.
+    static let groceryListsEnabled: Bool = false
+
     /// Cheffy chat (Concern C-E) — member-gated `POST /api/zappy` behind
     /// NIP-98. **US storefront only (Guideline 2.1(b) / 3.1.3(b))**: App
     /// Review's inquiry of 2026-10-26 asked which paid features the app

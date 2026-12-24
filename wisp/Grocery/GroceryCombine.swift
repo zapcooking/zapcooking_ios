@@ -1,9 +1,44 @@
 import Foundation
 
+/// One version of a list: its date and event id.
+nonisolated struct GroceryVersion: Equatable {
+    let date: Int
+    let id: String
+
+    /// Nothing on relays yet.
+    static let none = GroceryVersion(date: 0, id: "")
+
+    init(date: Int, id: String) {
+        self.date = date
+        self.id = id
+    }
+
+    init(_ event: NostrEvent) { self.init(date: event.createdAt, id: event.id) }
+
+    /// Decided as relays do: by date, then the lowest id.
+    func isNewer(than other: GroceryVersion) -> Bool {
+        !id.isEmpty && PlannerLogic.supersedes(createdAt: date, id: id, overCreatedAt: other.date, id: other.id)
+    }
+}
+
 /// A save that was signed and sent, whether or not any relay is known to have it.
 nonisolated struct SentGroceryList: Equatable {
-    let eventId: String
+    /// How many are remembered for each list.
+    static let kept = 10
+
+    let version: GroceryVersion
     let list: GroceryList
+    /// Ids of the items that were in no version before this one.
+    let added: [String]
+
+    /// `confirmed` and `earlier` are what came before. Worked out when it's sent: once
+    /// older saves are forgotten, their items would look as if they were added here.
+    init(version: GroceryVersion, list: GroceryList, confirmed: GroceryList?, earlier: [SentGroceryList]) {
+        self.version = version
+        self.list = list
+        let before = Set((earlier.map(\.list) + [confirmed].compactMap { $0 }).flatMap(\.items).map { WebText.key($0.id) })
+        added = list.items.map(\.id).filter { !before.contains(WebText.key($0)) }
+    }
 }
 
 /// Puts the cook's changes on top of a newer version of a list, saved somewhere else.
@@ -82,14 +117,15 @@ nonisolated enum GroceryCombine {
     }
 
     /// What the newer version was built on. A save can reach a relay even though it looked
-    /// like it failed. If the newer version is one of those, or holds an item that only ever
-    /// existed in one, the cook's changes are the ones made since. `sent` is oldest first.
+    /// like it failed. If the newer version is one of those, or holds an item first added in
+    /// one, the cook's changes are the ones made since. An item in the confirmed version says
+    /// nothing: the newer version can have it from there. `sent` is oldest first.
     static func base(for newer: GroceryList, eventId: String, confirmed: GroceryList?,
                      sent: [SentGroceryList]) -> GroceryList {
-        let ids = keys(newer.items.map(\.id)), earlier = keys(confirmed?.items.map(\.id) ?? [])
+        let ids = keys(newer.items.map(\.id)), known = keys(confirmed?.items.map(\.id) ?? [])
         for save in sent.reversed() {
-            if save.eventId == eventId { return save.list }
-            if !keys(save.list.items.map(\.id)).subtracting(earlier).isDisjoint(with: ids) { return save.list }
+            if save.version.id == eventId { return save.list }
+            if !keys(save.added).subtracting(known).isDisjoint(with: ids) { return save.list }
         }
         // Nothing known: everything here counts as the cook's, except what can only be one or the other.
         return confirmed ?? newer.setting(["items": .array([]), "recipeLinks": .array([]), "notes": nil])
@@ -142,7 +178,7 @@ nonisolated enum GroceryCombine {
 
     /// By the bytes that would be saved, because Swift's `==` treats `é` written two ways
     /// as equal and would drop that edit.
-    private static func sameJSON(_ a: MealPlanJSON.Object, _ b: MealPlanJSON.Object) -> Bool {
+    static func sameJSON(_ a: MealPlanJSON.Object, _ b: MealPlanJSON.Object) -> Bool {
         guard let a = try? MealPlanJSON.object(a).serialized(), let b = try? MealPlanJSON.object(b).serialized() else {
             return false
         }

@@ -206,6 +206,7 @@ struct ContentView: View {
         }
         .onChange(of: keypair?.pubkey) { _, newPubkey in
             PlannerSession.shared.accountChanged(to: newPubkey)
+            GrocerySession.shared.accountChanged(to: newPubkey)
             if let pk = newPubkey {
                 AppSettings.shared.loadQuickZapSettings(for: pk)
                 RecipeBookmarkRepository.shared.activate(pubkey: pk)
