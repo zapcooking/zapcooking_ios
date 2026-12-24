@@ -520,6 +520,32 @@ struct PlannerKeepChangesTests {
         #expect(world.kept.isEmpty)
     }
 
+    @Test("Closed while choosing, reopened offline: still asked, with both versions", arguments: [true, false])
+    func choiceAfterReopeningOffline(keepsMine: Bool) async throws {
+        let world = PlannerWorld(), me = try world.account()
+        try await closedOffline(world, me)
+        setReading(world, .answers)
+        world.put(try await world.record(me, at: 200, .text(.mon, .dinner, "Web"), .text(.sun, .dinner, "Web pie")))
+        let first = await loaded(world, me)
+        await world.time.run(until: { first.conflicts[week] != nil })
+        first.end()
+
+        setReading(world, .down)
+        let store = await loaded(world, me)
+        #expect(store.conflicts[week]?.spots == [monDinner])
+        #expect(store.weeks[week]?.plan?.text(.mon, .dinner) == "Phone")
+        store.showOther(week, true)
+        #expect(store.weeks[week]?.plan?.text(.mon, .dinner) == "Web")
+        #expect(world.publishAttempts == 0)
+
+        setReading(world, .answers)
+        await world.time.finish { await (keepsMine ? store.keepMine(week) : store.useOther(week)) }
+        await world.time.run(until: { !store.hasUnsaved })
+        let saved = try await last(world, me)
+        #expect(saved.text(.mon, .dinner) == (keepsMine ? "Phone" : "Web"))
+        #expect(saved.text(.sun, .dinner) == "Web pie")
+    }
+
     @Test("Closed between sending a save and its answer: its own save isn't a conflict")
     func closedDuringSave() async throws {
         let world = PlannerWorld(), me = try world.account()
