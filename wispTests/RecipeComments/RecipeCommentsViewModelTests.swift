@@ -34,6 +34,12 @@ final class CommentWorld {
     private var subscriptions: [String: [String]] = [:]
     private let suite = "recipe-comments-\(UUID().uuidString)"
     private(set) lazy var model = RecipeCommentsViewModel(env: environment)
+    /// Closes the app and opens it again: only what's on the phone is left.
+    func restart() {
+        deletedHere = []
+        model = RecipeCommentsViewModel(env: environment)
+    }
+    func remove(kind: Int) { relays.values.forEach { $0.records.removeAll { $0.kind == kind } } }
 
     init() throws {
         cook = try Person(); ann = try Person(); bob = try Person()
@@ -79,6 +85,7 @@ final class CommentWorld {
                 guard let lists else { throw URLError(.notConnectedToInternet) }
                 return lists
             }),
+            deleted: DeletedComments(defaults: UserDefaults(suiteName: suite)!),
             isDeleted: { [self] in deletedHere.contains($0.id) },
             isHidden: { [self] in hidden($0) },
             keep: { _ in },
@@ -239,6 +246,36 @@ struct RecipeCommentsViewModelTests {
         await world.open()
         #expect(world.texts == ["first", "under"])
         #expect(world.model.rows.map(\.depth) == [0, 1])
+    }
+
+    @Test func aDeletedComment_staysAwayAfterARestart_whenNoRelaySendsTheRequestAgain() async throws {
+        let world = try CommentWorld()
+        let first = try world.comment(world.ann, "first", at: 10)
+        let mine = try world.comment(world.cook, "mine", at: 20)
+        let stays = try world.comment(world.bob, "stays", at: 30)
+        world.put(first, mine, stays)
+        // One request also names a comment by someone else.
+        world.put(try world.ann.sign(5, [["e", first.id], ["e", stays.id]]))
+        await world.open()
+        world.deletedHere = [mine.id]
+        world.model.rebuild()
+        #expect(world.texts == ["stays"])
+        world.remove(kind: 5)
+        world.restart()
+        await world.open()
+        #expect(world.texts == ["stays"])
+    }
+
+    @Test func onlyTheNewestDeletedComments_areKept() throws {
+        let suite = "deleted-comments-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let deleted = DeletedComments(defaults: defaults, limit: 2)
+        deleted.add(["a", "b"])
+        deleted.add(["b", "c"])
+        for list in [deleted, DeletedComments(defaults: defaults, limit: 2)] {
+            #expect(["a", "b", "c"].filter(list.has) == ["b", "c"])
+        }
     }
 
     @Test func manyComments_areAskedAboutInParts() async throws {
