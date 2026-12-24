@@ -51,8 +51,19 @@ final class CheffyPlanUITests: XCTestCase {
     }
 
     private func scroll(_ app: XCUIApplication, to element: XCUIElement) {
-        for _ in 0..<20 where !element.isHittable { app.swipeUp() }
-        XCTAssertTrue(element.isHittable)
+        // Between the title and the button at the bottom, which cover what's behind them.
+        // Small steps, because a swipe can go right past it on iPad's short sheet.
+        let submit = self.element(app, "cheffy-submit"), isSubmit = element.identifier == "cheffy-submit"
+        let middle = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        for _ in 0..<60 {
+            let top = app.navigationBars.firstMatch.frame.maxY
+            let bottom = isSubmit || !submit.exists ? app.frame.maxY : submit.frame.minY
+            let isAbove = element.frame.minY < top + 4
+            if element.isHittable, !isAbove, element.frame.maxY < bottom { return }
+            middle.press(forDuration: 0.05, thenDragTo: middle.withOffset(CGVector(dx: 0, dy: isAbove ? 150 : -150)),
+                         withVelocity: .slow, thenHoldForDuration: 0.2)
+        }
+        XCTFail("Not in view: \(element)")
     }
 
     /// C3, C5
@@ -126,9 +137,6 @@ final class CheffyPlanUITests: XCTestCase {
         openForm(app)
         let avoid = element(app, "cheffy-avoid")
         scroll(app, to: avoid)
-        // Past the button at the bottom, which would take the tap, and standing still.
-        while avoid.frame.maxY > element(app, "cheffy-submit").frame.minY - 20 { app.swipeUp(velocity: .slow) }
-        sleep(1)
         avoid.tap()
         avoid.typeText("olives")
         app.buttons["Done"].firstMatch.tap()
