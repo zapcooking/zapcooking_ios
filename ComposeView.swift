@@ -153,6 +153,9 @@ struct ComposeView: View {
                     if let notice = viewModel.scheduleNotice {
                         scheduleNoticeBanner(notice)
                     }
+                    if viewModel.lastError == ComposeViewModel.commentNotSentMessage {
+                        commentNotSentBanner
+                    }
 
                     Divider().overlay(Color.wispSurfaceVariant.opacity(0.5))
 
@@ -475,7 +478,7 @@ struct ComposeView: View {
             .id(previewAnchorID)
         }
 
-        if let error = viewModel.lastError {
+        if let error = viewModel.lastError, error != ComposeViewModel.commentNotSentMessage {
             Text(error)
                 .font(.caption)
                 .foregroundStyle(.red)
@@ -1224,6 +1227,20 @@ struct ComposeView: View {
         .background(Color.orange.opacity(0.12))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("schedule-notice")
+    }
+
+    /// Beside the Publish button, because under the preview it's behind the keyboard, and
+    /// the composer would look as if nothing had happened.
+    private var commentNotSentBanner: some View {
+        Text(ComposeViewModel.commentNotSentMessage)
+            .font(.caption.weight(.medium))
+            .foregroundStyle(.red)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color.red.opacity(0.12))
+            .accessibilityIdentifier("comment-not-sent")
+            .onAppear { AccessibilityNotification.Announcement(ComposeViewModel.commentNotSentMessage).post() }
     }
 
     private var nsfwBanner: some View {
