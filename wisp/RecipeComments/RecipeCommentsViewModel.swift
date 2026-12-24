@@ -6,6 +6,8 @@ struct RecipeCommentsEnvironment {
     /// Where to look for comments on this author's recipes.
     var relays: (_ author: String) async -> [String]
     var blockList: CommentBlockList
+    /// What this screen found deleted, now or on an earlier visit.
+    var deleted: DeletedComments
     /// Its own author deleted it, as far as this phone already knows.
     var isDeleted: (NostrEvent) -> Bool
     /// The cook's own blocks, muted words, reports and other filters.
@@ -25,6 +27,7 @@ struct RecipeCommentsEnvironment {
                 return read + RelayDefaults.defaults + RelayDefaults.articles + own
             },
             blockList: .shared,
+            deleted: .shared,
             // Strict: anyone can publish a delete request for someone else's comment.
             isDeleted: { DeletionTracker.shared.isDeleted(eventId: $0.id, author: $0.pubkey) },
             isHidden: { event in
@@ -59,8 +62,6 @@ final class RecipeCommentsViewModel {
     @ObservationIgnored private var coordinate: String?
     @ObservationIgnored private var author = ""
     @ObservationIgnored private var held: [String: NostrEvent] = [:]
-    /// Comment id → who asked for it to be deleted. Only the comment's own author counts.
-    @ObservationIgnored private var deletedBy: [String: Set<String>] = [:]
     @ObservationIgnored private var askedDeletion: Set<String> = []
     @ObservationIgnored private var askedProfiles: Set<String> = []
     @ObservationIgnored private var deletionTask: Task<Void, Never>?
@@ -86,7 +87,6 @@ final class RecipeCommentsViewModel {
             self.coordinate = coordinate
             self.author = author
             held = [:]
-            deletedBy = [:]
             rows = []
             status = .loading
         }
@@ -191,8 +191,9 @@ final class RecipeCommentsViewModel {
     func rebuild() {
         rebuildTask?.cancel()
         rebuildTask = nil
+        env.deleted.add(held.values.filter(env.isDeleted).map(\.id))
         let new = RecipeComments.arrange(held.values, blocked: env.blockList.blocked) { event in
-            deletedBy[event.id]?.contains(event.pubkey) == true || env.isDeleted(event) || env.isHidden(event)
+            env.deleted.has(event.id) || env.isHidden(event)
         }
         if new != rows { rows = new }
         loadProfiles()
@@ -230,9 +231,10 @@ final class RecipeCommentsViewModel {
             item: { $0.kind == Nip09.kindDeletion ? 0 : nil },
             onEvent: { [self] _, event in
                 guard mine == generation else { return }
+                // Only the comment's own author counts.
                 let ids = Nip09.deletedEventIds(event).filter { authors[$0] == event.pubkey }
                 guard !ids.isEmpty else { return }
-                for id in ids { deletedBy[id, default: []].insert(event.pubkey) }
+                env.deleted.add(ids)
                 rebuildSoon()
             }
         )
