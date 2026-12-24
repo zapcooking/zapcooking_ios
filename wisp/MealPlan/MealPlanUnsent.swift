@@ -30,6 +30,8 @@ enum MealPlanUnsent {
 
     /// A save that was sent but never confirmed. A relay may have it after all.
     nonisolated struct Sent: Codable, Equatable {
+        /// The signed event's id, which is how it's recognized when a relay has it.
+        var id: String
         var createdAt: Int
         var plan: MealPlanJSON.Object
     }

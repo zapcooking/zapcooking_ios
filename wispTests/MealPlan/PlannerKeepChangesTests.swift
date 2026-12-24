@@ -318,6 +318,103 @@ struct PlannerKeepChangesTests {
         #expect(try #require(world.published.last).createdAt > own.createdAt)
     }
 
+    // MARK: - Our own save, hiding a version not read yet (#337)
+
+    /// Relay A stored a save without answering and went away. Meanwhile the web saved on
+    /// B, dated just before it, and the phone hasn't read that.
+    private func hidden(
+        sameMeal: Bool, change: (inout MealPlanJSON.Object) -> Void = { _ in }
+    ) async throws -> (world: PlannerWorld, me: Keypair, store: PlannerStore, a: FakeRelay, b: FakeRelay) {
+        let a = FakeRelay("wss://a.example", .answers), b = FakeRelay("wss://b.example", .answers)
+        let world = PlannerWorld(own: [a, b]), me = try world.account()
+        world.put(try await world.record(me, at: 100, .text(.mon, .dinner, "Old"), .text(.sun, .lunch, "Roast")))
+        let store = await loaded(world, me)
+        a.saving = .keepsButNeverAnswers
+        b.saving = .rejects
+        store.edit(week, .text(.mon, .dinner, "Phone"))
+        await world.time.run(until: { store.unsaved[week] == .failed })
+        let own = try #require(world.published.last)
+        a.reading = .down
+        // The web clears Sunday and adds Tuesday.
+        world.put(try await world.record(
+            me, at: own.createdAt - 10, .text(.mon, .dinner, sameMeal ? "Web" : "Old"),
+            .text(.tue, .lunch, "Web lunch"), change: change
+        ), on: [b.url])
+        a.saving = .accepts
+        b.saving = .accepts
+        return (world, me, store, a, b)
+    }
+
+    /// Nothing of the web's is lost, and the relays' newest version says the same.
+    private func expectBoth(_ world: PlannerWorld, _ me: Keypair, _ store: PlannerStore, monday: String) async throws {
+        let shown = try #require(store.weeks[week]?.plan)
+        #expect(shown.text(.mon, .dinner) == monday)
+        #expect(shown.text(.tue, .lunch) == "Web lunch")
+        #expect(shown.slot(.sun, .lunch) == nil)
+        #expect(world.published.count == 2)
+        #expect(PlannerCombine.sameContent(try await last(world, me), shown))
+        #expect(world.published[1].createdAt > world.published[0].createdAt)
+        #expect(!store.hasUnsaved && world.kept.isEmpty)
+        #expect(world.device[me.pubkey]?[week]?.id == world.published[1].id)
+    }
+
+    @Test("The phone's own late save doesn't hide what another device saved before it",
+          arguments: [true, false], [true, false])
+    func hiddenBeforeReading(sameMeal: Bool, reopened: Bool) async throws {
+        for keepsMine in sameMeal ? [true, false] : [true] {
+            let (world, me, first, a, _) = try await hidden(sameMeal: sameMeal)
+            var store = first
+            if reopened { store.end(); store = world.store(me) }
+            a.reading = .answers
+            await world.time.finish { [store] in await store.sendUnsent() }
+            #expect((store.conflicts[week]?.spots ?? []) == (sameMeal ? [monDinner] : []))
+            #expect(world.publishAttempts == (sameMeal ? 1 : 2))
+            if sameMeal {
+                await world.time.finish { [store] in await (keepsMine ? store.keepMine(week) : store.useOther(week)) }
+            }
+            try await expectBoth(world, me, store, monday: keepsMine ? "Phone" : "Web")
+        }
+    }
+
+    @Test("The same when the signer refused to open that version first, even if its relay is gone by then",
+          arguments: [true, false], [true, false])
+    func hiddenAfterSignerRefused(reopened: Bool, relayGone: Bool) async throws {
+        for sameMeal in [true, false] {
+            let (world, me, first, a, b) = try await hidden(sameMeal: sameMeal)
+            var store = first
+            world.signerRefuses = true
+            await world.time.finish { [store] in await store.sendUnsent() }
+            #expect(store.unsaved[week] == .signerRefused)
+            a.reading = .answers
+            if relayGone { b.reading = .down }
+            // Reads both, and may not forget the web's version for the phone's own.
+            await world.time.finish { [store] in await store.retry(week) }
+            #expect(store.unsaved[week] == .signerRefused)
+            if reopened {
+                store.end()
+                store = world.store(me)
+                await world.time.finish { [store] in await store.load() }
+            }
+            #expect(world.publishAttempts == 1)
+
+            world.signerRefuses = false
+            await world.time.finish { [store] in await store.retry(week) }
+            #expect((store.conflicts[week]?.spots ?? []) == (sameMeal ? [monDinner] : []))
+            if sameMeal { await world.time.finish { [store] in await store.keepMine(week) } }
+            try await expectBoth(world, me, store, monday: "Phone")
+        }
+    }
+
+    @Test("A version made by a newer app isn't replaced because the phone's own save hides it")
+    func hiddenReadOnly() async throws {
+        let (world, _, store, a, _) = try await hidden(sameMeal: true, change: { $0["schemaVersion"] = .int(2) })
+        a.reading = .answers
+        await world.time.finish { await store.sendUnsent() }
+        #expect(store.droppedChange == [week])
+        #expect(store.weeks[week]?.plan?.text(.mon, .dinner) == "Web")
+        #expect(world.publishAttempts == 1)
+    }
+
     @Test("Another device's own change isn't undone because an older save here never arrived")
     func deletedElsewhere() async throws {
         let world = PlannerWorld(), me = try world.account()
@@ -607,7 +704,7 @@ struct PlannerKeepChangesTests {
         return [week: .init(
             base: base.json, record: nil,
             edits: [.text(.tue, .lunch, "Salad"), fill, .clearSlot(.mon, .dinner), .dayNotes(.wed, "n"), .weekNotes("")],
-            sent: [.init(createdAt: 5, plan: base.json)], signerRefused: true,
+            sent: [.init(id: "s", createdAt: 5, plan: base.json)], signerRefused: true,
             newer: .init(record: "{}", plan: base.json)
         )]
     }

@@ -67,6 +67,10 @@ nonisolated enum PlannerLogic {
         return supersedes(createdAt: event.createdAt, id: event.id, overCreatedAt: current.createdAt, id: current.id)
     }
 
+    static func newest(_ events: [NostrEvent]) -> NostrEvent? {
+        events.reduce(nil) { isNewer($1, than: $0) ? $1 : $0 }
+    }
+
     /// The newest event per week. Ignores other kinds and tags. Doesn't check
     /// authors or signatures; the caller passes events it has already verified.
     static func newestPerWeek(_ events: [NostrEvent]) -> [String: NostrEvent] {
