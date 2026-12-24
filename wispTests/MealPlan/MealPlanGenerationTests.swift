@@ -575,6 +575,16 @@ struct MealPlanRecipeSourceTests {
         #expect(all.failed.contains(.saved))
     }
 
+    /// One group, so it gets its full time and the limit for the whole load plays no part.
+    @Test(arguments: [0, 3]) func fewMissing_mostRelaysSilent_isSaid(onDevice: Int) async throws {
+        let world = try await slowWorld(8, online: false, answering: 1)
+        for i in 0..<onDevice { world.deviceSaved.append(try await world.recipe("r\(i)")) }
+        let (found, seconds) = try await timed(world, .saved)
+        #expect(seconds < MealPlanRecipeSource.wholeWait - 1, "\(seconds)")
+        #expect(names(found) == (0..<onDevice).map { "r\($0)" })
+        #expect(found.failed == [.saved], "not the same as having none")
+    }
+
     @Test func outOfTime_keepsWhatArrived() async throws {
         let world = try await slowWorld(64, answering: 6)
         world.silentRelays = [try #require(world.relays.sorted().last)]

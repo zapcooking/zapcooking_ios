@@ -4,7 +4,7 @@ import Foundation
 struct MealPlanRecipes {
     var candidates: [MealPlanCandidate] = []
     /// Places that couldn't be read: no relay answered, and the device had nothing. Also
-    /// the saved recipes, when time ran out before all of them were found or answered for.
+    /// the saved recipes, when some weren't found and too few relays answered to be sure.
     var failed: Set<MealPlanGeneration.Source> = []
 }
 
@@ -142,7 +142,7 @@ struct MealPlanRecipeSource {
         let hadSome = !found.isEmpty
 
         var answered = false
-        var outOfTime = false
+        var someUnknown = false
         let missing = Array(addresses.filter { found[$0] == nil }.prefix(Self.savedLimit))
         // Not found, and not enough relays said it isn't there.
         var unknown = Set(missing)
@@ -151,7 +151,7 @@ struct MealPlanRecipeSource {
             let left = deadline - env.clock.now()
             // Too short for a relay to answer.
             guard left >= RelayReader.Timing.poll * 2 else {
-                outOfTime = true
+                someUnknown = true
                 break
             }
             let asked = Array(missing[start..<min(start + Self.savedAtOnce, missing.count)])
@@ -166,15 +166,15 @@ struct MealPlanRecipeSource {
                 found[address] = usable(read.events).first
                 if read.complete || !read.events.isEmpty { unknown.remove(address) }
             }
-            // This group got less time than the others.
-            if left < Self.wait, asked.contains(where: unknown.contains) { outOfTime = true }
+            // A few silent relays are enough for this, also in a group that got its full time.
+            if asked.contains(where: unknown.contains) { someUnknown = true }
             // Nobody there, so asking for the rest would only take longer.
             guard reads.values.contains(where: { !$0.finished.isEmpty || !$0.events.isEmpty }) else { break }
             answered = true
         }
         let candidates = await MealPlanCandidate.make(addresses.compactMap { found[$0] })
         let noAnswer = !missing.isEmpty && !answered && !hadSome
-        return MealPlanRecipes(candidates: candidates, failed: noAnswer || outOfTime ? [.saved] : [])
+        return MealPlanRecipes(candidates: candidates, failed: noAnswer || someUnknown ? [.saved] : [])
     }
 
     /// The account's saved lists, or nil when they couldn't be loaded.
