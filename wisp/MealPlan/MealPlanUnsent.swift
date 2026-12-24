@@ -92,7 +92,7 @@ enum MealPlanUnsent {
 
     // MARK: - Internals
 
-    private static func symmetricKey(_ stored: String) -> SymmetricKey? {
+    private nonisolated static func symmetricKey(_ stored: String) -> SymmetricKey? {
         Data(base64Encoded: stored).flatMap { $0.count == 32 ? SymmetricKey(data: $0) : nil }
     }
 
