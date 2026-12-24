@@ -11,6 +11,9 @@ struct PlannerSection: View {
     var bookmarks: RecipeBookmarkRepository = .shared
     var onBrowseRecipes: () -> Void
     var onCreateRecipe: () -> Void
+    /// Something is open on top of My Kitchen.
+    var isCovered = false
+    var onOpenRecipe: (RecipeRoute) -> Void = { _ in }
 
     @State private var store: PlannerStore?
 
@@ -19,7 +22,8 @@ struct PlannerSection: View {
             if let store, store.pubkey == keypair.pubkey {
                 PlannerView(
                     store: store, recipes: recipes, bookmarks: bookmarks,
-                    onBrowseRecipes: onBrowseRecipes, onCreateRecipe: onCreateRecipe
+                    onBrowseRecipes: onBrowseRecipes, onCreateRecipe: onCreateRecipe,
+                    isCovered: isCovered, onOpenRecipe: onOpenRecipe
                 )
                 .id(ObjectIdentifier(store))
             } else {
@@ -44,7 +48,7 @@ struct PlannerEditTarget: Identifiable, Hashable {
 }
 
 /// One week: seven days with four meals each, day notes and a week note. Port of
-/// Android `PlannerSection.kt`, without its grocery and Cheffy buttons.
+/// Android `PlannerSection.kt`, without its grocery button.
 ///
 /// Unlike Android, a week that didn't fully load says so and can't be edited, and a
 /// failed save stays on screen until it's solved.
@@ -55,6 +59,9 @@ struct PlannerView: View {
     var currentDay: () -> MealPlanWeek.Day = { MealPlanWeek.Day(Date(), timeZone: .current) }
     var onBrowseRecipes: () -> Void = {}
     var onCreateRecipe: () -> Void = {}
+    var isCovered = false
+    var onOpenRecipe: (RecipeRoute) -> Void = { _ in }
+    var cheffy = CheffyPlanModel.Environment()
 
     @State private var today: MealPlanWeek.Day?
     @State private var target: PlannerEditTarget?
@@ -71,7 +78,8 @@ struct PlannerView: View {
 
     private var notices: [PlannerNotice] {
         PlannerNotice.all(
-            visible: weekId, unsaved: store.unsaved, dropped: store.droppedChange, refreshFailed: store.refreshFailed
+            visible: weekId, unsaved: store.unsaved, dropped: store.droppedChange, refreshFailed: store.refreshFailed,
+            conflicts: store.conflicts
         )
     }
 
@@ -95,6 +103,14 @@ struct PlannerView: View {
                 onBrowseRecipes: onBrowseRecipes, onCreateRecipe: onCreateRecipe
             )
         }
+        // A recipe opened from the preview goes on the tab's own stack, where sharing and
+        // zapping work. The sheet comes back when that recipe is closed.
+        .sheet(item: cheffySheet, onDismiss: {
+            if let recipe = store.cheffy?.viewing { onOpenRecipe(recipe) }
+        }) { CheffyPlanSheet(model: $0) }
+        .onChange(of: isCovered, initial: true) { _, covered in
+            if !covered { store.cheffy?.viewing = nil }
+        }
         .onChange(of: scenePhase) { _, phase in if phase == .active { today = currentDay() } }
         // Midnight, a new time zone, or the clock being set. The week on screen stays.
         .onReceive(
@@ -109,6 +125,29 @@ struct PlannerView: View {
                 AccessibilityNotification.Announcement(text).post()
             }
         }
+    }
+
+    private var cheffySheet: Binding<CheffyPlanModel?> {
+        Binding(
+            get: { store.cheffy?.viewing == nil ? store.cheffy : nil },
+            set: { if $0 == nil, store.cheffy?.viewing == nil { store.cheffy?.close() } }
+        )
+    }
+
+    private var canPlanWithCheffy: Bool { store.canEdit(weekId) && cheffy.isVisible(store.keypair) }
+
+    private func cheffyButton(_ id: String) -> some View {
+        Button { store.cheffy = CheffyPlanModel(store: store, weekId: weekId, env: cheffy) } label: {
+            HStack(spacing: 6) {
+                CheffyIcon(size: 22, expression: .happy).accessibilityHidden(true)
+                Text(CheffyPlanText.title).font(PlannerFont.body.weight(.medium))
+            }
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(Color.wispPrimary)
+        .accessibilityIdentifier(id)
     }
 
     private struct Snapshot: Equatable {
@@ -133,7 +172,7 @@ struct PlannerView: View {
                     .accessibilityIdentifier("planner-week")
                 weekButton("chevron.right", "Next week", MealPlanWeek.next(after: weekId))
             }
-            HStack {
+            headerLayout {
                 if MealPlanWeek.weekId(for: day) != weekId {
                     Button {
                         scrollToToday = true
@@ -148,7 +187,7 @@ struct PlannerView: View {
                     .foregroundStyle(Color.wispPrimary)
                     .accessibilityIdentifier("planner-today")
                 }
-                Spacer(minLength: 0)
+                if !typeSize.isAccessibilitySize { Spacer(minLength: 0) }
                 if store.unsaved.values.contains(.saving) {
                     HStack(spacing: 4) {
                         ProgressView().controlSize(.mini)
@@ -158,10 +197,15 @@ struct PlannerView: View {
                     }
                     .accessibilityElement(children: .combine)
                 }
+                if canPlanWithCheffy { cheffyButton("planner-cheffy") }
             }
             .padding(.horizontal, 12)
         }
         .padding(.horizontal, 4)
+    }
+
+    private var headerLayout: AnyLayout {
+        typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 0)) : AnyLayout(HStackLayout(spacing: 12))
     }
 
     private func weekButton(_ symbol: String, _ label: String, _ week: String?) -> some View {
@@ -185,12 +229,17 @@ struct PlannerView: View {
     private var noticeList: some View {
         VStack(spacing: 8) {
             ForEach(notices) { notice in
-                PlannerNoticeRow(
-                    text: notice.text, weekLabel: notice.weekLabel,
-                    onRetry: notice.canRetry ? { retry(notice.weekId) } : nil,
-                    onDismiss: notice.canRetry ? nil : { store.dismissDropped(notice.weekId) }
-                )
-                .accessibilityIdentifier("planner-notice-\(notice.kind.rawValue)")
+                if notice.kind == .conflict {
+                    conflictNotice(notice)
+                } else {
+                    PlannerNoticeRow(
+                        text: notice.text, weekLabel: notice.weekLabel,
+                        retryTitle: notice.kind == .refreshFailed ? PlannerText.tryAgain : PlannerText.retry,
+                        onRetry: notice.canRetry ? { retry(notice.weekId) } : nil,
+                        onDismiss: notice.canRetry ? nil : { store.dismissDropped(notice.weekId) }
+                    )
+                    .accessibilityIdentifier("planner-notice-\(notice.kind.rawValue)")
+                }
             }
             switch state {
             case .notConfirmed(.some):
@@ -208,6 +257,25 @@ struct PlannerView: View {
     }
 
     private func retry(_ week: String) { Task { await store.retry(week) } }
+
+    /// The choice is made on the week itself, where both versions can be looked at.
+    @ViewBuilder
+    private func conflictNotice(_ notice: PlannerNotice) -> some View {
+        let week = notice.weekId
+        if week == weekId {
+            PlannerConflictNotice(
+                text: notice.text, showingOther: store.conflicts[week]?.showingOther == true,
+                onShowOther: { store.showOther(week, $0) },
+                onKeepMine: { Task { await store.keepMine(week) } },
+                onUseOther: { Task { await store.useOther(week) } }
+            )
+        } else {
+            PlannerNoticeRow(
+                text: notice.text, weekLabel: notice.weekLabel, retryTitle: "Open", onRetry: { go(to: week) }
+            )
+            .accessibilityIdentifier("planner-notice-conflict-other-week")
+        }
+    }
 
     // MARK: - Content
 
@@ -271,7 +339,7 @@ struct PlannerView: View {
     }
 
     private func week(_ plan: MealPlan, isEmpty: Bool) -> some View {
-        let canEdit = state?.canMutate == true
+        let canEdit = store.canEdit(weekId)
         return ScrollViewReader { proxy in
             ScrollView {
                 VStack(spacing: 10) {
@@ -319,6 +387,7 @@ struct PlannerView: View {
             Text("Tap any slot below to plan a meal.")
                 .font(PlannerFont.body)
                 .foregroundStyle(Color.wispOnSurfaceVariant)
+            if canPlanWithCheffy { cheffyButton("planner-cheffy-empty") }
         }
         .multilineTextAlignment(.center)
         .padding(.vertical, 16)
@@ -531,6 +600,7 @@ struct PlannerNoticeRow: View {
     let text: String
     var weekLabel: String?
     var symbol = "exclamationmark.triangle.fill"
+    var retryTitle = PlannerText.tryAgain
     var onRetry: (() -> Void)?
     var onDismiss: (() -> Void)?
 
@@ -555,7 +625,7 @@ struct PlannerNoticeRow: View {
             Spacer(minLength: 0)
             if let onRetry {
                 Button(action: onRetry) {
-                    Text(PlannerText.tryAgain)
+                    Text(retryTitle)
                         .font(PlannerFont.small.weight(.semibold))
                         .foregroundStyle(Color.wispPrimary)
                         .frame(minWidth: 44, minHeight: 44)
@@ -580,5 +650,67 @@ struct PlannerNoticeRow: View {
         .frame(minHeight: 44)
         .background(Color.wispSurfaceVariant, in: RoundedRectangle(cornerRadius: 8))
         .accessibilityElement(children: .contain)
+    }
+}
+
+/// Both versions of a week that was changed in two places, and the choice between them.
+/// Port of Android `NewerVersionNotice`.
+struct PlannerConflictNotice: View {
+    let text: String
+    let showingOther: Bool
+    let onShowOther: (Bool) -> Void
+    let onKeepMine: () -> Void
+    let onUseOther: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(text)
+                .font(PlannerFont.small)
+                .foregroundStyle(Color.wispOnSurface)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("planner-notice-conflict")
+            // One under the other when they don't fit, as with large text.
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) { showing; Spacer(minLength: 0); see }
+                VStack(alignment: .leading, spacing: 0) { showing; see }
+            }
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 16) { keep; use }
+                VStack(alignment: .leading, spacing: 0) { keep; use }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(Color.wispSurfaceVariant, in: RoundedRectangle(cornerRadius: 8))
+        .accessibilityElement(children: .contain)
+    }
+
+    private var showing: some View {
+        Text(showingOther ? PlannerText.showingOther : PlannerText.showingMine)
+            .font(PlannerFont.small.weight(.semibold))
+            .foregroundStyle(Color.wispOnSurface)
+            .accessibilityIdentifier("planner-conflict-showing")
+    }
+
+    private var see: some View {
+        button(showingOther ? PlannerText.seeMine : PlannerText.seeOther, "planner-conflict-see") {
+            onShowOther(!showingOther)
+        }
+    }
+
+    private var keep: some View { button(PlannerText.keepMine, "planner-conflict-keep", action: onKeepMine) }
+    private var use: some View { button(PlannerText.useOther, "planner-conflict-use", action: onUseOther) }
+
+    private func button(_ title: String, _ id: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(PlannerFont.small.weight(.semibold))
+                .foregroundStyle(Color.wispPrimary)
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier(id)
     }
 }

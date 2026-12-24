@@ -131,7 +131,10 @@ struct MyKitchenView: View {
         case .published:
             PublishedRecipesView(keypair: keypair)
         case .planner:
-            PlannerSection(keypair: keypair, onBrowseRecipes: onBrowseRecipes, onCreateRecipe: onCreateRecipe)
+            PlannerSection(
+                keypair: keypair, onBrowseRecipes: onBrowseRecipes, onCreateRecipe: onCreateRecipe,
+                isCovered: !path.isEmpty, onOpenRecipe: { path.append($0) }
+            )
         case .nourish:
             NourishPlaceholderView(path: $path)
         }

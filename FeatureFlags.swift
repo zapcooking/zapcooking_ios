@@ -80,8 +80,11 @@ enum FeatureFlags {
     /// turns on: everyone who already agreed is asked once more (`AiConsent`).
     nonisolated static let nourishScoringEnabled: Bool = false
 
-    /// Plan with Cheffy. Nothing reads this yet except `AiConsent`, whose new text
-    /// covers it too. Same rules as `nourishScoringEnabled`.
+    /// Plan with Cheffy: a button in the planner that asks the server for a week of
+    /// meals (`POST /api/zappy/meal-plan`, NIP-98, Cook+ members). Needs
+    /// `mealPlannerEnabled` too. Same rules as `nourishScoringEnabled`. Before it's
+    /// turned on, Seth also approves the allergy warning, and one real plan has to be
+    /// checked on web and Android.
     nonisolated static let cheffyMealPlanEnabled: Bool = false
 
     /// Recipe packs: a "Recipes | Packs" switch on the Recipes tab, with Discover,
@@ -95,7 +98,7 @@ enum FeatureFlags {
     /// request and nothing stored on the device. Before it's turned on, the new
     /// wording in `PlannerText` needs Seth's approval, and a week has to be
     /// checked by hand across web, iOS and Android.
-    static let mealPlannerEnabled: Bool = false
+    nonisolated static let mealPlannerEnabled: Bool = false
 
     /// Cheffy chat (Concern C-E) — member-gated `POST /api/zappy` behind
     /// NIP-98. **US storefront only (Guideline 2.1(b) / 3.1.3(b))**: App

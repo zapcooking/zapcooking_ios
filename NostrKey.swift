@@ -179,6 +179,7 @@ enum NostrKey {
         // logout. (`Nip46Manager.endSession` also tells the signer, when the
         // caller can await it.)
         Nip46SessionStore.delete(pubkey: pubkey)
+        MealPlanUnsent.forget(pubkey)
         if cachedActive()?.pubkey == pubkey {
             setCachedActive(nil)
         }
