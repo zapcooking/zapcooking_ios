@@ -46,7 +46,7 @@ struct PlannerSavingTests {
         #expect(store.unsaved.isEmpty)
     }
 
-    @Test("S2: both changed the same meal")
+    @Test("S2: both changed the same meal. The rest is in PlannerKeepChangesTests")
     func sameMeal() async throws {
         let world = PlannerWorld()
         let me = try world.account()
@@ -54,7 +54,9 @@ struct PlannerSavingTests {
         let store = await loaded(world, me)
         world.put(try await world.record(me, at: 200, .text(.mon, .dinner, "Web"), .weekNotes("From web")))
         store.edit(week, .text(.mon, .dinner, "iOS"))
-        await world.time.run(until: { !store.hasUnsaved })
+        await world.time.run(until: { store.conflicts[week] != nil })
+        #expect(world.published.isEmpty)
+        await world.time.finish { await store.keepMine(week) }
         let saved = try await last(world, me)
         #expect(saved.text(.mon, .dinner) == "iOS")
         #expect(saved.notes == "From web")
@@ -592,6 +594,7 @@ struct PlannerSavingTests {
             // The order `MainView` does it in: remove the account, then switch.
             world.signedIn.remove(a.pubkey)
             world.device[a.pubkey] = nil
+            world.kept[a.pubkey] = nil
             _ = session.store(for: b)
         }
         world.before = { step in
@@ -612,6 +615,7 @@ struct PlannerSavingTests {
         #expect(world.publishAttempts == (moment == .publishing ? 1 : 0))
         #expect(world.published.isEmpty)
         #expect(world.device[a.pubkey] == nil)
+        #expect(world.kept[a.pubkey] == nil)
         #expect(session.parked.isEmpty)
         #expect(!store.hasUnsaved)
     }

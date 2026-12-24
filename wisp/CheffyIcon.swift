@@ -1,78 +1,49 @@
 import SwiftUI
 
-/// Cheffy — Zap Cooking's kitchen-companion mascot (Concern C-E). A
-/// **compact** port of the web `CheffyIcon.svelte` color variant: a rounded
-/// face under an oversized, slightly tilted chef toque whose right fold is
-/// a **Zap lightning accent** (the signature). The toque uses the app
-/// theme's primary so it tints with the palette; face/ink/bolt are the
-/// web's fixed brand colors. The `character` (torso + arms) variant is not
-/// ported — nothing on iOS renders it above 88 pt.
+/// Cheffy — Zap Cooking's kitchen companion: a white toque with a big Zap
+/// bolt over a plain, winking face. A port of the web `CheffyIcon.svelte`,
+/// built from its SVG path data (viewBox 0 0 64 64) through `SvgPath` so it
+/// matches the web and Android at any size.
 ///
-/// Built from the web's exact SVG path data (viewBox 0 0 64 64) through
-/// `SvgPath` so the silhouette matches the web and Android at any size.
+/// It is one drawing at every size, so keep it simple — it's mostly seen at
+/// 20–30 pt. Every mood winks and smiles except `.concerned`.
 struct CheffyIcon: View {
     var size: CGFloat = 24
     var expression: Cheffy.Expression = .neutral
 
-    private static let face = Color(red: 0xF6 / 255, green: 0xDC / 255, blue: 0xA6 / 255)
     private static let ink = Color(red: 0x3A / 255, green: 0x24 / 255, blue: 0x15 / 255)
-    private static let bolt = Color(red: 0xFF / 255, green: 0xC8 / 255, blue: 0x3A / 255)
-    private static let boltEdge = Color(red: 0xC2 / 255, green: 0x3A / 255, blue: 0x00 / 255)
+    private static let skin = Color(red: 0xF8 / 255, green: 0xCD / 255, blue: 0xA6 / 255)
+    /// Fixed Zap orange, not the theme primary: many accents are too pale to
+    /// see on the white toque.
+    private static let zapOrange = Color(red: 0xEC / 255, green: 0x47 / 255, blue: 0x00 / 255)
 
     var body: some View {
-        let hat = Color.wispPrimary
-        let g = CheffyIconGeometry.geometry(for: expression)
+        let concerned = expression == .concerned
         Canvas { context, canvasSize in
             let s = min(canvasSize.width, canvasSize.height) / 64
             context.scaleBy(x: s, y: s)
 
+            // Outline (a stroke behind the fills), then flat fills.
+            let outline = StrokeStyle(lineWidth: 4.4, lineJoin: .round)
+            for shape in [CheffyIconGeometry.head, CheffyIconGeometry.band, CheffyIconGeometry.crown] {
+                context.stroke(shape, with: .color(Self.ink), style: outline)
+            }
+            context.fill(CheffyIconGeometry.head, with: .color(Self.skin))
+            context.fill(CheffyIconGeometry.crown, with: .color(.white))
+            context.fill(CheffyIconGeometry.band, with: .color(.white))
+            // Brim: carries the outline across between hat and face.
+            context.stroke(CheffyIconGeometry.brim, with: .color(Self.ink), lineWidth: 2.2)
+            context.fill(CheffyIconGeometry.bolt, with: .color(Self.zapOrange))
+
             // Face.
-            context.fill(CheffyIconGeometry.face, with: .color(Self.face))
-
-            // Toque (band + 3 puffs + Zap), tilted -4° about (32,18) like the web.
-            context.drawLayer { hatCtx in
-                hatCtx.translateBy(x: 32, y: 18)
-                hatCtx.rotate(by: .degrees(-4))
-                hatCtx.translateBy(x: -32, y: -18)
-                hatCtx.fill(Path(ellipseIn: CGRect(x: 20.5 - 9, y: 12.5 - 9, width: 18, height: 18)), with: .color(hat))
-                hatCtx.fill(Path(ellipseIn: CGRect(x: 32 - 10, y: 8.5 - 10, width: 20, height: 20)), with: .color(hat))
-                hatCtx.fill(Path(ellipseIn: CGRect(x: 43.5 - 8, y: 13 - 8, width: 16, height: 16)), with: .color(hat))
-                hatCtx.fill(CheffyIconGeometry.band, with: .color(hat))
-                // Zap fold accent — the signature feature.
-                hatCtx.fill(CheffyIconGeometry.zap, with: .color(Self.bolt))
-                hatCtx.stroke(CheffyIconGeometry.zap, with: .color(Self.boltEdge), lineWidth: 0.8)
-            }
-
-            // Eyes.
-            if g.eyeStyle == .happy {
-                let stroke = StrokeStyle(lineWidth: 2.5, lineCap: .round)
-                context.stroke(CheffyIconGeometry.happyLeftEye, with: .color(Self.ink), style: stroke)
-                context.stroke(CheffyIconGeometry.happyRightEye, with: .color(Self.ink), style: stroke)
+            let line = StrokeStyle(lineWidth: 2.8, lineCap: .round)
+            context.fill(CheffyIconGeometry.leftEye, with: .color(Self.ink))
+            if concerned {
+                context.fill(CheffyIconGeometry.rightEye, with: .color(Self.ink))
+                context.stroke(CheffyIconGeometry.frown, with: .color(Self.ink), style: line)
             } else {
-                let r: CGFloat
-                switch g.eyeStyle {
-                case .wide: r = 3.9
-                case .small: r = 2.8
-                default: r = 3.3 // round, up
-                }
-                let dy: CGFloat = g.eyeStyle == .up ? -0.8 : 0
-                for cx in [CheffyIconGeometry.leftEye, CheffyIconGeometry.rightEye] {
-                    let cy = CheffyIconGeometry.eyeY + dy
-                    context.fill(Path(ellipseIn: CGRect(x: cx - r, y: cy - r, width: 2 * r, height: 2 * r)), with: .color(Self.ink))
-                    let hr = r * 0.32
-                    context.fill(
-                        Path(ellipseIn: CGRect(x: cx + 1.1 - hr, y: cy - 1.1 - hr, width: 2 * hr, height: 2 * hr)),
-                        with: .color(.white)
-                    )
-                }
-            }
-
-            // Brow + mouth.
-            context.stroke(g.brow, with: .color(Self.ink), style: StrokeStyle(lineWidth: 1.9, lineCap: .round))
-            if g.mouthFilled {
-                context.fill(g.mouth, with: .color(Self.ink))
-            } else {
-                context.stroke(g.mouth, with: .color(Self.ink), style: StrokeStyle(lineWidth: 2, lineCap: .round))
+                context.stroke(CheffyIconGeometry.wink, with: .color(Self.ink), style: line)
+                context.stroke(CheffyIconGeometry.smile, with: .color(Self.ink), style: line)
             }
         }
         .frame(width: size, height: size)
@@ -80,66 +51,46 @@ struct CheffyIcon: View {
     }
 }
 
-/// The web SVG geometry, parsed once. Mirrors the web `CheffyIcon`
-/// expression switch (eyes/brow/mouth per mood) and Android `CheffyIcon.kt`.
+/// The web SVG geometry, parsed once. Same coordinates as the web
+/// `CheffyIcon.svelte` and Android `CheffyIcon.kt`; the crown's arcs are
+/// written as cubic curves because `SvgPath` has no arc command.
 nonisolated enum CheffyIconGeometry {
-    enum EyeStyle { case round, wide, small, happy, up }
-
-    struct Geometry {
-        let eyeStyle: EyeStyle
-        let mouth: Path
-        let mouthFilled: Bool
-        let brow: Path
-    }
-
-    static let leftEye: CGFloat = 25.6
-    static let rightEye: CGFloat = 38.6
-    static let eyeY: CGFloat = 39
-
-    static let face = SvgPath.parse(
-        "M32 22.5 C19.8 22.5 13 30.5 13 39.5 C13 50.2 21.2 56.5 32 56.5 C42.8 56.5 51 50.2 51 39.5 C51 30.5 44.2 22.5 32 22.5 Z"
+    static let head = SvgPath.parse(
+        "M14 45.3 C14 37.84 20.04 31.8 27.5 31.8 H36.5 " +
+            "C43.96 31.8 50 37.84 50 45.3 V46.3 C50 53.76 43.96 59.8 36.5 59.8 " +
+            "H27.5 C20.04 59.8 14 53.76 14 46.3 Z"
     )
-    static let band = SvgPath.parse(
-        "M16.5 18 L47.5 18 Q49 18 49 20.5 L49 23.5 Q49 25.5 47 25.5 L17 25.5 Q15 25.5 15 23.5 L15 20.5 Q15 18 16.5 18 Z"
+    static let band = SvgPath.parse("M17 25.8 H47 V32.6 H17 Z")
+    static let crown = SvgPath.parse(
+        "M15.63 26.6 C11.76 24.52 10.15 19.81 11.93 15.79 " +
+            "C13.72 11.78 18.29 9.81 22.43 11.29 C23.71 7.07 27.59 4.19 32 4.19 " +
+            "C36.41 4.19 40.29 7.07 41.57 11.29 " +
+            "C45.71 9.81 50.28 11.78 52.07 15.79 " +
+            "C53.85 19.81 52.24 24.52 48.37 26.6 Z"
     )
-    static let zap = SvgPath.parse("M46 6 L40.4 14.5 L45 14.5 L39.4 23.5 L52 11.5 L46.4 11.5 L50.4 6 Z")
-    static let happyLeftEye = SvgPath.parse("M22.6 40 Q25.6 36.4 28.6 40")
-    static let happyRightEye = SvgPath.parse("M35.6 40 Q38.6 36.4 41.6 40")
+    static let brim = SvgPath.parse("M17 33.7 H47")
 
-    static func geometry(for expression: Cheffy.Expression) -> Geometry {
-        switch expression {
-        case .happy:
-            return Geometry(
-                eyeStyle: .happy, mouth: SvgPath.parse("M26.8 45.6 Q32.7 51.8 38.4 45.8"),
-                mouthFilled: false, brow: SvgPath.parse("M35.4 32.6 Q38.6 30.8 41.8 32.2")
-            )
-        case .thinking:
-            return Geometry(
-                eyeStyle: .up, mouth: SvgPath.parse("M30.4 48.4 Q33.2 47.2 35.8 48.8"),
-                mouthFilled: false, brow: SvgPath.parse("M35.2 31.2 Q38.8 29.5 42.2 31.0")
-            )
-        case .excited:
-            return Geometry(
-                eyeStyle: .wide, mouth: SvgPath.parse("M27.4 45.2 Q32.5 53.0 37.6 45.2 Z"),
-                mouthFilled: true, brow: SvgPath.parse("M35.2 31.4 Q38.6 29.6 42.0 31.2")
-            )
-        case .concerned:
-            return Geometry(
-                eyeStyle: .small, mouth: SvgPath.parse("M28.8 49.0 Q32.5 46.4 36.2 49.0"),
-                mouthFilled: false, brow: SvgPath.parse("M35.4 31.0 Q38.4 32.2 41.8 30.6")
-            )
-        case .cooking:
-            return Geometry(
-                eyeStyle: .small, mouth: SvgPath.parse("M28.0 46.0 Q32.6 51.2 37.0 46.0"),
-                mouthFilled: false, brow: SvgPath.parse("M35.4 32.2 Q38.6 30.5 41.8 31.8")
-            )
-        case .neutral:
-            return Geometry(
-                eyeStyle: .round, mouth: SvgPath.parse("M28.6 46.4 Q33.0 49.8 36.8 46.4"),
-                mouthFilled: false, brow: SvgPath.parse("M35.6 33.0 Q38.6 31.3 41.6 32.6")
-            )
-        }
-    }
+    /// The brand mark's bolt (382×382 space), drawn 24 units tall and 15%
+    /// wider than the logo so it stays readable at small sizes.
+    static let bolt = SvgPath.parse(
+        "M256.47 170.22C255.44 168.04 253.31 166.69 250.9 166.69H208.99L208.79 166.43" +
+            "L225.04 103.91C225.78 101.04 224.51 98.2101 221.87 96.8701" +
+            "C219.23 95.5301 216.2 96.1601 214.32 98.4501L125.94 206.16" +
+            "C124.41 208.02 124.1 210.53 125.13 212.7C126.16 214.88 128.29 216.23 130.7 216.23" +
+            "H172.61L172.81 216.49L156.56 279.01C155.82 281.88 157.09 284.71 159.73 286.05" +
+            "C160.65 286.52 161.62 286.75 162.57 286.75C164.34 286.75 166.06 285.96 167.28 284.47" +
+            "L255.66 176.76C257.19 174.9 257.5 172.39 256.47 170.22Z"
+    ).applying(
+        CGAffineTransform(translationX: 32, y: 18.4)
+            .scaledBy(x: 0.1447, y: 0.1258)
+            .translatedBy(x: -190.8, y: -191.4)
+    )
+
+    static let leftEye = Path(ellipseIn: CGRect(x: 24.4 - 2.8, y: 42.6 - 2.8, width: 5.6, height: 5.6))
+    static let rightEye = Path(ellipseIn: CGRect(x: 39.6 - 2.8, y: 42.6 - 2.8, width: 5.6, height: 5.6))
+    static let wink = SvgPath.parse("M36 43.8 Q39.6 39.8 43.2 43.8")
+    static let smile = SvgPath.parse("M27.4 51 Q32 56 36.6 51")
+    static let frown = SvgPath.parse("M27.4 54 Q32 49.4 36.6 54")
 }
 
 /// Minimal SVG path-data parser — the absolute `M L H V C Q Z` subset the

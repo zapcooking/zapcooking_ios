@@ -1,12 +1,12 @@
 import Foundation
 
 /// Day keys in ISO order (contract rule 3).
-nonisolated enum MealPlanDayKey: String, CaseIterable {
+nonisolated enum MealPlanDayKey: String, CaseIterable, Codable {
     case mon, tue, wed, thu, fri, sat, sun
 }
 
 /// Meal slots (contract rule 4).
-nonisolated enum MealSlotKey: String, CaseIterable {
+nonisolated enum MealSlotKey: String, CaseIterable, Codable {
     case breakfast, lunch, dinner, snack
 }
 
