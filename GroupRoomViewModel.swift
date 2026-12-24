@@ -13,7 +13,7 @@ final class GroupRoomViewModel: EmojiComposing {
     let groupId: String
 
     @ObservationIgnored let repository: GroupRepository
-    @ObservationIgnored private let pool = GroupRelayPool.shared
+    @ObservationIgnored private let pool: GroupRelayPool
 
     var messageText: String = ""
     /// Custom-emoji `:shortcode` autocomplete state (EmojiComposing); `draft`
@@ -29,11 +29,13 @@ final class GroupRoomViewModel: EmojiComposing {
     var replyTarget: GroupMessage?
     var relayError: String?
 
-    init(keypair: Keypair, relayUrl: String, groupId: String, repository: GroupRepository) {
+    init(keypair: Keypair, relayUrl: String, groupId: String, repository: GroupRepository,
+         pool: GroupRelayPool = .shared) {
         self.keypair = keypair
         self.relayUrl = relayUrl
         self.groupId = groupId
         self.repository = repository
+        self.pool = pool
     }
 
     var room: GroupRoom? {
