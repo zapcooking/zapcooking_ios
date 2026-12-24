@@ -30,6 +30,8 @@ enum MealPlanUnsent {
 
     /// A save that was sent but never confirmed. A relay may have it after all.
     nonisolated struct Sent: Codable, Equatable {
+        /// The signed event's id, which is how it's recognized when a relay has it.
+        var id: String
         var createdAt: Int
         var plan: MealPlanJSON.Object
     }
@@ -49,6 +51,15 @@ enum MealPlanUnsent {
 
     static func exists(_ pubkey: String, defaults: UserDefaults = .standard) -> Bool {
         defaults.data(forKey: key(pubkey)) != nil
+    }
+
+    /// Before logging out deletes it: is there anything, and can it be saved first?
+    static func state(
+        _ pubkey: String, defaults: UserDefaults = .standard, keychain: KeychainItems = .live
+    ) -> PlannerSession.Unsent {
+        guard exists(pubkey, defaults: defaults) else { return .none }
+        let weeks = try? load(pubkey, defaults: defaults, keychain: keychain)
+        return weeks?.isEmpty == false ? .unsaved : .unopened
     }
 
     /// Throws `Unreadable` when it may work later. An entry that can never be read

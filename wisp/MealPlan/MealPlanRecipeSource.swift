@@ -3,7 +3,8 @@ import Foundation
 /// The recipes found for one request.
 struct MealPlanRecipes {
     var candidates: [MealPlanCandidate] = []
-    /// Places that couldn't be read: no relay answered, and the device had nothing.
+    /// Places that couldn't be read: no relay answered, and the device had nothing. Also
+    /// the saved recipes, when time ran out before all of them were found or answered for.
     var failed: Set<MealPlanGeneration.Source> = []
 }
 
@@ -20,6 +21,9 @@ struct MealPlanRecipeSource {
     static let savedAtOnce = 8
     /// The longest one wait may take.
     static let wait: TimeInterval = 8
+    /// The longest the whole load may take. Finding the relays and the saved lists takes
+    /// one `wait` at most, so there is always time left for the recipes.
+    static let wholeWait: TimeInterval = 16
 
     /// What's known about the account's saved lists.
     struct SavedLists {
@@ -62,14 +66,18 @@ struct MealPlanRecipeSource {
     var env = Environment()
 
     func load(_ source: MealPlanGeneration.Source, pubkey: String) async -> MealPlanRecipes {
-        let relays = await relays(pubkey)
+        let deadline = env.clock.now() + Self.wholeWait
+        // At the same time, so a slow relay costs one wait and not two.
+        async let foundRelays = relays(pubkey)
+        async let foundLists = source == .saved || source == .all ? savedLists(pubkey) : nil
+        let (relays, lists) = await (foundRelays, foundLists)
         switch source {
         case .myRecipes: return await mine(pubkey, relays)
-        case .saved: return await saved(pubkey, relays)
+        case .saved: return await saved(pubkey, lists, relays, until: deadline)
         case .explore: return await explore(relays)
         case .all:
             async let mine = mine(pubkey, relays)
-            async let saved = saved(pubkey, relays)
+            async let saved = saved(pubkey, lists, relays, until: deadline)
             async let explore = explore(relays)
             let all = await [mine, saved, explore]
             return MealPlanRecipes(
@@ -118,8 +126,12 @@ struct MealPlanRecipeSource {
         return MealPlanRecipes(candidates: candidates, failed: candidates.isEmpty && noAnswer ? [source] : [])
     }
 
-    private func saved(_ pubkey: String, _ relays: PlannerRelays) async -> MealPlanRecipes {
-        guard let lists = await savedLists(pubkey) else { return MealPlanRecipes(failed: [.saved]) }
+    /// Asks for a few recipes at a time, until `deadline`. Then it goes on with the ones
+    /// that arrived.
+    private func saved(
+        _ pubkey: String, _ lists: [RecipeBookmarkRepository.CookbookList]?, _ relays: PlannerRelays, until deadline: TimeInterval
+    ) async -> MealPlanRecipes {
+        guard let lists else { return MealPlanRecipes(failed: [.saved]) }
         let addresses = RecipePickerLogic.savedAddresses(lists, by: pubkey).filter(MealPlanGeneration.isRecipeAddress)
 
         var found: [String: NostrEvent] = [:]
@@ -130,26 +142,39 @@ struct MealPlanRecipeSource {
         let hadSome = !found.isEmpty
 
         var answered = false
+        var outOfTime = false
         let missing = Array(addresses.filter { found[$0] == nil }.prefix(Self.savedLimit))
+        // Not found, and not enough relays said it isn't there.
+        var unknown = Set(missing)
         for start in stride(from: 0, to: missing.count, by: Self.savedAtOnce) {
             if Task.isCancelled { return MealPlanRecipes() }
+            let left = deadline - env.clock.now()
+            // Too short for a relay to answer.
+            guard left >= RelayReader.Timing.poll * 2 else {
+                outOfTime = true
+                break
+            }
             let asked = Array(missing[start..<min(start + Self.savedAtOnce, missing.count)])
             let filters = asked.compactMap { RecipeBookmarkRepository.parseCoordinate($0) }.map {
                 RecipeFormats.primary.coordinateFilter(author: $0.pubkey, dTag: $0.dTag)
             }
             let reads = await env.reader.read(
-                asked, prefix: "cheffy-saved", filters: filters, relays: relays, limit: Self.wait,
+                asked, prefix: "cheffy-saved", filters: filters, relays: relays, limit: min(Self.wait, left),
                 item: { RecipeRepository.coordinate($0) }
             )
-            for (address, read) in reads { found[address] = usable(read.events).first }
+            for (address, read) in reads {
+                found[address] = usable(read.events).first
+                if read.complete || !read.events.isEmpty { unknown.remove(address) }
+            }
+            // This group got less time than the others.
+            if left < Self.wait, asked.contains(where: unknown.contains) { outOfTime = true }
             // Nobody there, so asking for the rest would only take longer.
             guard reads.values.contains(where: { !$0.finished.isEmpty || !$0.events.isEmpty }) else { break }
             answered = true
         }
         let candidates = await MealPlanCandidate.make(addresses.compactMap { found[$0] })
-        return MealPlanRecipes(
-            candidates: candidates, failed: !missing.isEmpty && !answered && !hadSome ? [.saved] : []
-        )
+        let noAnswer = !missing.isEmpty && !answered && !hadSome
+        return MealPlanRecipes(candidates: candidates, failed: noAnswer || outOfTime ? [.saved] : [])
     }
 
     /// The account's saved lists, or nil when they couldn't be loaded.
