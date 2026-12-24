@@ -405,14 +405,50 @@ struct PlannerKeepChangesTests {
         }
     }
 
-    @Test("A version made by a newer app isn't replaced because the phone's own save hides it")
-    func hiddenReadOnly() async throws {
-        let (world, _, store, a, _) = try await hidden(sameMeal: true, change: { $0["schemaVersion"] = .int(2) })
+    /// Issue #351. A version made by a newer app, or one that can't be read.
+    @Test("A version that can't be used here isn't replaced, though the phone's own save hides it",
+          arguments: [true, false], [true, false])
+    func hiddenUnusable(readOnly: Bool, reopened: Bool) async throws {
+        let (world, me, first, a, b) = try await hidden(
+            sameMeal: true, change: { if readOnly { $0["schemaVersion"] = .int(2) } }
+        )
+        var store = first
+        let own = try #require(world.published.first)
+        if !readOnly { world.put(try await world.raw(me, at: own.createdAt - 5, "[]"), on: [b.url]) }
+        let web = try #require(b.records.last)
         a.reading = .answers
-        await world.time.finish { await store.sendUnsent() }
+        await world.time.finish { [store] in await store.sendUnsent() }
         #expect(store.droppedChange == [week])
-        #expect(store.weeks[week]?.plan?.text(.mon, .dinner) == "Web")
+
+        if reopened {
+            store.end()
+            store = world.store(me)
+            await world.time.finish { [store] in await store.load() }
+            await world.time.run(until: { [store] in store.unsaved[week] == .blocked })
+        } else {
+            await world.time.finish { [store] in await store.refresh() }
+        }
+        if readOnly {
+            #expect(store.weeks[week]?.plan?.text(.mon, .dinner) == "Web")
+        } else {
+            #expect(store.weeks[week] == .decryptFailed(MealPlanSchema.malformedMessage))
+        }
+        #expect(!store.canEdit(week))
+        #expect(!store.edit(week, .text(.fri, .dinner, "Late")))
+        await world.time.run(30)
         #expect(world.publishAttempts == 1)
+        #expect(world.device[me.pubkey]?[week]?.id == web.id)
+        #expect(store.unsaved[week] == .blocked && world.kept[me.pubkey] != nil)
+
+        // The web makes it usable again, so the change that was kept can still be saved.
+        world.put(try await world.record(
+            me, at: own.createdAt + 10, .text(.mon, .dinner, "Web"), .text(.tue, .lunch, "Web lunch")
+        ), on: [b.url])
+        await world.time.finish { [store] in await store.refresh() }
+        #expect(store.conflicts[week]?.spots == [monDinner])
+        #expect(store.droppedChange.isEmpty)
+        await world.time.finish { [store] in await store.keepMine(week) }
+        try await expectBoth(world, me, store, monday: "Phone")
     }
 
     @Test("Another device's own change isn't undone because an older save here never arrived")

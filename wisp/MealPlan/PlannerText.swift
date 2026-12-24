@@ -134,15 +134,16 @@ nonisolated struct PlannerNotice: Identifiable, Equatable {
         visible: String, unsaved: [String: PlannerUnsaved], dropped: Set<String>, refreshFailed: Set<String>,
         conflicts: [String: PlannerConflict] = [:]
     ) -> [PlannerNotice] {
-        let weeks = Set(unsaved.keys).union(dropped).union(refreshFailed.contains(visible) ? [visible] : [])
+        let weeks = Set(unsaved.keys).union(refreshFailed.contains(visible) ? [visible] : [])
         return weeks.sorted { ($0 == visible ? "" : $0) < ($1 == visible ? "" : $1) }.compactMap { week in
             let kind: Kind
             switch unsaved[week] {
             case .failed: kind = .saveFailed
             case .signerRefused: kind = .signerRefused
             case .conflict: kind = .conflict
-            case .saving: return nil
-            case nil: kind = dropped.contains(week) ? .dropped : .refreshFailed
+            case .blocked where dropped.contains(week): kind = .dropped
+            case .blocked, .saving: return nil
+            case nil: kind = .refreshFailed
             }
             return PlannerNotice(
                 kind: kind, weekId: week, weekLabel: week == visible ? nil : MealPlanWeek.displayRange(week),

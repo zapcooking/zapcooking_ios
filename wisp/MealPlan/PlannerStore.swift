@@ -14,6 +14,9 @@ nonisolated enum PlannerUnsaved: Equatable {
     /// The same meal or note was changed somewhere else too. Waits for the cook to
     /// choose (`PlannerStore.conflicts`).
     case conflict
+    /// The newest version from another device can't be used here: it can't be read, or a
+    /// newer app made it. The changes are kept, and tried again as after `failed`.
+    case blocked
 }
 
 /// Meals and notes that were changed both here and somewhere else.
@@ -99,8 +102,7 @@ final class PlannerStore {
     private(set) var weeks: [String: PlannerWeekState] = [:]
     /// Weeks with changes that aren't saved yet.
     private(set) var unsaved: [String: PlannerUnsaved] = [:]
-    /// Weeks whose last change was dropped, because a newer version turned up that
-    /// can't be edited here.
+    /// Blocked weeks (`PlannerUnsaved.blocked`) whose notice the cook hasn't closed.
     private(set) var droppedChange: Set<String> = []
     /// Weeks where the cook has to choose a version before anything is saved.
     private(set) var conflicts: [String: PlannerConflict] = [:]
@@ -121,12 +123,18 @@ final class PlannerStore {
         let plan: MealPlan
     }
 
+    /// A version from another device that can't be used here, and how it's shown.
+    private struct Blocker {
+        let event: NostrEvent
+        let state: PlannerWeekState
+    }
+
     private enum SaveResult {
         /// `through`: the last edit it includes.
         case saved(MealPlan, NostrEvent?, through: Int)
         case conflict(Newer, [PlannerSpot])
-        /// The newest version can't be edited here.
-        case dropped
+        /// The newest version can't be used here.
+        case blocked(Blocker)
         case failed(PlannerUnsaved)
     }
 
@@ -137,6 +145,9 @@ final class PlannerStore {
     @ObservationIgnored private var edits: [String: [Pending]] = [:]
     @ObservationIgnored private var lastEditId = 0
     @ObservationIgnored private var newer: [String: Newer] = [:]
+    /// Shown in place of the week with its changes. Not kept on the phone: after a restart
+    /// the next save finds it again.
+    @ObservationIgnored private var blockers: [String: Blocker] = [:]
     /// Saves of each week that no relay confirmed.
     @ObservationIgnored private var sent: [String: [MealPlanUnsent.Sent]] = [:]
     /// True once what an earlier run left behind was read.
@@ -194,7 +205,7 @@ final class PlannerStore {
         }
     }
 
-    /// The cook has read that their last change to this week wasn't saved.
+    /// The cook has read that their last change to this week wasn't saved. It's still kept.
     func dismissDropped(_ weekId: String) { droppedChange.remove(weekId) }
 
     private func load(_ weekIds: [String], force: Bool) async {
@@ -307,7 +318,9 @@ final class PlannerStore {
     private func show(_ week: String) {
         guard let state = saved[week] else { return }
         let pending = edits[week] ?? []
-        if let conflict = conflicts[week], let newer = newer[week] {
+        if let blocker = blockers[week] {
+            weeks[week] = blocker.state
+        } else if let conflict = conflicts[week], let newer = newer[week] {
             // Each choice as it would leave the week, with what's kept from both.
             let shown = pending.filter { !conflict.showingOther || !conflict.spots.contains($0.edit.spot) }
             weeks[week] = .loaded(shown.reduce(newer.plan) { $1.edit.apply(to: $0) })
@@ -429,6 +442,12 @@ final class PlannerStore {
         unsaved[week] = nil
         conflicts[week] = nil
         newer[week] = nil
+        unblock(week)
+    }
+
+    private func unblock(_ week: String) {
+        blockers[week] = nil
+        droppedChange.remove(week)
     }
 
     // MARK: - Editing
@@ -511,6 +530,8 @@ final class PlannerStore {
         unsaved.removeAll()
         conflicts.removeAll()
         newer.removeAll()
+        blockers.removeAll()
+        droppedChange.removeAll()
     }
 
     /// `tapped`: the cook tapped Try again, so a relay that was silent last time no
@@ -531,6 +552,7 @@ final class PlannerStore {
         var tapped = tapped
         while isActive, edits[week] != nil {
             let started = lastEdit(week)
+            let wasTapped = tapped
             unsaved[week] = .saving
             let result = await save(week, tapped: tapped)
             tapped = false
@@ -554,9 +576,17 @@ final class PlannerStore {
                 keepUnsent()
                 show(week)
                 return
-            case .dropped:
-                clearEdits(week)
-                droppedChange.insert(week)
+            case .blocked(let blocker):
+                // The changes stay, with what they were made on. Forgetting them would also
+                // forget this phone's unconfirmed saves, and one of those could then take
+                // the place of the version that can't be used.
+                if wasTapped || blockers[week]?.event.id != blocker.event.id { droppedChange.insert(week) }
+                blockers[week] = blocker
+                unsaved[week] = .blocked
+                keepUnsent()
+                show(week)
+                if lastEdit(week) == started { return }
+                continue
             case .failed(let reason):
                 unsaved[week] = reason
                 keepUnsent()
@@ -591,15 +621,12 @@ final class PlannerStore {
             guard let result else { return .failed(.signerRefused) }
             switch result {
             case .decryptFailed(let error):
-                records[week] = version
-                saved[week] = .decryptFailed(error)
-                return .dropped
+                return .blocked(Blocker(event: version, state: .decryptFailed(error)))
             case .ok(let plan):
                 if plan.isReadOnly {
-                    records[week] = version
-                    saved[week] = .loaded(plan)
-                    return .dropped
+                    return .blocked(Blocker(event: version, state: .loaded(plan)))
                 }
+                unblock(week)
                 let outcomes = self.outcomes(week, base: base, newer: plan)
                 let restores = PlannerCombine.restores(
                     base: base, edits: (edits[week] ?? []).map(\.edit), newer: plan,

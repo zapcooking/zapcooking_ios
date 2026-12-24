@@ -222,6 +222,38 @@ struct UnsavedLogoutTests {
         #expect(logouts == 0 && world.publishAttempts == 0)
     }
 
+    /// Issue #351. They count as not saved, whichever way the save ends.
+    @Test("The other device's version can't be used here: the cook stays signed in and the change is kept",
+          arguments: [true, false], [true, false])
+    func blockedIsNotSaved(readOnly: Bool, byItself: Bool) async throws {
+        let world = PlannerWorld(), me = try world.account()
+        let session = session(world)
+        let store = try await changedOffline(world, session, me)
+        world.put(readOnly
+            ? try await world.record(me, at: 200, .text(.mon, .dinner, "Web")) { $0["schemaVersion"] = .int(2) }
+            : try await world.raw(me, at: 200, "[]"))
+        setReading(world, .answers)
+        var logouts = 0
+        let question = try #require(UnsavedLogout(.live(me, session: session)) { logouts += 1 })
+        if byItself {
+            await world.time.finish { await store.flush() }
+            question.recheck()
+            #expect(question.step == .ask)
+        } else {
+            await world.time.finish { await question.save() }
+            #expect(question.step == .failed)
+        }
+        #expect(store.unsaved[week] == .blocked)
+        #expect(session.unsent(me.pubkey) == .unsaved)
+        #expect(logouts == 0 && world.publishAttempts == 0)
+        #expect(world.kept[me.pubkey] != nil)
+        // The cook can still choose to delete it.
+        question.leave()
+        #expect(logouts == 1)
+        await world.time.run(30)
+        #expect(world.publishAttempts == 0)
+    }
+
     @Test("Only the account that's leaving counts")
     func eachAccountsOwn() async throws {
         let world = PlannerWorld(), a = try world.account(), b = try world.account()
