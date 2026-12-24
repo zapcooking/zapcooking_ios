@@ -380,7 +380,7 @@ struct PlannerKeepChangesTests {
 
     @MainActor final class Connection { var isBack: () -> Void = {} }
 
-    private func session(_ world: PlannerWorld, isOn: Bool = true, connection: Connection = Connection()) -> PlannerSession {
+    private func session(_ world: PlannerWorld, isOn: Bool = true, connection: Connection? = nil) -> PlannerSession {
         PlannerSession(hooks: .init(
             makeStore: { world.store($0) },
             isSignedIn: { world.signedIn.contains($0) },
@@ -388,7 +388,7 @@ struct PlannerKeepChangesTests {
             keepRunning: { {} },
             isOn: { isOn },
             hasUnsent: { world.kept[$0] != nil },
-            watchConnection: { connection.isBack = $0 }
+            watchConnection: { connection?.isBack = $0 }
         ))
     }
 
