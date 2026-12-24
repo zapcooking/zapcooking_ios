@@ -123,6 +123,7 @@ final class LogoutQuestionUITests: XCTestCase {
     func testUnsaved_largestText() {
         let app = askUnsaved("unsaved", ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"])
         shoot("logout-unsaved-largest-text-top")
+        XCTAssertGreaterThan(element(app, "unsaved-logout-text").frame.height, 100, "the text grows too, not only the buttons")
         let save = element(app, "unsaved-logout-save"), leave = element(app, "unsaved-logout-leave")
         for _ in 0..<20 where !leave.isHittable { app.swipeUp(velocity: .slow) }
         shoot("logout-unsaved-largest-text-end")

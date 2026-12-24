@@ -31,8 +31,9 @@ final class UnsavedLogout: Identifiable {
         /// already running finishes.
         var waiting: @MainActor () -> Int
 
-        static func live(_ keypair: Keypair, session: PlannerSession = .shared) -> Source {
-            Source(
+        static func live(_ keypair: Keypair, session: PlannerSession? = nil) -> Source {
+            let session = session ?? .shared
+            return Source(
                 left: { session.unsent(keypair.pubkey) },
                 save: { await session.saveAll(for: keypair) },
                 end: { session.end(keypair.pubkey) },

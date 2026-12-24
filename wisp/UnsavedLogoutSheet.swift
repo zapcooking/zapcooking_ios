@@ -31,7 +31,7 @@ struct UnsavedLogoutSheet: View {
                     .accessibilityIdentifier("unsaved-logout-reminders")
                 buttons.padding(.top, 8)
             }
-            .font(AppFont.bodyMedium)
+            .font(PlannerFont.body)
             .fixedSize(horizontal: false, vertical: true)
             .padding(20)
             .frame(maxWidth: 640, alignment: .leading)
