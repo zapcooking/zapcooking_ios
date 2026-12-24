@@ -421,7 +421,7 @@ struct RecipeDetailView: View {
                         .padding(.horizontal, 16)
                         .padding(.vertical, 8)
                     engagementBar(event)
-                    if FeatureFlags.recipeCommentsEnabled { commentsSection }
+                    if FeatureFlags.recipeCommentsEnabled { commentsSection(event) }
                     Spacer().frame(height: 32)
                 }
             }
@@ -465,10 +465,10 @@ struct RecipeDetailView: View {
         }
     }
 
-    private var commentsSection: some View {
+    private func commentsSection(_ event: NostrEvent) -> some View {
         RecipeCommentsSection(
             viewModel: comments,
-            canWrite: !activeUserIsWatchOnly,
+            onWrite: activeUserIsWatchOnly ? nil : { composePresenter?.openReply(parent: event, root: nil) },
             onProfileTap: { path.append(ProfileRoute(pubkey: $0)) },
             onNoteTap: { path.append(ThreadRoute(eventId: $0, authorPubkey: $1)) },
             onHashtagTap: { path.append(HashtagFeedRoute(tag: $0)) },

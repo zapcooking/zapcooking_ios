@@ -5,6 +5,7 @@ import SwiftUI
 /// which need Seth's approval before `FeatureFlags.recipeCommentsEnabled` goes on.
 nonisolated enum RecipeCommentsText {
     static let title = "Comments"
+    static let write = "Write a comment..."
     static let none = "No comments yet. Be the first to comment!"
     /// For someone who can't write one.
     static let noneReadOnly = "No comments yet."
@@ -18,7 +19,8 @@ nonisolated enum RecipeCommentsText {
 /// thread draws only what's on screen.
 struct RecipeCommentsSection: View {
     let viewModel: RecipeCommentsViewModel
-    let canWrite: Bool
+    /// Nil for someone who can't write one.
+    let onWrite: (() -> Void)?
     let onProfileTap: (String) -> Void
     let onNoteTap: (_ eventId: String, _ author: String) -> Void
     let onHashtagTap: (String) -> Void
@@ -35,6 +37,23 @@ struct RecipeCommentsSection: View {
             .accessibilityIdentifier("recipe-comments-title")
             .padding(.horizontal, 16)
             .padding(.vertical, 8)
+
+        if let onWrite {
+            Button(action: onWrite) {
+                Text(RecipeCommentsText.write)
+                    .font(AppFont.bodyMedium)
+                    .foregroundStyle(Color.wispOnSurfaceVariant)
+                    .multilineTextAlignment(.leading)
+                    .padding(12)
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    .background(Color.wispSurfaceVariant.opacity(0.45), in: RoundedRectangle(cornerRadius: 10))
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 8)
+            .accessibilityIdentifier("recipe-comments-write")
+        }
 
         // Comments already showing say enough, also when a refresh failed.
         if viewModel.rows.isEmpty {
@@ -66,7 +85,7 @@ struct RecipeCommentsSection: View {
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 24)
         case .loaded:
-            message(canWrite ? RecipeCommentsText.none : RecipeCommentsText.noneReadOnly)
+            message(onWrite != nil ? RecipeCommentsText.none : RecipeCommentsText.noneReadOnly)
         case .failed:
             message(RecipeCommentsText.couldNotLoad)
             Button(RecipeCommentsText.tryAgain, action: onRetry)
