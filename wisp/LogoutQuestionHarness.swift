@@ -4,14 +4,16 @@ import SwiftUI
 
 /// The real drawer for a made-up account with one saved message (and a stored
 /// phrase, for `wallet`), for the logout question
-/// (`-LogoutQuestionHarness key|wallet|signer`). Logging out here only removes what this added.
+/// (`-LogoutQuestionHarness key|wallet|signer`). `unsaved`, `unsavedFails` and `unopened` add
+/// made-up meal plan changes. Logging out here only removes what this added.
 struct LogoutQuestionHarness: View {
-    enum Scenario: String { case key, wallet, signer }
+    enum Scenario: String { case key, wallet, signer, unsaved, unsavedFails, unopened }
 
     let scenario: Scenario
     private let keypair: Keypair
     @State private var store: WalletStore
     @State private var ready = false
+    @State private var meals = HarnessMeals()
     @Environment(\.colorScheme) private var systemColorScheme
     @Environment(\.colorSchemeContrast) private var contrast
 
@@ -44,9 +46,10 @@ struct LogoutQuestionHarness: View {
         return Group {
             if ready {
                 SidebarDrawerView(profile: nil, keypair: keypair, onClose: {}, onSelectTab: { _ in },
-                                  onLogout: { Task { await cleanUp() } })
+                                  onLogout: { Task { await cleanUp() } },
+                                  unsavedMeals: { _ in meals.source(scenario) })
             } else {
-                Text("Removed")
+                Text(meals.wasSaved ? "Removed, saved" : "Removed")
             }
         }
         .environment(settings)
@@ -67,6 +70,32 @@ struct LogoutQuestionHarness: View {
         if scenario == .wallet { WalletKeychain.deleteSparkMnemonic(for: keypair.pubkey) }
         if scenario == .signer { Nip46SessionStore.delete(pubkey: keypair.pubkey) }
         ready = false
+    }
+}
+
+/// Stands in for the planner, which has its own tests.
+@Observable
+@MainActor
+private final class HarnessMeals {
+    private(set) var wasSaved = false
+
+    func source(_ scenario: LogoutQuestionHarness.Scenario) -> UnsavedLogout.Source {
+        UnsavedLogout.Source(
+            left: { [self] in
+                switch scenario {
+                case .unsaved: wasSaved ? .none : .unsaved
+                case .unsavedFails: .unsaved
+                case .unopened: .unopened
+                case .key, .wallet, .signer: .none
+                }
+            },
+            save: { [self] in
+                try? await Task.sleep(for: .seconds(3))
+                wasSaved = scenario == .unsaved
+            },
+            end: {},
+            waiting: { 0 }
+        )
     }
 }
 #endif

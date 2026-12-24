@@ -478,6 +478,16 @@ final class PlannerStore {
         for task in saves.values { await task.value }
     }
 
+    /// Like `flush`, on the cook's tap: also weeks whose signer said no.
+    func saveAll() async {
+        guard isActive, restore() else { return }
+        for week in edits.keys {
+            allowSigner(week)
+            startSave(week, tapped: true)
+        }
+        for task in saves.values { await task.value }
+    }
+
     private func startSaves() {
         for week in edits.keys where unsaved[week] != .signerRefused { startSave(week) }
     }
