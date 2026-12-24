@@ -329,6 +329,11 @@ final class PlannerStore {
             sent[week] = item.sent
             lastDate[week] = item.sent.map(\.createdAt).max()
             unsaved[week] = item.signerRefused ? .signerRefused : .failed
+            if let found = item.newer, let event = NostrEvent.fromJSON(found.record) {
+                let plan = MealPlan(json: found.plan)
+                let asks = PlannerCombine.asks(outcomes(week, base: MealPlan(json: item.base), newer: plan))
+                if !asks.isEmpty { ask(week, about: asks, in: Newer(event: event, plan: plan)) }
+            }
             show(week)
         }
         return true
@@ -342,13 +347,27 @@ final class PlannerStore {
             guard let base = saved[week]?.plan else { continue }
             weeks[week] = MealPlanUnsent.Week(
                 base: base.json, record: records[week]?.toJSON(), edits: pending.map(\.edit),
-                sent: sent[week] ?? [], signerRefused: unsaved[week] == .signerRefused
+                sent: sent[week] ?? [], signerRefused: unsaved[week] == .signerRefused,
+                newer: newer[week].map { MealPlanUnsent.Newer(record: $0.event.toJSON(), plan: $0.plan.json) }
             )
         }
         env.keepUnsent(weeks, pubkey)
     }
 
     // MARK: - Choosing a version
+
+    private func ask(_ week: String, about spots: [PlannerSpot], in version: Newer) {
+        newer[week] = version
+        conflicts[week] = PlannerConflict(spots: spots)
+        unsaved[week] = .conflict
+    }
+
+    private func outcomes(_ week: String, base: MealPlan, newer: MealPlan) -> [PlannerSpot: PlannerCombine.Outcome] {
+        PlannerCombine.outcomes(
+            base: base, edits: (edits[week] ?? []).map(\.edit), newer: newer,
+            sent: (sent[week] ?? []).map { MealPlan(json: $0.plan) }
+        )
+    }
 
     func showOther(_ week: String, _ other: Bool) {
         conflicts[week]?.showingOther = other
@@ -506,9 +525,10 @@ final class PlannerStore {
                 }
                 refreshFailed.remove(week)
             case .conflict(let version, let spots):
-                newer[week] = version
-                conflicts[week] = PlannerConflict(spots: spots)
-                unsaved[week] = .conflict
+                ask(week, about: spots, in: version)
+                // With that version: it may be gone from relays by the time the app is
+                // opened again.
+                keepUnsent()
                 show(week)
                 return
             case .dropped:
@@ -553,13 +573,10 @@ final class PlannerStore {
                     saved[week] = .loaded(plan)
                     return .dropped
                 }
-                let mine = (edits[week] ?? []).map(\.edit), unconfirmed = sent[week] ?? []
-                let outcomes = PlannerCombine.outcomes(
-                    base: base, edits: mine, newer: plan, sent: unconfirmed.map { MealPlan(json: $0.plan) }
-                )
+                let outcomes = self.outcomes(week, base: base, newer: plan)
                 let restores = PlannerCombine.restores(
-                    base: base, edits: mine, newer: plan,
-                    late: unconfirmed.filter { $0.createdAt > records[week]?.createdAt ?? 0 }
+                    base: base, edits: (edits[week] ?? []).map(\.edit), newer: plan,
+                    late: (sent[week] ?? []).filter { $0.createdAt > records[week]?.createdAt ?? 0 }
                         .map { MealPlan(json: $0.plan) }
                 )
                 // Before asking about the rest, so both versions show it and neither
@@ -567,11 +584,8 @@ final class PlannerStore {
                 edits[week]?.removeAll { outcomes[$0.edit.spot] == .newer }
                 let last = lastEdit(week)
                 edits[week]?.append(contentsOf: restores.map { Pending(id: last, edit: $0) })
-                let asks = PlannerSpot.inOrder.filter { outcomes[$0] == .ask }
-                guard asks.isEmpty else {
-                    keepUnsent()
-                    return .conflict(Newer(event: newest, plan: plan), asks)
-                }
+                let asks = PlannerCombine.asks(outcomes)
+                guard asks.isEmpty else { return .conflict(Newer(event: newest, plan: plan), asks) }
                 records[week] = newest
                 saved[week] = .loaded(plan)
                 base = plan

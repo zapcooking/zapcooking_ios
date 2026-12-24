@@ -75,6 +75,11 @@ nonisolated enum PlannerCombine {
         return outcomes
     }
 
+    /// What the cook has to choose about, in the order it's on screen.
+    static func asks(_ outcomes: [PlannerSpot: Outcome]) -> [PlannerSpot] {
+        PlannerSpot.inOrder.filter { outcomes[$0] == .ask }
+    }
+
     /// Edits that put back what `newer` undoes without anybody having changed it. An
     /// earlier save from this phone can turn up after the week moved on: it lacks what
     /// other devices saved since, and holds what the cook has decided against.

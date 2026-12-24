@@ -245,7 +245,7 @@ struct PlannerKeepChangesTests {
         #expect(try await last(world, me).text(.mon, .dinner) == "Second")
     }
 
-    enum LateSave: CaseIterable { case staysAway, whileChoosing, afterAFailedSave, builtOnElsewhere }
+    enum LateSave: CaseIterable { case staysAway, whileChoosing, closedWhileChoosing, afterAFailedSave, builtOnElsewhere }
 
     /// Relay A stored a save without answering and went away. Then the web saved on B.
     @Test("The phone's own late save doesn't undo the choice, or what another device added",
@@ -274,6 +274,16 @@ struct PlannerKeepChangesTests {
             break
         case .whileChoosing:
             a.reading = .answers
+        case .closedWhileChoosing:
+            store = world.store(me)
+            a.reading = .answers
+            await world.time.finish { await store.sendUnsent() }
+            #expect(store.conflicts[week]?.spots == [monDinner])
+            #expect(store.unsaved[week] == .conflict)
+            #expect(store.weeks[week]?.plan?.text(.mon, .dinner) == "Phone")
+            #expect(store.weeks[week]?.plan?.text(.tue, .lunch) == "Web lunch")
+            store.showOther(week, true)
+            #expect(store.weeks[week]?.plan?.text(.mon, .dinner) == "Web")
         case .afterAFailedSave:
             await world.time.finish { await (keepsMine ? store.keepMine(week) : store.useOther(week)) }
             #expect(store.unsaved[week] == .failed)
@@ -597,7 +607,8 @@ struct PlannerKeepChangesTests {
         return [week: .init(
             base: base.json, record: nil,
             edits: [.text(.tue, .lunch, "Salad"), fill, .clearSlot(.mon, .dinner), .dayNotes(.wed, "n"), .weekNotes("")],
-            sent: [.init(createdAt: 5, plan: base.json)], signerRefused: true
+            sent: [.init(createdAt: 5, plan: base.json)], signerRefused: true,
+            newer: .init(record: "{}", plan: base.json)
         )]
     }
 

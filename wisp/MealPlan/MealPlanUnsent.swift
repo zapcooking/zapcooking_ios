@@ -18,6 +18,14 @@ enum MealPlanUnsent {
         var sent: [Sent]
         /// The signer said no, so it isn't asked again until the cook taps Retry.
         var signerRefused: Bool
+        /// The version the cook is being asked about.
+        var newer: Newer?
+    }
+
+    nonisolated struct Newer: Codable, Equatable {
+        /// The signed event `plan` came from.
+        var record: String
+        var plan: MealPlanJSON.Object
     }
 
     /// A save that was sent but never confirmed. A relay may have it after all.
