@@ -1,40 +1,48 @@
 # GATE — fix/planner-keep-changes (PR #330)
 
-Based on `main` at 4d630a0. **Code frozen at f824fae.** This file is the only commit
-after it and is the HEAD commit.
+Based on `main` at 4d630a0. **Code frozen at b7cc2d2.** This file is the HEAD
+commit and the only change after it.
 
 ## Gates
 | gate | result |
 |---|---|
-| Full serial `-only-testing:wispTests` at f824fae | 2899 passed / 7 failed / 24 skipped / 2930 |
+| Full serial `-only-testing:wispTests` at b7cc2d2 | 2902 passed / 7 failed / 24 skipped / 2933 |
 | `gate.sh --parse` | PASS, all 7 failures in `KNOWN_FAILURES` |
-| `PlannerScreenUITests` at f824fae, iPhone 17 and iPad Pro 13-inch | 16 of 16 pass on each |
-| Deliberate breaks | 13 of 13 caught |
+| `PlannerScreenUITests` at b7cc2d2, iPhone 17 and iPad Pro 13-inch | 16 of 16 pass on each |
+| Deliberate breaks | 16 of 16 caught |
 | `project.pbxproj` | no diff |
 
-Xcode 27.3 (27C47), `-parallel-testing-enabled NO -skipPackagePluginValidation`. All on
-iOS 27.3, except half of the iPhone screen tests, which ran on iOS 27.2. The full suite
-and the iPad screen tests ran at the same time on two simulators.
+Xcode 27.3 (27C47), `-parallel-testing-enabled NO -skipPackagePluginValidation`. The
+iPhone screen tests ran on iOS 27.2, everything else on iOS 27.3. The full suite and both
+sets of screen tests ran at the same time on three simulators.
+
+An earlier round at f824fae passed too, but Auditor then found two ways another device's
+meals could still be lost: an edit that had lost to the newer version came back with the
+choice about another meal, and a late save from the phone replaced the whole week. Both
+are fixed and have tests, and everything here was run again after the fix.
 
 ## Deliberate breaks
-One at a time on f824fae, against `PlannerKeepChangesTests` and `PlannerSavingTests`
-(58 tests, all passing without a break).
+One at a time on b7cc2d2, against `PlannerKeepChangesTests` and `PlannerSavingTests`
+(61 tests, all passing without a break).
 
 | break | tests that fail |
 |---|---|
-| a meal changed on both sides: the phone's version wins without asking | 9 |
+| a meal changed on both sides: the phone's version wins without asking | 11 |
 | an edit isn't kept on the phone | 5 |
 | kept changes that can't be read count as none | 1 |
-| a save isn't noted before it's sent | 3 |
+| a save isn't noted before it's sent | 4 |
 | "Use the other version" drops the cook's other changes too | 1 |
-| counts as saved without a relay accepting it | 5 |
+| counts as saved without a relay accepting it | 6 |
 | a signer that said no is asked again after a restart | 1 |
-| an earlier unconfirmed save can replace the newest version | 1 |
+| an earlier unconfirmed save can replace the newest version | 2 |
 | the week can be edited before a version is chosen | 1 |
 | nothing is sent when the connection returns | 1 |
-| the version the edits were made on isn't kept | 2 |
+| the version the edits were made on isn't kept | 3 |
 | logging out leaves the changes on the phone | 1 |
 | all accounts share one entry | 1 |
+| an edit that lost to the newer version stays in the choice | 1 |
+| a late save from the phone is taken in whole | 1 |
+| any old save counts as a late one | 1 |
 
 ## Not checked
 A real device, a real signer app, live relays, VoiceOver by hand, a real loss of
