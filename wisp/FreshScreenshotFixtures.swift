@@ -198,6 +198,7 @@ nonisolated final class FreshFixtureSocket: GroupRelaySocket, @unchecked Sendabl
     }
 
     func resume() {}
+    func opened() async -> Bool { true }
 
     func send(_ text: String) {
         guard let data = text.data(using: .utf8),

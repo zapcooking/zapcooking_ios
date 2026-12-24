@@ -100,6 +100,13 @@ enum FeatureFlags {
     /// checked by hand across web, iOS and Android.
     nonisolated static let mealPlannerEnabled: Bool = false
 
+    /// Recipe comments: the thread under a recipe (kind 1111, as on zap.cooking), and
+    /// replies to a recipe going out as such a comment instead of a kind 1 note. One
+    /// switch for both, so no version sends comments it can't show. While `false` the
+    /// recipe screen, its requests and what the app publishes are as they were. Turning
+    /// it on needs Seth's approval.
+    nonisolated static let recipeCommentsEnabled: Bool = false
+
     /// Cheffy chat (Concern C-E) — member-gated `POST /api/zappy` behind
     /// NIP-98. **US storefront only (Guideline 2.1(b) / 3.1.3(b))**: App
     /// Review's inquiry of 2026-10-26 asked which paid features the app

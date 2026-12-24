@@ -104,6 +104,14 @@ final class ComposeViewModel {
     /// new id and would be scheduled twice.
     @ObservationIgnored private var heldScheduledEvent: NostrEvent?
 
+    /// Replies to a recipe go out as comments on it. Settable for tests.
+    @ObservationIgnored var recipeComments = FeatureFlags.recipeCommentsEnabled
+    @ObservationIgnored let commentSender = RecipeCommentSender()
+    /// The article at an address, if it's on this phone. Settable for tests.
+    @ObservationIgnored var storedArticle: (_ author: String, _ dTag: String) async -> NostrEvent? = {
+        await EventStore.shared.loadAddressable(kind: RecipeParser.recipeKind, author: $0, dTag: $1)
+    }
+
     static let scheduleTimePassedNotice =
         "The time you picked for this post has passed, so it's no longer scheduled. Pick a new time, or post it now."
     static let scheduleClearedForPrivateNotice =
@@ -475,8 +483,12 @@ final class ComposeViewModel {
     /// Toggle the "Private" reply state. No-op when locked (replying to a
     /// rumor that's already private) — the chain stays encrypted end-to-end.
     func togglePrivate() {
-        guard !isPrivateLocked else { return }
+        // Not while a public comment is on its way out.
+        guard !isPrivateLocked, !isCommentInFlight else { return }
         isPrivate.toggle()
+        // What was typed so far may be saved already. It would come back as a public
+        // reply the next time this composer opens.
+        if isPrivate { clearLocalAutosave() } else { scheduleLocalAutosave() }
         // A private reply is sent now or not at all: the scheduler takes no
         // gift wraps. A time left set would be silently ignored, so it goes,
         // and the composer says so.
@@ -1282,6 +1294,11 @@ final class ComposeViewModel {
         countdownStartedAt = nil
         mineTask?.cancel()
         mineTask = nil
+        if commentSender.isMining {
+            // The publish that is waiting for it clears the rest when it ends.
+            commentSender.stopMining()
+            return
+        }
         isPublishing = false
         isMining = false
         miningAttempts = 0
@@ -1345,7 +1362,14 @@ final class ComposeViewModel {
         let hasNip22RootScope = draft.tags.contains { tag in
             tag.count >= 2 && (tag[0] == "E" || tag[0] == "A" || tag[0] == "I") && !tag[1].isEmpty
         }
-        if draft.innerKind == Nip22.kindComment,
+        if recipeComments, draft.innerKind == Nip22.kindComment,
+           let recipe = Self.recipeStandIn(draftTags: draft.tags) {
+            // A comment on the recipe itself: its parent is the recipe, not a comment.
+            restoredParentRelayHint = Nip22.rootRelayHint(of: NostrEvent(
+                id: "", pubkey: "", kind: draft.innerKind, createdAt: 0, tags: draft.tags, content: "", sig: ""
+            ))
+            mode = .reply(parent: recipe, root: nil)
+        } else if draft.innerKind == Nip22.kindComment,
            hasNip22RootScope,
            let eTag = draft.tags.first(where: { $0.count >= 2 && $0[0] == "e" }) {
             let parentId = eTag[1]
@@ -1468,6 +1492,25 @@ final class ComposeViewModel {
                 mode = .quote(stub)
             }
         }
+
+        // Android saves a private reply as a draft too, marked inside its encrypted part.
+        // It has to open as private here, or it would be sent for everyone to see.
+        if case .reply = mode, draft.tags.contains(where: { $0.first == Nip37.privateReplyTag }) {
+            isPrivate = true
+        }
+    }
+
+    /// The recipe a saved comment answers, rebuilt from the comment's own tags. Unsigned:
+    /// it only says where the comment goes. Nil when the comment answers a comment.
+    private static func recipeStandIn(draftTags tags: [[String]]) -> NostrEvent? {
+        func value(_ name: String) -> String? { tags.first { $0.count >= 2 && $0[0] == name }?[1] }
+        guard value("k") == String(RecipeParser.recipeKind),
+              let address = value("a").flatMap(Nip18.parseCoordinate),
+              address.kind == RecipeParser.recipeKind else { return nil }
+        return NostrEvent(
+            id: value("e") ?? "", pubkey: address.pubkey, kind: address.kind,
+            createdAt: 0, tags: [["d", address.dTag]], content: "", sig: ""
+        )
     }
 
     /// Save the current buffer as a NIP-37 draft. Idempotent for a given
@@ -1722,6 +1765,11 @@ final class ComposeViewModel {
             return
         }
 
+        if await isUnderRecipe(tags: tags) {
+            await runRecipeComment(kind: kind, tags: tags, content: postContent)
+            return
+        }
+
         // Normal post: hand off to PostPublisher so the sheet can dismiss
         // immediately while mining + broadcasting run in the background. The
         // snapshot travels with the draft so a rejected or stopped publish can
@@ -1763,6 +1811,58 @@ final class ComposeViewModel {
         // id isn't known yet (PoW + signing happen in the publisher), and the
         // existing observers that key off `publishedEventId` don't read it.
         publishedEventId = "handed-off"
+    }
+
+    // MARK: - Recipe comments
+
+    /// The text can't be changed, or made private, while it's being sent as a comment.
+    var isCommentInFlight: Bool { isPublishing && recipeComments && nip22ReplyTags() != nil }
+
+    /// Whether this reply is a comment on the recipe itself.
+    var isRecipeReply: Bool {
+        guard recipeComments, case .reply(let parent, _) = mode else { return false }
+        return Nip22.buildRecipeCommentTags(on: parent) != nil
+    }
+
+    /// Whether these tags put the comment somewhere under a recipe. An article has the same
+    /// kind of address, so what's on the phone decides; if it isn't here, it counts as a
+    /// recipe, which only means the composer waits for a relay.
+    private func isUnderRecipe(tags: [[String]]) async -> Bool {
+        guard recipeComments, nip22ReplyTags() != nil,
+              let address = tags.first(where: { $0.count >= 2 && $0[0] == "A" }).flatMap({ Nip18.parseCoordinate($0[1]) }),
+              address.kind == RecipeParser.recipeKind else { return false }
+        if isRecipeReply { return true }
+        guard let article = await storedArticle(address.pubkey, address.dTag) else { return true }
+        return RecipeParser.isRecipe(article)
+    }
+
+    static let commentNotSentMessage = "Your comment wasn't sent. Your text is still here."
+
+    /// The sheet stays open until a relay has the comment. Until then nothing says it was
+    /// posted, and the text stays.
+    private func runRecipeComment(kind: Int, tags: [[String]], content: String) async {
+        let comment = RecipeCommentSender.Comment(
+            keypair: signingKeypair, kind: kind, tags: tags, content: content,
+            relays: await resolvePublishRelays(tags: tags), powDifficulty: powEnabled ? powDifficulty : nil
+        )
+        let outcome = await commentSender.send(comment) { [self] attempts in
+            isMining = attempts != nil
+            miningAttempts = attempts ?? 0
+        }
+        switch outcome {
+        case .stopped:
+            return
+        case .notSent:
+            lastError = Self.commentNotSentMessage
+        case .sent(let event):
+            clearLocalAutosave()
+            publishedEventId = event.id
+            Haptics.shared.pulse()
+            // Saved first, as `PostPublisher` does: who hears about it may look it up.
+            await EventStore.shared.persist([event])
+            NotificationCenter.default.post(name: .nostrEventPublished, object: nil, userInfo: ["event": event])
+            await clearDraftOnPublish()
+        }
     }
 
     /// The toast shown when the composer finishes in-sheet. A scheduled post
@@ -1905,7 +2005,7 @@ final class ComposeViewModel {
 
     /// NIP-22 tag set for this compose session, or nil when the reply isn't
     /// answering a comment (of either root form — external `I` or event
-    /// `E`/`A`). A single derivation from the same inputs (`mode`, poll /
+    /// `E`/`A`) or, with `recipeComments`, a recipe. A single derivation from the same inputs (`mode`, poll /
     /// gallery state) that both `determineKind` and `buildBaseTags` consult,
     /// so the kind and the tags can never disagree — a kind-1111 carrying
     /// NIP-10 `e`/`p` tags (or a kind-1 carrying `I`/`K`) would be malformed
@@ -1916,11 +2016,10 @@ final class ComposeViewModel {
     ) -> [[String]]? {
         guard !pollEnabled, !galleryMode else { return nil }
         guard case .reply(let parent, _) = mode else { return nil }
-        return Nip22.buildReplyTags(
-            to: parent,
-            relayHint: relayHint,
-            rootRelayHint: rootRelayHint
-        )
+        if let tags = Nip22.buildReplyTags(to: parent, relayHint: relayHint, rootRelayHint: rootRelayHint) {
+            return tags
+        }
+        return recipeComments ? Nip22.buildRecipeCommentTags(on: parent, relayHint: relayHint) : nil
     }
 
     /// Internal (not private) so `ComposeReplyKindTests` can assert the

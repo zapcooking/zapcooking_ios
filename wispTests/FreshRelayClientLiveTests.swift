@@ -118,6 +118,7 @@ nonisolated private final class RecordingSocket: GroupRelaySocket, @unchecked Se
     let owner: RecordingTransport
     init(inner: GroupRelaySocket, owner: RecordingTransport) { self.inner = inner; self.owner = owner }
     func resume() { inner.resume() }
+    func opened() async -> Bool { await inner.opened() }
     func send(_ text: String) { owner.recordSent(text); inner.send(text) }
     func receive() async throws -> String {
         let text = try await inner.receive()
