@@ -223,7 +223,7 @@ final class PlannerStore {
             return await env.reader.read(weeks: targets, author: pubkey, relays: relays, everyRelay: false)
         }
         guard isActive else { return }
-        for read in reads.values { if let event = read.event { env.keepDeviceCopy(event) } }
+        for (week, read) in reads { keepDeviceCopy(week, read) }
 
         // The visible week first: each one may need the cook's approval.
         for week in targets.filter({ $0 == currentWeekId }) + targets.filter({ $0 != currentWeekId }) {
@@ -240,7 +240,7 @@ final class PlannerStore {
     }
 
     private func take(_ read: PlannerWeekRead, for week: String) async {
-        let newest = newestRecord(week, read.event)
+        let newest = newestRecord(week, read.events)
         let confirmed = read.confirms(newest)
         // Saving checks relays first, so a week already shown can stay as it is.
         if !confirmed, isEditable(week) {
@@ -258,7 +258,7 @@ final class PlannerStore {
             state = confirmed ? .empty(MealPlanSchema.empty(weekId: week, now: env.now())) : .notConfirmed(nil)
         }
         // An edit or a save may have happened meanwhile. Saving reads the week again.
-        guard isActive, edits[week] == nil, newestRecord(week, newest)?.id == newest?.id else { return }
+        guard isActive, edits[week] == nil, newestRecord(week, read.events)?.id == newest?.id else { return }
         saved[week] = state
         records[week] = newest
         refreshFailed.remove(week)
@@ -266,9 +266,22 @@ final class PlannerStore {
     }
 
     /// The newest of what was just read, what's on the device and what's in memory.
-    private func newestRecord(_ week: String, _ event: NostrEvent?) -> NostrEvent? {
-        [event, env.deviceCopies(pubkey)[week], records[week]].compactMap { $0 }.reduce(nil) { newest, next in
-            PlannerLogic.isNewer(next, than: newest) ? next : newest
+    /// `skippingUnconfirmed` leaves out this phone's own unconfirmed saves.
+    private func newestRecord(_ week: String, _ events: [NostrEvent], skippingUnconfirmed: Bool = false) -> NostrEvent? {
+        let known = events + [env.deviceCopies(pubkey)[week], records[week]].compactMap { $0 }
+        return PlannerLogic.newest(skippingUnconfirmed ? known.filter { unconfirmedSave(week, $0) == nil } : known)
+    }
+
+    /// The plan in `event`, if it's a save from this phone that wasn't confirmed.
+    private func unconfirmedSave(_ week: String, _ event: NostrEvent) -> MealPlan? {
+        sent[week]?.first { $0.id == event.id }.map { MealPlan(json: $0.plan) }
+    }
+
+    /// Never an unconfirmed save from this phone: it could take the place of another
+    /// device's version that the cook hasn't seen yet. Its changes are kept as edits.
+    private func keepDeviceCopy(_ week: String, _ read: PlannerWeekRead) {
+        if let event = PlannerLogic.newest(read.events.filter { unconfirmedSave(week, $0) == nil }) {
+            env.keepDeviceCopy(event)
         }
     }
 
@@ -551,25 +564,29 @@ final class PlannerStore {
         guard let relays = await env.relays(pubkey), isActive else { return .failed(.failed) }
         let reads = await env.reader.read(weeks: [week], author: pubkey, relays: relays, everyRelay: true)
         guard isActive, let read = reads[week] else { return .failed(.failed) }
-        if let event = read.event { env.keepDeviceCopy(event) }
+        keepDeviceCopy(week, read)
 
-        let newest = newestRecord(week, read.event)
+        let newest = newestRecord(week, read.events)
+        // A save from this phone may have arrived without its answer. It can hide a version
+        // from another device that it doesn't include, so the edits, which are all still
+        // here, go on top of that version instead.
+        let version = newestRecord(week, read.events, skippingUnconfirmed: true)
         guard env.silentRelays(pubkey).goOn(
             week, enough: read.confirms(newest, skipping: read.silent), silent: read.silent, tapped: tapped
         ), var base = saved[week]?.plan else { return .failed(.failed) }
 
-        if let newest, newest.id != records[week]?.id {
-            let result = await open(newest, for: week)
+        if let version, version.id != records[week]?.id {
+            let result = await open(version, for: week)
             guard isActive else { return .failed(.failed) }
             guard let result else { return .failed(.signerRefused) }
             switch result {
             case .decryptFailed(let error):
-                records[week] = newest
+                records[week] = version
                 saved[week] = .decryptFailed(error)
                 return .dropped
             case .ok(let plan):
                 if plan.isReadOnly {
-                    records[week] = newest
+                    records[week] = version
                     saved[week] = .loaded(plan)
                     return .dropped
                 }
@@ -585,8 +602,8 @@ final class PlannerStore {
                 let last = lastEdit(week)
                 edits[week]?.append(contentsOf: restores.map { Pending(id: last, edit: $0) })
                 let asks = PlannerCombine.asks(outcomes)
-                guard asks.isEmpty else { return .conflict(Newer(event: newest, plan: plan), asks) }
-                records[week] = newest
+                guard asks.isEmpty else { return .conflict(Newer(event: version, plan: plan), asks) }
+                records[week] = version
                 saved[week] = .loaded(plan)
                 base = plan
                 keepUnsent()
@@ -596,8 +613,14 @@ final class PlannerStore {
 
         let last = lastEdit(week)
         let next = (edits[week] ?? []).reduce(base) { $1.edit.apply(to: $0) }
-        // Already there, for example from an earlier try whose answer never came.
-        if next == base, !mayBeReplaced(newest, by: next, week) { return .saved(base, newest, through: last) }
+        if next == base, !mayBeReplaced(version, by: next, week) { return .saved(base, version, through: last) }
+        // Already there, from an earlier try whose answer never came.
+        if let newest, let plan = unconfirmedSave(week, newest), PlannerCombine.sameContent(plan, next),
+           !mayBeReplaced(newest, by: next, week) {
+            env.keepDeviceCopy(newest)
+            opened[newest.id] = Task { .ok(plan) }
+            return .saved(plan, newest, through: last)
+        }
 
         let stamped = PlannerMutations.stampForPublish(
             next, now: env.now(), replacing: max(newest?.createdAt ?? 0, lastDate[week] ?? 0)
@@ -615,7 +638,7 @@ final class PlannerStore {
         lastDate[week] = event.createdAt
         // Before sending: if the answer is lost, or the app is closed meanwhile, this is
         // how it's recognized as the cook's own.
-        let unconfirmed = MealPlanUnsent.Sent(createdAt: stamped.updatedAt, plan: stamped.json)
+        let unconfirmed = MealPlanUnsent.Sent(id: event.id, createdAt: event.createdAt, plan: stamped.json)
         sent[week] = ((sent[week] ?? []) + [unconfirmed]).suffix(Self.sentLimit)
         keepUnsent()
 
@@ -633,5 +656,5 @@ final class PlannerStore {
 
 private extension PlannerWeekRead {
     /// No answer at all.
-    static let nothing = PlannerWeekRead(event: nil, complete: false, foundOnOwn: false, unfinished: [])
+    static let nothing = PlannerWeekRead(events: [], complete: false, foundOnOwn: false, unfinished: [])
 }
