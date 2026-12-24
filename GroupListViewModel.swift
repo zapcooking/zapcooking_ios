@@ -344,10 +344,15 @@ final class GroupListViewModel {
                 return .failure(.network)
             }
         }
+        await removeFromList(relayUrl: relayUrl, groupId: groupId)
+        return .success(())
+    }
+
+    /// Takes the room off this account's list without asking its relay, which may be gone for good.
+    func removeFromList(relayUrl: String, groupId: String) async {
         repository.removeGroup(relayUrl: relayUrl, groupId: groupId)
         await unsubscribeFromGroup(relayUrl: relayUrl, groupId: groupId)
         await publishGroupList()
-        return .success(())
     }
 
     func deleteGroup(relayUrl: String, groupId: String) async -> Result<Void, AdminError> {

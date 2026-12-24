@@ -151,6 +151,77 @@ import Testing
         await tearDown(setup)
     }
 
+    // MARK: - Removing from the list
+
+    private func roomInfo(_ setup: Setup) -> GroupRoomViewModel {
+        GroupRoomViewModel(keypair: setup.keypair, relayUrl: relay, groupId: group,
+                           repository: setup.rooms.repository, pool: setup.pool)
+    }
+
+    /// Room info after leaving failed, because the relay can't be reached.
+    private func afterAFailedLeave(_ setup: Setup) async throws -> GroupRoomViewModel {
+        let model = roomInfo(setup)
+        try #require(setup.transport.latest).opening.settle(false)
+        #expect(await model.leave(setup.rooms) == false)
+        return model
+    }
+
+    @Test func removingIsOffered_onlyAfterAFailedLeave() async throws {
+        let setup = try await setUp(openAtOnce: 0)
+        let model = roomInfo(setup)
+        #expect(!model.couldNotLeave)
+        #expect(await model.removeFromList(setup.rooms) == false)
+        #expect(roomIsThere(setup))
+
+        let leaving = Task { await model.leave(setup.rooms) }
+        #expect(await eventually { model.isLeaving })
+        #expect(!model.couldNotLeave)
+        try #require(setup.transport.latest).opening.settle(false)
+        #expect(await leaving.value == false)
+
+        #expect(model.couldNotLeave && !model.isLeaving)
+        // Not pressed: the group stays.
+        #expect(roomIsThere(setup))
+        #expect(setup.lists.count == 0)
+        await tearDown(setup)
+    }
+
+    @Test func removingIsNotOffered_whenLeavingWorks() async throws {
+        let setup = try await setUp()
+        let model = roomInfo(setup)
+        let leaving = Task { await model.leave(setup.rooms) }
+        try await answer(try #require(setup.transport.latest), accepted: true)
+
+        #expect(await leaving.value)
+        #expect(!model.couldNotLeave && !roomIsThere(setup))
+        await tearDown(setup)
+    }
+
+    @Test func removing_takesTheGroupOffTheList_withoutAskingTheRelay() async throws {
+        let setup = try await setUp(openAtOnce: 0)
+        let model = try await afterAFailedLeave(setup)
+
+        #expect(await model.removeFromList(setup.rooms))
+
+        #expect(!roomIsThere(setup))
+        #expect(setup.lists.count == 1)
+        #expect(!model.couldNotLeave)
+        #expect(!setup.transport.opened.flatMap(\.sent).contains { $0.hasPrefix("[\"EVENT\"") })
+        await tearDown(setup)
+    }
+
+    @Test func comingBackToRoomInfo_offersOnlyLeaving() async throws {
+        let setup = try await setUp(openAtOnce: 0)
+        let model = try await afterAFailedLeave(setup)
+
+        model.forgetFailedLeave()
+
+        #expect(!model.couldNotLeave)
+        #expect(await model.removeFromList(setup.rooms) == false)
+        #expect(roomIsThere(setup))
+        await tearDown(setup)
+    }
+
     // MARK: - Reactions
 
     private func withMessage(_ setup: Setup) -> GroupRoomViewModel {
