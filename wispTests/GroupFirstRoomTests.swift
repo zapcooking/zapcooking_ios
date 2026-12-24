@@ -17,11 +17,19 @@ import Testing
         let acceptsLogin: Bool
         /// How long the login takes.
         let loginTime: TimeInterval
+        /// How long a read waits for its answer.
+        let readTime: TimeInterval
 
-        init(publicRoom: Bool = true, acceptsLogin: Bool = true, loginTime: TimeInterval = 0) {
+        init(publicRoom: Bool = true, acceptsLogin: Bool = true, loginTime: TimeInterval = 0, readTime: TimeInterval = 0) {
+            self.readTime = readTime
             self.loginTime = loginTime
             self.publicRoom = publicRoom
             self.acceptsLogin = acceptsLogin
+        }
+
+        /// The kinds Pantry lets anyone read in a public room. Reactions (7) aren't among them.
+        private static func isRoomKind(_ kind: Int) -> Bool {
+            [9, 10, 11, 9021, 9022].contains(kind) || (9000...9009).contains(kind) || (39000...39009).contains(kind)
         }
 
         /// The kind of each event and whether it was accepted.
@@ -39,12 +47,15 @@ import Testing
                 }
             } else if type == "REQ", let subId = frame[1] as? String, let filter = frame[2] as? [String: Any] {
                 let kinds = filter["kinds"] as? [Int] ?? []
-                let open = kinds.allSatisfy { (39000...39009).contains($0) } || (filter["#h"] != nil && publicRoom)
-                if open || isIn {
-                    socket.feed("[\"EOSE\",\"\(subId)\"]")
-                } else {
-                    socket.feed("[\"AUTH\",\"challenge\"]")
-                    socket.feed("[\"CLOSED\",\"\(subId)\",\"auth-required: please authenticate to access group content\"]")
+                let open = kinds.allSatisfy { (39000...39009).contains($0) } || (filter["#h"] != nil && publicRoom && kinds.contains(where: Self.isRoomKind))
+                Task {
+                    if readTime > 0 { try? await Task.sleep(for: .seconds(readTime)) }
+                    if open || isIn {
+                        socket.feed("[\"EOSE\",\"\(subId)\"]")
+                    } else {
+                        socket.feed("[\"AUTH\",\"challenge\"]")
+                        socket.feed("[\"CLOSED\",\"\(subId)\",\"auth-required: please authenticate\"]")
+                    }
                 }
             } else if type == "EVENT", let event = frame[1] as? [String: Any],
                       let id = event["id"] as? String, let kind = event["kind"] as? Int {
@@ -105,9 +116,9 @@ import Testing
         await tearDown(rooms, pool)
     }
 
-    /// Reading a public room never asks for the login, so other changes have the same problem.
+    /// The room's reactions bring up the login, but a change right after connecting is faster.
     @Test func leavingAPublicRoom_waitsForTheLogin() async throws {
-        let pantry = Pantry()
+        let pantry = Pantry(loginTime: 0.2, readTime: 0.2)
         let (rooms, pool, _) = try makeRooms(pantry)
         await rooms.silentJoin(relayUrl: relay, groupId: group)
 
