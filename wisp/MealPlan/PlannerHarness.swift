@@ -12,6 +12,11 @@ struct PlannerHarness: View {
         /// Like `week`, with nothing saved, and the relays that know not answering.
         case savedFailed
         case savedEmpty
+        /// Another device changes Friday snack while the cook does.
+        case conflict
+        /// Nothing can be saved, as in `notSaved`, and unsent changes really are kept on
+        /// the phone. `reopened` is the same account later, with relays that work.
+        case closed, reopened
         /// `PlannerSection`, going to another account while the recipe picker is open.
         case switching
     }
@@ -34,8 +39,11 @@ struct PlannerHarness: View {
 
     init(scenario: Scenario) {
         self.scenario = scenario
-        let key = Schnorr.randomPrivkey()
+        // The same made-up key each time, for the account that comes back.
+        let returns = scenario == .closed || scenario == .reopened
+        let key = returns ? Data(repeating: 7, count: 32) : Schnorr.randomPrivkey()
         let pubkey = (try? Schnorr.xonlyPubkey(privkey32: key)).map(Hex.encode) ?? ""
+        if scenario == .closed { MealPlanUnsent.forget(pubkey) }
         let keypair = Keypair(privkey: Hex.encode(key), pubkey: pubkey)
         let relay = HarnessRelay(scenario: scenario)
         _relay = State(initialValue: relay)
@@ -95,6 +103,8 @@ private final class HarnessRelay {
     private let scenario: PlannerHarness.Scenario
     private var records: [NostrEvent] = []
     private var device: [String: NostrEvent] = [:]
+    /// The other device's version, which turns up at the check before a save.
+    private var changed: NostrEvent?
 
     init(scenario: PlannerHarness.Scenario) { self.scenario = scenario }
 
@@ -110,9 +120,22 @@ private final class HarnessRelay {
                   keypair, MealPlanEvents.tags(for: week), content, 1_766_000_000
               ) else { return }
         records = [event]
+        if scenario == .conflict {
+            let other = PlannerMutations.setSlot(
+                PlannerMutations.setSlot(MealPlan(json: json), .fri, .snack, to: PlannerMutations.textSlot("Fruit")),
+                .thu, .lunch, to: PlannerMutations.textSlot("Salad")
+            )
+            if let text = try? MealPlanSchema.serialize(other),
+               let content = try? await MealPlanCrypto.signer.encrypt(keypair, text) {
+                changed = try? await MealPlanCrypto.signer.sign(
+                    keypair, MealPlanEvents.tags(for: week), content, 1_766_000_100
+                )
+            }
+        }
         if scenario == .notConfirmedPlan { device[week] = event }
     }
 
+    private var keepsUnsent: Bool { scenario == .closed || scenario == .reopened }
     private var answers: Bool { scenario != .notConfirmed && scenario != .notConfirmedPlan }
 
     var environment: PlannerEnvironment {
@@ -123,6 +146,7 @@ private final class HarnessRelay {
             reader: PlannerRelayReader(
                 transport: PlannerRelayTransport(
                     subscribe: { [self] _, _, filter, sink in
+                        if scenario == .conflict, let changed, filter.dTags?.count == 1 { records.append(changed) }
                         for event in records where filter.dTags?.contains(where: { ["d", $0] == event.tags.first }) == true {
                             sink.onEvent(event, url)
                         }
@@ -134,7 +158,7 @@ private final class HarnessRelay {
                 clock: .live
             ),
             publish: { [self] event, _ in
-                if scenario == .notSaved { return [] }
+                if scenario == .notSaved || scenario == .closed { return [] }
                 records.append(event)
                 return [url]
             },
@@ -148,6 +172,8 @@ private final class HarnessRelay {
             ),
             deviceCopies: { [self] _ in device },
             keepDeviceCopy: { _ in },
+            unsent: { [self] in keepsUnsent ? try MealPlanUnsent.load($0) : [:] },
+            keepUnsent: { [self] in if keepsUnsent { MealPlanUnsent.save($0, for: $1) } },
             silentRelays: { PlannerSilentRelays.of($0) },
             isSignedIn: { _ in true },
             now: { 1_766_100_000 },
