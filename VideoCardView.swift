@@ -1,7 +1,8 @@
 import SwiftUI
 
 /// The loaded body of a NIP-71 video card: poster (imeta `image`) with play
-/// affordance and duration badge, SHORT/VIDEO badge + title, author footer.
+/// affordance and duration badge, or the player for a video with no page of
+/// its own, SHORT/VIDEO badge + title, author footer.
 /// Mirrors `ArticleCardView`'s card shape.
 ///
 /// Two callers:
@@ -34,6 +35,11 @@ struct VideoCardContent: View {
         .padding(.vertical, 6)
     }
 
+    /// A video with no page of its own (kinds 21 and 22) has nowhere else to play.
+    static func playsInPlace(_ event: NostrEvent) -> Bool {
+        Nip71.isVideoKind(event.kind) && VideoRoute(event: event) == nil
+    }
+
     private var profile: ProfileData? {
         profiles[event.pubkey] ?? ProfileRepository.shared.get(event.pubkey)
     }
@@ -50,6 +56,9 @@ struct VideoCardContent: View {
                     .frame(maxWidth: .infinity, minHeight: 120)
                     .background(Color.wispSurfaceVariant.opacity(0.4))
                     .accessibilityHidden(true)
+            } else if let meta, Self.playsInPlace(event) {
+                InlineVideoView(meta: meta.primary)
+                    .modifier(AltAccessibilityLabel(label: meta.alt ?? meta.title ?? "Video"))
             } else {
                 poster(meta)
             }
