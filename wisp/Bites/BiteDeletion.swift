@@ -132,7 +132,7 @@ final class BiteDelete {
     /// Gets the request, once a relay has it.
     @ObservationIgnored private let record: (NostrEvent) async -> Void
     /// Every relay we publish to has confirmed.
-    @ObservationIgnored private let celebrate: () -> Void
+    @ObservationIgnored private let celebrate: @MainActor () -> Void
     @ObservationIgnored private var keypair: Keypair?
     @ObservationIgnored private var doomed: BiteDeletion.Doomed?
     @ObservationIgnored private var signed: NostrEvent?
@@ -141,7 +141,7 @@ final class BiteDelete {
     init(
         _ deletion: BiteDeletion? = nil,
         record: @escaping (NostrEvent) async -> Void = { await DeletionSender.record($0) },
-        celebrate: @escaping () -> Void = { SuccessToast.shared.show(BitesText.deleted) }
+        celebrate: @escaping @MainActor () -> Void = { SuccessToast.shared.show(BitesText.deleted) }
     ) {
         self.deletion = deletion ?? BiteDeletion()
         self.record = record
