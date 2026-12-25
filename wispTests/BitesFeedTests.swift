@@ -288,6 +288,18 @@ struct BitesFeedTests {
         await hiding.value
     }
 
+    @Test func aHiddenClipGoesWhenNoRelayFinishedItsAnswer() async {
+        let clip = clip()
+        let feed = feed([(a, { _ in BiteAnswer(events: [clip], count: 1, oldest: clip.createdAt) })])
+        await feed.more(5)
+        #expect(await ids(feed) == [clip.id])
+        #expect(await feed.state.done && !feed.state.answered)
+        var hidden = HiddenBites.none
+        hidden.ids = [clip.id]
+        await feed.hide(hidden)
+        #expect(await ids(feed) == [])
+    }
+
     private actor Switch {
         private(set) var on = false
         func turnOn() { on = true }
@@ -314,6 +326,30 @@ struct BitesFeedTests {
             await feed.more(5)
             #expect(await feed.state.done)
             #expect(await ids(feed) == [good.id])
+        }
+    }
+
+    @Test func aRelayThatSendsTheSameFullPageForEverIsLeft() async {
+        let clip = clip()
+        let pages = Pages()
+        let feed = feed([(a, { filters in
+            guard filters.first?.tTags != nil else { return Self.answer([]) }
+            // Gives in after a while, so that a fault fails this test and doesn't hang it.
+            guard await pages.next() < 50 else { return Self.answer([]) }
+            return BiteAnswer(events: [clip], finished: true, count: BitesFeed.pageSize, oldest: clip.createdAt)
+        })])
+        await feed.more(5)
+        #expect(await ids(feed) == [clip.id])
+        #expect(await feed.state.done)
+        // The first, the same second again, and one from before it.
+        #expect(await pages.count == 3)
+    }
+
+    private actor Pages {
+        private(set) var count = 0
+        func next() -> Int {
+            count += 1
+            return count
         }
     }
 
