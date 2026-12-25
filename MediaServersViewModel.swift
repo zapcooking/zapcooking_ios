@@ -12,15 +12,31 @@ final class MediaServersViewModel {
         case failed(String)
     }
 
+    /// Whether the person's own list is known. Until then nothing can be changed or published:
+    /// that would replace a list that only couldn't be read.
+    enum ListState { case reading, read, unread }
+
     let pubkey: String
     private(set) var servers: [String]
+    private(set) var listState = ListState.reading
     var newServerInput: String = ""
     private(set) var errorMessage: String?
     private(set) var publishState: PublishState = .idle
 
-    init(pubkey: String) {
+    @ObservationIgnored private let read: (String) async -> BlossomServerList.Answer
+    @ObservationIgnored private let defaults: UserDefaults
+    /// The date of the list this one replaces.
+    @ObservationIgnored private var replaces = 0
+
+    init(
+        pubkey: String,
+        defaults: UserDefaults = .standard,
+        read: @escaping (String) async -> BlossomServerList.Answer = { await BlossomServerList.read(for: $0) }
+    ) {
         self.pubkey = pubkey
-        self.servers = BlossomServerList.cached(for: pubkey)
+        self.defaults = defaults
+        self.read = read
+        self.servers = BlossomServerList.cached(for: pubkey, defaults: defaults)
         BlossomServerList.editorOpen = true
     }
 
@@ -28,7 +44,29 @@ final class MediaServersViewModel {
         BlossomServerList.editorOpen = false
     }
 
+    /// Call when the screen opens, and for another try.
+    func load() async {
+        guard listState != .read else { return }
+        listState = .reading
+        let answer = await read(pubkey)
+        // The screen was closed. It reads again the next time.
+        guard !Task.isCancelled, listState == .reading else { return }
+        switch answer {
+        case .list(let found, let createdAt):
+            replaces = createdAt
+            // Changes made here and not published yet are newer.
+            if BlossomServerList.isCurrent(createdAt, for: pubkey, defaults: defaults) {
+                BlossomServerList.save(servers: found, for: pubkey, createdAt: createdAt, defaults: defaults)
+                servers = BlossomServerList.cached(for: pubkey, defaults: defaults)
+            }
+            listState = .read
+        case .noList: listState = .read
+        case .unread: listState = .unread
+        }
+    }
+
     func addServer() {
+        guard listState == .read else { return }
         let raw = newServerInput.trimmingCharacters(in: .whitespacesAndNewlines)
             .trimmingTrailingSlashes()
         guard !raw.isEmpty else { return }
@@ -49,13 +87,14 @@ final class MediaServersViewModel {
     }
 
     func removeServer(at offsets: IndexSet) {
+        guard listState == .read else { return }
         servers.remove(atOffsets: offsets)
         persist()
         publishState = .idle
     }
 
     func moveServer(from source: Int, to destination: Int) {
-        guard servers.indices.contains(source), servers.indices.contains(destination), source != destination else { return }
+        guard listState == .read, servers.indices.contains(source), servers.indices.contains(destination), source != destination else { return }
         let item = servers.remove(at: source)
         servers.insert(item, at: destination)
         persist()
@@ -67,11 +106,16 @@ final class MediaServersViewModel {
             publishState = .failed("Invalid signing key")
             return
         }
+        guard listState == .read else {
+            publishState = .failed("Your server list couldn't be read")
+            return
+        }
         publishState = .publishing
         let tags = servers.map { ["server", $0] }
-        let createdAt = NostrClock.now()
+        // Later than the one it replaces, even if this phone's clock is behind.
+        let createdAt = max(NostrClock.now(), replaces + 1)
         let pubkeyHex = keypair.pubkey
-        let relays = topWriteRelays(pubkey: pubkeyHex)
+        let relays = BlossomServerList.relays(for: pubkeyHex)
 
         let signed: NostrEvent
         do {
@@ -93,20 +137,13 @@ final class MediaServersViewModel {
         if acked.isEmpty {
             publishState = .failed("No relays accepted the event")
         } else {
+            replaces = createdAt
             publishState = .sent
         }
     }
 
     private func persist() {
-        BlossomServerList.save(servers: servers, for: pubkey)
-    }
-
-    private func topWriteRelays(pubkey: String) -> [String] {
-        if let board = RelayScoreBoard.load(pubkey: pubkey) {
-            let top = board.scoredRelays.prefix(5).map(\.url)
-            if !top.isEmpty { return top }
-        }
-        return ["wss://relay.primal.net", "wss://nos.lol"]
+        BlossomServerList.save(servers: servers, for: pubkey, createdAt: max(NostrClock.now(), replaces), defaults: defaults)
     }
 }
 
