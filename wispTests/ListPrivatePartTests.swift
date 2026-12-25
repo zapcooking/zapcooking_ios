@@ -592,6 +592,24 @@ struct ListPrivatePartTests {
         }
     }
 
+    /// The check before an edit found the newer version, and the next check doesn't.
+    @Test(arguments: Kind.allCases)
+    func aNewerVersionFoundByTheCheckIsRemembered(kind: Kind) async throws {
+        let world = try World(kind)
+        defer { world.cleanUp() }
+        let signer = FakeSigner(privkey: world.privkey, pubkey: world.keypair.pubkey)
+        let keypair = world.remote(signer)
+        try world.saveOldCopy()
+        let lists = world.open(as: keypair)
+        await lists.start()
+        await signer.set(answers: false)
+        try world.publishList(try world.encrypt("[[\"\(kind.tag)\",\"\(Self.c)\"]]"), at: 1_700_000_100)
+        #expect(await lists.rename("Stews") == .notChecked)
+        world.events = []
+        #expect(await lists.rename("Stews") == .notChecked)
+        try await world.nothingPublished()
+    }
+
     /// A version in between can be read. The newest one still can't.
     @Test(arguments: Kind.allCases)
     func readingAVersionInBetweenIsntEnough(kind: Kind) async throws {
