@@ -38,6 +38,7 @@ final class BiteCamera {
     private let rig = BiteCameraRig()
     /// Says how far the camera in use is turned: not every phone's is mounted the same way.
     private var level: AVCaptureDevice.RotationCoordinator?
+    private var levelWatch: NSKeyValueObservation?
     private var isEnding = false
     /// Closed, or a new start: answers to an older one don't count.
     private var turn = 0
@@ -91,10 +92,19 @@ final class BiteCamera {
     }
 
     private func setLevel() {
+        levelWatch = nil
         level = rig.device.map { AVCaptureDevice.RotationCoordinator(device: $0, previewLayer: preview) }
-        if let angle = level?.videoRotationAngleForHorizonLevelPreview, let connection = preview.connection, connection.isVideoRotationAngleSupported(angle) {
-            connection.videoRotationAngle = angle
+        turnPreview()
+        // The angle is only right once the preview is on screen.
+        levelWatch = level?.observe(\.videoRotationAngleForHorizonLevelPreview) { [weak self] _, _ in
+            Task { @MainActor in self?.turnPreview() }
         }
+    }
+
+    private func turnPreview() {
+        guard let angle = level?.videoRotationAngleForHorizonLevelPreview, let connection = preview.connection,
+              connection.isVideoRotationAngleSupported(angle) else { return }
+        connection.videoRotationAngle = angle
     }
 
     func startShot() {
