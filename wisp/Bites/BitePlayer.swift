@@ -16,7 +16,7 @@ final class BitePlayer {
         var online = true
     }
 
-    struct Timing {
+    nonisolated struct Timing {
         /// Not a byte arrived for this long: skip the clip.
         var giveUp: TimeInterval = 10
         /// The phone says it's offline a moment after a video fails for that reason.
@@ -69,11 +69,10 @@ final class BitePlayer {
         self.onSkip = onSkip
         size = video.size
         player.actionAtItemEnd = .none
-        player.isMuted = true
         // A clip on the TV would stay there while the cook swipes on.
         player.allowsExternalPlayback = false
         playerWatch = player.observe(\.timeControlStatus) { [weak self] _, _ in
-            Task { @MainActor in self?.playerChanged() }
+            Task { @MainActor [weak self] in self?.playerChanged() }
         }
     }
 
@@ -118,10 +117,10 @@ final class BitePlayer {
         self.item = item
         itemWatches = [
             item.observe(\.status) { [weak self] item, _ in
-                Task { @MainActor in self?.itemChanged(item) }
+                Task { @MainActor [weak self] in self?.itemChanged(item) }
             },
             item.observe(\.presentationSize) { [weak self] item, _ in
-                Task { @MainActor in self?.sizeChanged(item) }
+                Task { @MainActor [weak self] in self?.sizeChanged(item) }
             },
         ]
         notices = [
