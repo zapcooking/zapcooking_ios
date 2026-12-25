@@ -71,7 +71,10 @@ struct BitesView: View {
         .scrollTargetBehavior(.paging)
         .scrollPosition(id: $at)
         .scrollIndicators(.hidden)
-        .background(.black)
+        // The clip before this one would show behind the clock.
+        .clipped()
+        // Not behind the clock: that's dark text in the light theme.
+        .background(.black, ignoresSafeAreaEdges: [.horizontal, .bottom])
         .overlay(alignment: .topLeading) { topBar }
         .background(Color.wispBackground)
         .toolbar(.hidden, for: .navigationBar)
