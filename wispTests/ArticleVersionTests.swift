@@ -25,6 +25,21 @@ struct ArticleVersionTests {
         ])
     }
 
+    @Test func onlyAnArticlesRealVersionsAreNamed() throws {
+        let key = Schnorr.randomPrivkey()
+        let author = Hex.encode(try Schnorr.xonlyPubkey(privkey32: key))
+        func signed(_ createdAt: Int, d: String = "soup", kind: Int = 30023) throws -> NostrEvent {
+            try NostrEvent.sign(privkey32: key, pubkey: author, kind: kind, createdAt: createdAt, tags: [["d", d]], content: "\(createdAt)")
+        }
+        let (new, old, note, stew) = try (signed(200), signed(100), signed(150, kind: 1), signed(120, d: "stew"))
+        // It has the article's address, but the id of another post.
+        let odd = NostrEvent(id: note.id, pubkey: author, kind: 30023, createdAt: 900, tags: [["d", "soup"]], content: "", sig: note.sig)
+        let known = Nip09.versions(of: new, in: [odd, old, stew, old, note])
+        #expect(known.map(\.id) == [old.id])
+        #expect(Nip09.deletionTags(for: new, known: known).filter { $0[0] == "e" } == [["e", new.id], ["e", old.id]])
+        #expect(Nip09.deletionDate(for: new, known: known, now: 500) == 500)
+    }
+
     @Test func aRequestIsNeverTooLong() {
         let known = (0..<500).map { article("\($0)", at: $0) }
         let tags = Nip09.deletionTags(for: article("new", at: 1000), known: known)

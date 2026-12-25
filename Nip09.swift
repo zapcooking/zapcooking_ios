@@ -40,6 +40,13 @@ nonisolated enum Nip09 {
         return tags
     }
 
+    /// The article's real versions among these, each once.
+    static func versions(of event: NostrEvent, in found: [NostrEvent]) -> [NostrEvent] {
+        guard let address = self.address(event) else { return [] }
+        var seen: Set<String> = []
+        return found.filter { self.address($0) == address && !seen.contains($0.id) && $0.hasValidSignature() && seen.insert($0.id).inserted }
+    }
+
     /// Relays refuse very long requests.
     private static let mostVersions = 100
 

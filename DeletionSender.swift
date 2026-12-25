@@ -131,14 +131,14 @@ final class DeletionSender {
         guard Nip09.address(event) != nil else { return [] }
         let dTag = Nip71.dTag(of: event)
         let saved = await EventStore.shared.loadVersions(kind: event.kind, author: event.pubkey, dTag: dTag)
-        let relays = await Self.relays(for: [event] + saved, by: event.pubkey)
+        let relays = await Self.relays(for: [event] + Nip09.versions(of: event, in: saved), by: event.pubkey)
         let found = await RelayPool.query(
             relays: Array(Set(relays + RelayDefaults.indexers)),
             filter: NostrFilter(kinds: [event.kind], authors: [event.pubkey], dTags: [dTag]),
             timeout: 4,
             waitForAllRelays: true
         )
-        return saved + found
+        return Nip09.versions(of: event, in: saved + found)
     }
 
     /// The author's own relays, and those we've seen the events on.
