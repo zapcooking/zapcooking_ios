@@ -170,6 +170,7 @@ struct ListPrivatePartTests {
         func cleanUp() {
             restore.forEach { $0() }
             UserDefaults.standard.removeObject(forKey: kind.storageKey + keypair.pubkey)
+            UserDefaults.standard.removeObject(forKey: kind.storageKey + "unanswered_" + keypair.pubkey)
         }
 
         /// The only event published since the last call. Publishing goes on after the edit returns.
@@ -191,15 +192,18 @@ struct ListPrivatePartTests {
         }
     }
 
-    /// A signer app holding the account's key.
+    /// A signer app holding the account's key. It can be out of reach.
     private actor FakeSigner: RemoteSigning {
+        struct NoAnswer: Error {}
         let privkey: Data
         let pubkey: String
+        var answers = true
 
         init(privkey: Data, pubkey: String) {
             self.privkey = privkey
             self.pubkey = pubkey
         }
+        func set(answers: Bool) { self.answers = answers }
 
         func signEvent(unsigned: [String: Any]) async throws -> NostrEvent {
             try NostrEvent.sign(
@@ -210,7 +214,8 @@ struct ListPrivatePartTests {
             try Nip44.encrypt(plaintext: plaintext, conversationKey: key(peerPubkeyHex))
         }
         func nip44Decrypt(peerPubkeyHex: String, ciphertext: String) async throws -> String {
-            try Nip44.decrypt(payload: ciphertext, conversationKey: key(peerPubkeyHex))
+            guard answers else { throw NoAnswer() }
+            return try Nip44.decrypt(payload: ciphertext, conversationKey: key(peerPubkeyHex))
         }
         private func key(_ peer: String) throws -> Data {
             try Nip44.getConversationKey(privkey32: privkey, peerXonlyPubkey32: Hex.decode(peer)!)
@@ -484,6 +489,59 @@ struct ListPrivatePartTests {
         #expect(await lists.add(Self.b, hidden: true) == .privatePartUnreadable)
         #expect(await lists.add(Self.b, hidden: false) == nil)
         #expect(try await world.published().content == text)
+    }
+
+    /// The signer didn't answer for the newest version, and the phone still has the one before.
+    @Test(arguments: Kind.allCases)
+    func theVersionBeforeIsntChangedWhileTheSignerIsSilent(kind: Kind) async throws {
+        let world = try World(kind)
+        defer { world.cleanUp() }
+        let signer = FakeSigner(privkey: world.privkey, pubkey: world.keypair.pubkey)
+        let keypair = world.remote(signer)
+        try world.publishList("")
+        var lists = world.open(as: keypair)
+        await lists.start()
+
+        try world.publishList(try world.encrypt("[[\"\(kind.tag)\",\"\(Self.c)\"]]"), at: 1_700_000_100)
+        await signer.set(answers: false)
+        await lists.start()
+        func everyEditIsRefused(_ lists: Lists) async throws {
+            #expect(await lists.add(Self.b, hidden: false) == .notChecked)
+            #expect(await lists.add(Self.b, hidden: true) == .notChecked)
+            #expect(await lists.remove(Self.a) == .notChecked)
+            #expect(await lists.rename("Stews") == .notChecked)
+            #expect(await lists.move(Self.a, hidden: true) == .notChecked)
+            try await world.nothingPublished()
+        }
+        try await everyEditIsRefused(lists)
+
+        // After a restart that doesn't find the newest version, the app still knows about it.
+        let newest = world.events
+        world.events = []
+        lists = world.open(as: keypair)
+        await lists.start()
+        try await everyEditIsRefused(lists)
+
+        world.events = newest
+        await signer.set(answers: true)
+        #expect(await lists.add(Self.b, hidden: false) == nil)
+        #expect(try world.decrypt(try await world.published().content).contains(Self.c))
+        #expect(lists.shown == Shown(name: "Soups", open: [Self.a, Self.b], hidden: [Self.c]))
+    }
+
+    /// The list isn't shown, but a new one with its name must not take its place.
+    @Test(arguments: Kind.allCases)
+    func aNewListDoesntReplaceOneTheSignerDidntAnswerFor(kind: Kind) async throws {
+        let world = try World(kind)
+        defer { world.cleanUp() }
+        let signer = FakeSigner(privkey: world.privkey, pubkey: world.keypair.pubkey)
+        let keypair = world.remote(signer)
+        await signer.set(answers: false)
+        try world.publishList(try world.encrypt("[[\"\(kind.tag)\",\"\(Self.c)\"]]"))
+        let lists = world.open(as: keypair)
+        await lists.start()
+        #expect(lists.shown == nil)
+        #expect(lists.create("Soups") == "soups-2")
     }
 
     // MARK: - Two accounts

@@ -13,6 +13,10 @@ final class NoteListRepository {
     @ObservationIgnored private var loadedFor: String?
     @ObservationIgnored private var listUpdatedAt: [String: Int] = [:]
 
+    /// Lists with a newer published version that the signer app didn't answer for (by `d` tag).
+    /// They can't be changed until that version is read. Saved, so a restart doesn't forget it.
+    @ObservationIgnored private var unansweredLists: Set<String> = []
+
     @ObservationIgnored private let relayAccess: ListRelays
 
     private static let indexerRelays = RelayDefaults.indexers
@@ -113,6 +117,7 @@ final class NoteListRepository {
         guard let idx = lists.firstIndex(where: { $0.dTag == dTag }) else { return }
         lists.remove(at: idx)
         listUpdatedAt.removeValue(forKey: dTag)
+        unansweredLists.remove(dTag)
         save(pubkey: keypair.pubkey)
         publishDeletion(dTag: dTag, keypair: keypair)
     }
@@ -192,7 +197,7 @@ final class NoteListRepository {
 
     /// The app may hold less than the published list does, so a change could erase entries.
     private func needsCheck(_ dTag: String) -> Bool {
-        list(dTag: dTag)?.mayHaveLostPrivatePart == true
+        unansweredLists.contains(dTag) || list(dTag: dTag)?.mayHaveLostPrivatePart == true
     }
 
     /// Reads the published list again. Afterwards `needsCheck` is still true if that didn't work out.
@@ -257,9 +262,18 @@ final class NoteListRepository {
         // bootstrapping meanwhile swaps `loadedFor`. Re-check after the await
         // so a stale ingest never mutates the wrong account's lists.
         let bootstrappedFor = loadedFor
-        guard let parsed = await Nip51UserLists.parseNoteList(event, keypair: keypair) else { return }
+        let read = await Nip51UserLists.parseNoteList(event, keypair: keypair)
         guard loadedFor == bootstrappedFor, event.pubkey == loadedFor else { return }
+        guard let parsed = read else {
+            if event.kind == Nip51UserLists.kindNoteList,
+               let dTag = event.tags.first(where: { $0.count >= 2 && $0[0] == "d" })?[1], isNews(event, for: dTag) {
+                unansweredLists.insert(dTag)
+                if persist { save(pubkey: event.pubkey) }
+            }
+            return
+        }
         guard isNews(event, for: parsed.dTag) else { return }
+        unansweredLists.remove(parsed.dTag)
         if let idx = lists.firstIndex(where: { $0.dTag == parsed.dTag }) {
             lists[idx] = parsed
         } else {
@@ -272,6 +286,7 @@ final class NoteListRepository {
     // MARK: - Persistence
 
     private func loadFromDefaults(pubkey: String) {
+        unansweredLists = Set(UserDefaults.standard.stringArray(forKey: unansweredKey(pubkey)) ?? [])
         if let data = UserDefaults.standard.data(forKey: storageKey(pubkey)),
            let decoded = try? JSONDecoder().decode([NoteList].self, from: data) {
             lists = decoded
@@ -286,9 +301,15 @@ final class NoteListRepository {
         if let data = try? JSONEncoder().encode(lists) {
             UserDefaults.standard.set(data, forKey: storageKey(pubkey))
         }
+        if unansweredLists.isEmpty {
+            UserDefaults.standard.removeObject(forKey: unansweredKey(pubkey))
+        } else {
+            UserDefaults.standard.set(unansweredLists.sorted(), forKey: unansweredKey(pubkey))
+        }
     }
 
     private func storageKey(_ pubkey: String) -> String { "note_lists_\(pubkey)" }
+    private func unansweredKey(_ pubkey: String) -> String { "note_lists_unanswered_\(pubkey)" }
 
     // MARK: - Publish
 
@@ -351,7 +372,7 @@ final class NoteListRepository {
 
     private func uniqueDTag(forName name: String) -> String {
         let base = Nip51Lists.dTag(forName: name)
-        let existing = Set(lists.map(\.dTag))
+        let existing = Set(lists.map(\.dTag)).union(unansweredLists)
         if !existing.contains(base) { return base }
         var i = 2
         while existing.contains("\(base)-\(i)") { i += 1 }
