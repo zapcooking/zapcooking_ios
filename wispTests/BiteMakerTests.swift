@@ -341,6 +341,33 @@ struct BiteMakerTests {
         #expect(maker.draft.video == nil && files() == ["1.mov", "bite.mp4"])
     }
 
+    /// Or the preview would show the new clip and Post would send the old one.
+    @Test(arguments: ["delete", "choose"]) func nothingChangesWhileTheUploadCantBeDropped(_ change: String) async throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try saved(change == "choose" ? [] : [4, 3])
+        try keep { $0.video = Self.video }
+        let maker = opened()
+        await maker.open()
+        #expect(await eventually { maker.clip != .making })
+        maker.back()
+        let copy = try pick("mp4")
+        let (shots, before) = (maker.shots, files())
+        func lock(_ locked: Bool) throws {
+            try FileManager.default.setAttributes([.posixPermissions: locked ? 0o555 : 0o755], ofItemAtPath: folder.path)
+        }
+        func act() async {
+            switch change {
+            case "delete": maker.deleteLastShot(); maker.deleteLastShot()
+            default: await maker.choose { copy }
+            }
+        }
+        try lock(true)
+        await act()
+        try lock(false)
+        #expect(maker.isPhoneFull && maker.shots == shots && files() == before)
+        #expect(maker.draft.video == Self.video && BiteDraft.load(from: folder)?.video == Self.video)
+    }
+
     @Test func anUploadedVideoWithoutShotsCanStillBePosted() async throws {
         defer { try? FileManager.default.removeItem(at: folder) }
         try keep { $0.video = Self.video }

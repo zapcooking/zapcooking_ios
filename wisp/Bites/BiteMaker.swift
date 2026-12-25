@@ -117,14 +117,16 @@ final class BiteMaker {
     /// Only the ones that can't be read go. False when the phone wouldn't delete them.
     func discardUnread() -> Bool {
         guard var shots = found, camera == nil else { return true }
-        do { try shots.deleteUnreadable() } catch {
+        do {
+            // What was uploaded had the discarded ones in it. That goes first, or it could still be posted.
+            if !shots.shots.isEmpty, var draft = BiteDraft.load(from: folder), draft.video != nil {
+                draft.video = nil
+                try draft.save(in: folder)
+            }
+            try shots.deleteUnreadable()
+        } catch {
             found = shots
             return false
-        }
-        // What was uploaded had the discarded ones in it.
-        if !shots.shots.isEmpty, var draft = BiteDraft.load(from: folder), draft.video != nil {
-            draft.video = nil
-            try? draft.save(in: folder)
         }
         use(shots)
         return true
@@ -176,11 +178,17 @@ final class BiteMaker {
         }
     }
 
-    /// The clip changed, so what was uploaded is out of date.
-    private func dropUpload() {
-        guard draft.video != nil else { return }
+    /// Before the clip changes: what was uploaded is out of date then. False when the phone
+    /// wouldn't store that. The clip must stay as it is, or Post would send the old one later.
+    private func dropUpload() -> Bool {
+        guard let video = draft.video else { return true }
         draft.video = nil
         save()
+        if BiteDraft.load(from: folder)?.video == nil { return true }
+        draft.video = video
+        isUnsaved = false
+        isPhoneFull = true
+        return false
     }
 
     // MARK: - Choosing a video
@@ -195,14 +203,18 @@ final class BiteMaker {
             guard let copy = try await load() else { return }
             defer { try? FileManager.default.removeItem(at: copy) }
             let mime = try await check(copy)
-            guard !isClosed else { return }
-            try BiteShots.setChosen(copy, isQuickTime: mime == "video/quicktime", in: folder)
+            let uploaded = draft.video
+            guard !isClosed, dropUpload() else { return }
+            do { try BiteShots.setChosen(copy, isQuickTime: mime == "video/quicktime", in: folder) } catch {
+                draft.video = uploaded
+                save()
+                throw error
+            }
         } catch {
             // What was there before still is.
             problem = error as? BiteUpload.Problem ?? .unopened
             return
         }
-        dropUpload()
         showClip()
     }
 
@@ -218,8 +230,7 @@ final class BiteMaker {
         keepLastShot()
         lookForRoom()
         problem = nil
-        guard canRecord else { return }
-        dropUpload()
+        guard canRecord, dropUpload() else { return }
         camera?.startShot()
     }
 
@@ -230,7 +241,7 @@ final class BiteMaker {
         question?.cancel()
         if isDeleting {
             isDeleting = false
-            dropUpload()
+            guard dropUpload() else { return }
             try? camera?.deleteLastShot()
             lookForRoom()
         } else {
