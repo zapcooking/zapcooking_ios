@@ -2009,6 +2009,8 @@ struct PostCardView: View {
             do {
                 guard try await DeletionSender.shared.delete(target, keypair: keypair) else { return }
                 actionAlert = ActionAlert(title: "Delete request sent", message: "Relays may take a moment to honor it.")
+            } catch DeletionSender.SendError.unchecked {
+                actionAlert = ActionAlert(title: "Delete failed", message: "This post couldn\u{2019}t be checked, so nothing was deleted.")
             } catch {
                 actionAlert = ActionAlert(title: "Delete failed", message: String(describing: error))
             }

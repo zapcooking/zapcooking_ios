@@ -63,6 +63,35 @@ struct ArticleVersionTests {
         #expect(date(5000) == 1300)
     }
 
+    @MainActor private final class Log {
+        var asked = 0
+        var signed = 0
+        var sent: [NostrEvent] = []
+    }
+
+    @MainActor @Test func onlyAPostThatCanBeCheckedIsDeleted() async throws {
+        let key = Schnorr.randomPrivkey()
+        let me = Keypair(privkey: Hex.encode(key), pubkey: Hex.encode(try Schnorr.xonlyPubkey(privkey32: key)))
+        let post = try NostrEvent.sign(privkey32: key, pubkey: me.pubkey, kind: 30023, createdAt: 100, tags: [["d", "soup"]], content: "Soup")
+        let changed = NostrEvent(id: post.id, pubkey: me.pubkey, kind: 30023, createdAt: 100, tags: post.tags, content: "Stew", sig: post.sig)
+        let log = Log()
+        let sender = DeletionSender(
+            writeRelays: { _ in log.asked += 1; return ["wss://one.test"] },
+            ask: { _, _ in log.asked += 1; return [] },
+            sign: { _, tags, reason, date in
+                log.signed += 1
+                return try NostrEvent.sign(privkey32: key, pubkey: me.pubkey, kind: 5, createdAt: date, tags: tags, content: reason)
+            },
+            send: { event, _ in log.sent.append(event); return true }
+        )
+        await #expect(throws: DeletionSender.SendError.unchecked) { try await sender.delete(changed, keypair: me) }
+        #expect(log.asked == 0 && log.signed == 0 && log.sent.isEmpty && !sender.isDeleting(changed))
+
+        #expect(try await sender.delete(post, keypair: me))
+        #expect(log.signed == 1 && log.sent.count == 1 && !sender.isDeleting(post))
+        #expect(log.sent.first?.tags.contains(["e", post.id]) == true && log.sent.first?.tags.contains(["a", "30023:\(me.pubkey):soup"]) == true)
+    }
+
     @MainActor @Test func aSecondDeleteDoesNothingWhileTheFirstGoes_alsoOnAnotherVersion() {
         let author = Hex.encode(Schnorr.randomPrivkey())
         let (old, new) = (article("old", at: 100, by: author), article("new", at: 200, by: author))

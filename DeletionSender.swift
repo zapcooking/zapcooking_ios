@@ -24,11 +24,38 @@ final class DeletionSender {
     }
 
     static let shared = DeletionSender()
-    private init() {}
+
+    typealias WriteRelays = @MainActor (_ pubkey: String) async -> [String]
+    typealias Ask = @MainActor (_ relays: [String], _ filter: NostrFilter) async -> [NostrEvent]
+    typealias Sign = @MainActor (_ by: Keypair, _ tags: [[String]], _ reason: String, _ date: Int) async throws -> NostrEvent
+    /// Whether a relay took it.
+    typealias Send = @MainActor (_ event: NostrEvent, _ relays: [String]) async -> Bool
+
+    /// What `delete` uses. Replaceable in tests.
+    @ObservationIgnored private let writeRelays: WriteRelays
+    @ObservationIgnored private let ask: Ask
+    @ObservationIgnored private let sign: Sign
+    @ObservationIgnored private let send: Send
+
+    init(
+        writeRelays: @escaping WriteRelays = { await RelayListRepository.shared.getWriteRelays($0) },
+        ask: @escaping Ask = { await RelayPool.query(relays: $0, filter: $1, timeout: 4, waitForAllRelays: true) },
+        sign: @escaping Sign = {
+            try await Signer.sign(keypair: $0, kind: Nip09.kindDeletion, tags: $1, content: $2, createdAt: $3)
+        },
+        send: @escaping Send = { await !RelayPool.publish(event: $0, to: $1, timeout: 8).isEmpty }
+    ) {
+        self.writeRelays = writeRelays
+        self.ask = ask
+        self.sign = sign
+        self.send = send
+    }
 
     enum SendError: Error {
         case missingKey
         case notAuthor
+        /// The post's own signature isn't valid.
+        case unchecked
         case noRelays
         case publishFailed
     }
@@ -81,11 +108,12 @@ final class DeletionSender {
     @discardableResult
     func delete(_ targetEvent: NostrEvent, keypair: Keypair, reason: String = "") async throws -> Bool {
         guard targetEvent.pubkey == keypair.pubkey else { throw SendError.notAuthor }
+        guard targetEvent.hasValidSignature() else { throw SendError.unchecked }
         guard begin(targetEvent) else { return false }
         defer { end(targetEvent) }
 
         // Older versions of an edited article would come back when only the newest is named.
-        let versions = await Self.versions(of: targetEvent)
+        let versions = await self.versions(of: targetEvent)
         var tags = Nip09.deletionTags(for: targetEvent, known: versions)
         if let clientTag = NostrEvent.clientTagIfEnabled() {
             tags.append(clientTag)
@@ -93,20 +121,15 @@ final class DeletionSender {
 
         let event: NostrEvent
         do {
-            event = try await Signer.sign(
-                keypair: keypair,
-                kind: Nip09.kindDeletion,
-                tags: tags,
-                content: reason,
-                createdAt: Nip09.deletionDate(for: targetEvent, known: versions, now: NostrClock.now())
+            event = try await sign(
+                keypair, tags, reason, Nip09.deletionDate(for: targetEvent, known: versions, now: NostrClock.now())
             )
         } catch {
             throw SendError.missingKey
         }
 
-        let relays = await Self.relays(for: [targetEvent] + versions, by: keypair.pubkey)
-        let succeeded = await RelayPool.publish(event: event, to: relays, timeout: 8)
-        if succeeded.isEmpty { throw SendError.publishFailed }
+        let targets = await relays(for: [targetEvent] + versions, by: keypair.pubkey)
+        guard await send(event, targets) else { throw SendError.publishFailed }
         DeletionTracker.shared.ingest(event)
         await EventPersistQueue.shared.enqueue(event)
         Self.announce(event)
@@ -127,23 +150,21 @@ final class DeletionSender {
 
     /// The other versions this phone has, and those the relays still have. Empty for an event
     /// that can't be edited.
-    private static func versions(of event: NostrEvent) async -> [NostrEvent] {
+    private func versions(of event: NostrEvent) async -> [NostrEvent] {
         guard Nip09.address(event) != nil else { return [] }
         let dTag = Nip71.dTag(of: event)
         let saved = await EventStore.shared.loadVersions(kind: event.kind, author: event.pubkey, dTag: dTag)
-        let relays = await Self.relays(for: [event] + Nip09.versions(of: event, in: saved), by: event.pubkey)
-        let found = await RelayPool.query(
-            relays: Array(Set(relays + RelayDefaults.indexers)),
-            filter: NostrFilter(kinds: [event.kind], authors: [event.pubkey], dTags: [dTag]),
-            timeout: 4,
-            waitForAllRelays: true
+        let sources = await relays(for: [event] + Nip09.versions(of: event, in: saved), by: event.pubkey)
+        let found = await ask(
+            Array(Set(sources + RelayDefaults.indexers)),
+            NostrFilter(kinds: [event.kind], authors: [event.pubkey], dTags: [dTag])
         )
         return Nip09.versions(of: event, in: saved + found)
     }
 
     /// The author's own relays, and those we've seen the events on.
-    private static func relays(for events: [NostrEvent], by pubkey: String) async -> [String] {
-        var set = Set(await RelayListRepository.shared.getWriteRelays(pubkey))
+    private func relays(for events: [NostrEvent], by pubkey: String) async -> [String] {
+        var set = Set(await writeRelays(pubkey))
         for event in events { set.formUnion(NoteSourceTracker.shared.relays(for: event.id)) }
         if let board = RelayScoreBoard.load(pubkey: pubkey) {
             for entry in board.scoredRelays.prefix(3) { set.insert(entry.url) }
