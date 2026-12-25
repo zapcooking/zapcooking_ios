@@ -2,8 +2,8 @@ import Observation
 import SwiftUI
 
 /// Posts their author marked as sensitive (NIP-36, a `content-warning` tag, often without a
-/// reason). Articles and recipes, both kind 30023, aren't covered yet. The wording and rules are those of the
-/// website's `SensitiveCover.svelte`.
+/// reason). Recipes aren't covered yet, as on the website. The wording and rules are those of
+/// the website's `SensitiveCover.svelte`.
 @Observable
 @MainActor
 final class SensitivePosts {
@@ -18,7 +18,8 @@ final class SensitivePosts {
     func show(_ event: NostrEvent) { shown.insert(event.id) }
 
     func isCovered(_ event: NostrEvent) -> Bool {
-        event.kind != RecipeParser.recipeKind && Self.reason(event) != nil && !shown.contains(event.id)
+        // The recipe check reads the whole text, so it comes last.
+        Self.reason(event) != nil && !shown.contains(event.id) && !RecipeParser.isRecipe(event)
     }
 
     /// The post's words for a line or two about it, where there's no room for the cover.

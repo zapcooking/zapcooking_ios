@@ -33,11 +33,13 @@ struct SensitivePostsTests {
         #expect(posts.preview(clip) == "Lunch")
     }
 
-    @Test func everyKindIsCovered_butNotYetArticles() {
+    @Test func everyKindIsCovered_butNotYetRecipes() {
         let posts = SensitivePosts()
         let marked = [["d", "x"], ["content-warning", ""]]
-        #expect([1, 20, 21, 22, 1068, 1111, 6969, 34235, 34236].allSatisfy { posts.isCovered(post(marked, kind: $0)) })
-        #expect(!posts.isCovered(post(marked, kind: 30023)))
+        #expect([1, 20, 21, 22, 1068, 1111, 6969, 30023, 34235, 34236].allSatisfy { posts.isCovered(post(marked, kind: $0)) })
+        let recipe = NostrEvent(id: "2", pubkey: "a", kind: 30023, createdAt: 1, tags: marked + [["t", "zapcooking"]],
+                                content: "## Ingredients\n\n- flour\n- water\n\n## Directions\n\n1. Mix.\n2. Bake.", sig: "")
+        #expect(RecipeParser.isRecipe(recipe) && !posts.isCovered(recipe))
     }
 
     @Test func aFreshTileHasNoPictureOrWords_untilShow() {
@@ -80,5 +82,18 @@ struct SensitivePostsTests {
         let marked = try repost([["content-warning", ""]])
         #expect(Nip18.repostedEvent(in: marked)?.kind == 22)
         #expect(MediaLookaheadPrefetcher.shared.mediaUrls(for: marked).isEmpty)
+    }
+
+    @Test func aProfilesMediaTabHidesACoveredPostsPicture_untilShow() {
+        let pubkey = String(repeating: "a", count: 64)
+        let profile = ProfileViewModel(pubkey: pubkey, activeUserPubkey: pubkey)
+        let marked = NostrEvent(id: UUID().uuidString, pubkey: pubkey, kind: 1, createdAt: 1, tags: [["content-warning", ""]],
+                                content: "https://example.com/a.jpg", sig: "")
+        let plain = NostrEvent(id: UUID().uuidString, pubkey: pubkey, kind: 1, createdAt: 2, tags: [],
+                               content: "https://example.com/b.jpg", sig: "")
+        profile.rootNotes = [plain, marked]
+        #expect(profile.mediaItems().map(\.isCovered) == [false, true])
+        SensitivePosts.shared.show(marked)
+        #expect(profile.mediaItems().map(\.isCovered) == [false, false])
     }
 }
