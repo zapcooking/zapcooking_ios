@@ -146,7 +146,8 @@ actor BitesFeed {
     func hide(_ list: HiddenBites) async {
         guard list != hidden else { return }
         hidden = list
-        guard relays.contains(where: \.answered) else { return }
+        // Clips from an answer that was never finished show too.
+        guard !versions.isEmpty else { return }
         // What was taken away goes at once; what it uncovers is checked first.
         emit()
         await check()
@@ -249,8 +250,9 @@ actor BitesFeed {
         }
         relay.failures = 0
         relay.answered = true
-        // `until` includes its own second, so the last page repeats that second.
-        guard let oldest = page.oldest, oldest > 0, oldest < relay.until || page.count >= Self.pageSize else {
+        // `until` includes its own second, so the last page repeats that second. A page of only
+        // later clips is from a relay that ignores `until`, and would be sent for ever.
+        guard let oldest = page.oldest, oldest > 0, oldest <= relay.until, oldest < relay.until || page.count >= Self.pageSize else {
             relay.finished = true
             return
         }
