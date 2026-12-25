@@ -71,7 +71,7 @@ final class MediaServerListTests {
     @Test func aListOnOnlyMyOwnRelayIsFound() async {
         let mine = list(["https://mine.test"], at: 100)
         #expect(await read(["wss://mine.test": [mine], "wss://one.test": [], "wss://two.test": [], "wss://three.test": []], relays: relays)
-                == .list(["https://mine.test"], createdAt: 100))
+                == .list(["https://mine.test"], createdAt: 100, canReplace: true))
     }
 
     @Test func thereIsNoListOnlyWhenEnoughRelaysSaySo_alsoMyOwn() async {
@@ -86,6 +86,30 @@ final class MediaServerListTests {
         let answers = Dictionary(uniqueKeysWithValues: relays.all.map { ($0, [NostrEvent]()) })
         #expect(await read(answers, relays: nil) == .unread)
         #expect(await BlossomServerList.refresh(for: me, defaults: defaults, editing: { false }, find: { _ in nil }, ask: ask(answers)) == ["https://mine.test"])
+    }
+
+    @Test func anOldCopyWhileMyOwnRelaysAreSilent_isUsedForUploads_butCantBeEdited() async {
+        let answers = ["wss://one.test": [list(["https://old.test"], at: 100)], "wss://two.test": [], "wss://three.test": []]
+        let answer = await read(answers, relays: relays)
+        #expect(answer == .list(["https://old.test"], createdAt: 100, canReplace: false))
+        #expect(await BlossomServerList.refresh(for: me, defaults: defaults, editing: { false }, find: { [relays] _ in relays }, ask: ask(answers)) == ["https://old.test"])
+        let screen = opened(answer)
+        await screen.load()
+        screen.removeServer(at: [0])
+        #expect(screen.listState == .unread && screen.servers == ["https://old.test"])
+        // One of two is enough, even if it doesn't have the list.
+        let two = BlossomServerList.Relays(own: ["wss://mine.test", "wss://dead.test"], top: ["wss://one.test"])
+        #expect(await read(["wss://mine.test": [], "wss://one.test": [list(["https://old.test"], at: 100)]], relays: two)
+                == .list(["https://old.test"], createdAt: 100, canReplace: true))
+    }
+
+    @Test func someoneWithoutWriteRelaysGetsTheUsualOnes() async throws {
+        #expect(BlossomServerList.Relays(.failed, top: ["wss://one.test"]) == nil)
+        let usual = try #require(BlossomServerList.Relays(.noList, top: ["wss://one.test", "wss://two.test"]))
+        #expect(usual.own.isEmpty && usual.all == ["wss://one.test", "wss://two.test"])
+        #expect(await read(["wss://one.test": []], relays: usual) == .noList)
+        #expect(await read(["wss://one.test": [list(["https://mine.test"], at: 100)]], relays: usual)
+                == .list(["https://mine.test"], createdAt: 100, canReplace: true))
     }
 
     @Test func myOwnRelaysAndTheOthersAreAskedOnce() {
@@ -110,7 +134,7 @@ final class MediaServerListTests {
 
     @Test func afterAFailedRead_nothingCanBeChangedOrPublished_untilItIsRead() async throws {
         save(["https://mine.test", "https://second.test"], at: 100)
-        let screen = opened(.unread, .list(["https://real.test"], createdAt: 200))
+        let screen = opened(.unread, .list(["https://real.test"], createdAt: 200, canReplace: true))
         func tryToChange() {
             screen.newServerInput = "new.test"
             screen.addServer()
@@ -135,18 +159,18 @@ final class MediaServerListTests {
 
     @Test func changesThatArentPublishedYetStay() async {
         save(["https://changed.test"], at: 300)
-        let screen = opened(.list(["https://real.test"], createdAt: 200))
+        let screen = opened(.list(["https://real.test"], createdAt: 200, canReplace: true))
         await screen.load()
         #expect(screen.listState == .read && screen.servers == ["https://changed.test"])
     }
 
     @Test func aChangeStays_alsoWhenTheListItReplacesIsDatedAhead() async {
         let ahead = NostrClock.now() + 3600
-        let first = opened(.list(["https://real.test"], createdAt: ahead))
+        let first = opened(.list(["https://real.test"], createdAt: ahead, canReplace: true))
         await first.load()
         first.newServerInput = "new.test"
         first.addServer()
-        let again = opened(.list(["https://real.test"], createdAt: ahead))
+        let again = opened(.list(["https://real.test"], createdAt: ahead, canReplace: true))
         await again.load()
         #expect(again.servers == ["https://real.test", "https://new.test"])
     }

@@ -10,8 +10,9 @@ enum BlossomServerList {
 
     /// What the relays say about someone's list.
     enum Answer: Equatable {
-        /// The newest one found. It can be empty.
-        case list([String], createdAt: Int)
+        /// The newest one found. It can be empty. `canReplace`: false when none of the person's
+        /// own relays answered. Good enough to upload to, but they may have a newer one.
+        case list([String], createdAt: Int, canReplace: Bool)
         /// Relays answered, and there is none.
         case noList
         /// Too few answered to say anything.
@@ -53,7 +54,7 @@ enum BlossomServerList {
     }
 
     /// Where a list is read and published.
-    struct Relays {
+    struct Relays: Equatable {
         /// The person's own write relays. Other apps publish the list there.
         var own: [String]
         /// The ones this app has always used: those that most of the people they follow write to.
@@ -65,13 +66,10 @@ enum BlossomServerList {
 
     /// Nil when the person's own relays couldn't be looked up.
     static let lookUp: Find = { pubkey in
-        let own: [String]
-        switch await RelayListRepository.shared.lookUpWriteRelays(pubkey) {
-        case .found(let relays): own = relays
-        case .noList: own = []
-        case .failed: return nil
-        }
-        return Relays(own: own, top: RelayScoreBoard.load(pubkey: pubkey)?.scoredRelays.prefix(5).map(\.url) ?? [])
+        Relays(
+            await RelayListRepository.shared.lookUpWriteRelays(pubkey),
+            top: RelayScoreBoard.load(pubkey: pubkey)?.scoredRelays.prefix(5).map(\.url) ?? []
+        )
     }
 
     /// Look for the newest list. Saves nothing.
@@ -85,7 +83,9 @@ enum BlossomServerList {
         let newest = (own.events + others.events)
             .filter { $0.kind == kindServerList && $0.pubkey == pubkey }
             .max { $0.createdAt < $1.createdAt }
-        if let newest { return .list(parseServers(newest), createdAt: newest.createdAt) }
+        if let newest {
+            return .list(parseServers(newest), createdAt: newest.createdAt, canReplace: relays.own.isEmpty || own.answered > 0)
+        }
         // One relay without it says little when most didn't answer, and the others say little
         // about what's on the person's own.
         let answered = own.answered + others.answered
@@ -99,7 +99,7 @@ enum BlossomServerList {
         for pubkey: String, defaults: UserDefaults = .standard,
         editing: () -> Bool = { editorOpen }, find: Find = lookUp, ask: @escaping Ask = live
     ) async -> [String] {
-        guard case .list(let servers, let createdAt) = await read(for: pubkey, find: find, ask: ask),
+        guard case .list(let servers, createdAt: let createdAt, canReplace: _) = await read(for: pubkey, find: find, ask: ask),
               isCurrent(createdAt, for: pubkey, defaults: defaults) else { return cached(for: pubkey, defaults: defaults) }
         if !editing() { save(servers: servers, for: pubkey, createdAt: createdAt, defaults: defaults) }
         return servers.isEmpty ? [defaultServer] : servers
@@ -124,6 +124,15 @@ enum BlossomServerList {
 }
 
 extension BlossomServerList.Relays {
+    /// Nil when the lookup failed. Someone who really has no write relays gets the others.
+    init?(_ found: RelayListRepository.WriteRelayLookup, top: [String]) {
+        switch found {
+        case .found(let own): self.init(own: own, top: top)
+        case .noList: self.init(own: [], top: top)
+        case .failed: return nil
+        }
+    }
+
     init(own: [String], top: [String]) {
         self.own = own
         others = own.isEmpty && top.isEmpty ? ["wss://relay.primal.net", "wss://nos.lol"] : top.filter { !own.contains($0) }

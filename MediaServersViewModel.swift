@@ -52,7 +52,8 @@ final class MediaServersViewModel {
         // The screen was closed. It reads again the next time.
         guard !Task.isCancelled, listState == .reading else { return }
         switch answer {
-        case .list(let found, let createdAt):
+        case .list(_, createdAt: _, canReplace: false): listState = .unread
+        case .list(let found, createdAt: let createdAt, canReplace: _):
             replaces = createdAt
             // Changes made here and not published yet are newer.
             if BlossomServerList.isCurrent(createdAt, for: pubkey, defaults: defaults) {
