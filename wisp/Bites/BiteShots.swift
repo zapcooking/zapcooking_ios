@@ -59,10 +59,17 @@ nonisolated struct BiteShots: Sendable {
             // One that can't be read now may be readable later, so it isn't deleted.
             if let seconds = await length(file), seconds > 0 { shots.append(Shot(file: file, seconds: seconds)) }
         }
-        if files.fileExists(atPath: inProgress.path) {
-            // Finished, but the app was closed before `keep`. One cut off halfway can't be played.
-            if let seconds = await length(inProgress), seconds > 0 { try keep(seconds: seconds) } else { try? files.removeItem(at: inProgress) }
-        }
+        // Finished, but the app was closed before `keep`.
+        try clear(await length(inProgress))
+    }
+
+    /// Before a shot, `inProgress` has to be free. What's left there becomes a shot, and only goes
+    /// when it has no length, because it was cut off halfway. Throws if it can't be kept.
+    mutating func clear(_ length: Double?) throws {
+        let files = FileManager.default
+        try files.createDirectory(at: folder, withIntermediateDirectories: true)
+        guard files.fileExists(atPath: inProgress.path) else { return }
+        if let length, length > 0 { try keep(seconds: length) } else { try files.removeItem(at: inProgress) }
     }
 
     private static func number(_ file: URL) -> Int? {
@@ -86,7 +93,8 @@ nonisolated struct BiteShots: Sendable {
 
     /// Once the Bite is live or discarded. Takes the unreadable ones too.
     mutating func deleteAll() throws {
-        try FileManager.default.removeItem(at: folder)
+        // The folder stays, so that the next shot has a place.
+        for file in try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil) { try FileManager.default.removeItem(at: file) }
         shots = []
     }
 }
