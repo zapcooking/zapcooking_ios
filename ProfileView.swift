@@ -139,6 +139,9 @@ struct ProfileView: View {
             }
         }
         .task { await viewModel.start() }
+        // Again when the storefront answer arrives, which can be after the
+        // profile has opened.
+        .task(id: CookPlusRegion.shared.isUSStorefront) { MemberBadges.shared.look(pubkey) }
         .task(id: selectedTab) {
             await viewModel.loadTab(selectedTab)
         }
@@ -390,6 +393,7 @@ private struct ProfileHeaderView: View {
     var onHashtagTap: ((String) -> Void)? = nil
 
     @Environment(WalletStore.self) private var walletStore: WalletStore?
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var muteRepo = MuteRepository.shared
     @State private var followBusy = false
     @State private var showDmSheet = false
@@ -483,7 +487,13 @@ private struct ProfileHeaderView: View {
             .padding(.bottom, -16)
 
             VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: 8) {
+                // At the largest text sizes the badges go under the name: beside
+                // it they left room for one letter per line.
+                let isLargeText = dynamicTypeSize.isAccessibilitySize
+                let nameLayout = isLargeText
+                    ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6))
+                    : AnyLayout(HStackLayout(spacing: 8))
+                nameLayout {
                     EmojiText(
                         viewModel.profile?.displayString ?? shortKey(viewModel.pubkey),
                         emojiMap: viewModel.profile?.emojiMap ?? [:],
@@ -492,10 +502,14 @@ private struct ProfileHeaderView: View {
                         color: .label,
                         lineLimit: 1
                     )
-                    if viewModel.followsYou {
-                        followsYouBadge
+                    let badge = MemberBadges.shared.badge(for: viewModel.pubkey)
+                    if badge != nil || viewModel.followsYou {
+                        HStack(spacing: 8) {
+                            if let badge { MemberBadgeIcon(badge: badge) }
+                            if viewModel.followsYou { followsYouBadge }
+                        }
                     }
-                    Spacer(minLength: 0)
+                    if !isLargeText { Spacer(minLength: 0) }
                 }
 
                 if let nip = viewModel.profile?.nip05, !nip.isEmpty {

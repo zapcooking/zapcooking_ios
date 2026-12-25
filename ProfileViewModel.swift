@@ -119,9 +119,17 @@ final class ProfileViewModel {
 
     private static let indexerRelays = RelayDefaults.indexers
 
+    #if DEBUG
+    /// Set by `ProfileRecipesHarness` only: its made-up people have no contact list.
+    static var harnessFollowsYou = false
+    #endif
+
     init(pubkey: String, activeUserPubkey: String) {
         self.pubkey = pubkey
         self.activeUserPubkey = activeUserPubkey
+        #if DEBUG
+        followsYou = Self.harnessFollowsYou
+        #endif
         if let cached = profileRepo.get(pubkey) {
             self.profile = cached
             self.profiles[pubkey] = cached
