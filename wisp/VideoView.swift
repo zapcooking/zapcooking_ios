@@ -258,6 +258,8 @@ struct VideoView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(AppSettings.self) private var settings
 
+    private var isCovered: Bool { viewModel.video.map(SensitivePosts.shared.isCovered) ?? false }
+
     private var activeUserIsWatchOnly: Bool {
         NostrKey.isWatchOnly(pubkey: keypair.pubkey)
     }
@@ -286,7 +288,7 @@ struct VideoView: View {
     private var topBar: some View {
         HStack(spacing: 12) {
             BackChevronButton { dismiss() }
-            Text(viewModel.metadata?.title ?? "Video")
+            Text((isCovered ? nil : viewModel.metadata?.title) ?? "Video")
                 .font(AppFont.titleMedium)
                 .foregroundStyle(Color.wispOnSurface)
                 .lineLimit(1)
@@ -338,7 +340,13 @@ struct VideoView: View {
         } else if let video = viewModel.video {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
-                    player(video)
+                    if isCovered {
+                        SensitiveCover(event: video)
+                            .padding(.horizontal, 16)
+                            .padding(.top, 8)
+                    } else {
+                        player(video)
+                    }
                     byline(video)
                     if !activeUserIsWatchOnly {
                         Divider()
@@ -405,12 +413,12 @@ struct VideoView: View {
     @ViewBuilder
     private func byline(_ video: NostrEvent) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            if let title = viewModel.metadata?.title, !title.isEmpty {
+            if let title = viewModel.metadata?.title, !title.isEmpty, !isCovered {
                 Text(title)
                     .font(AppFont.scaled(22, weight: .semibold))
                     .foregroundStyle(Color.wispOnSurface)
             }
-            if !viewModel.hashtags.isEmpty {
+            if !viewModel.hashtags.isEmpty, !isCovered {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
                         ForEach(viewModel.hashtags, id: \.self) { tag in
@@ -458,7 +466,8 @@ struct VideoView: View {
                         .foregroundStyle(Color.wispOnSurfaceVariant)
                 }
             }
-            if let alt = viewModel.metadata?.alt,
+            if !isCovered,
+               let alt = viewModel.metadata?.alt,
                let title = viewModel.metadata?.title,
                alt != title,
                !alt.isEmpty {

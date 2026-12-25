@@ -584,6 +584,8 @@ struct QuotedNoteView: View {
                         onProfileTap: onProfileTap,
                         linked: false
                     )
+                } else if SensitivePosts.shared.isCovered(event) {
+                    SensitiveCover(event: event)
                 } else {
                     // "Long" for an embedded preview is text past the threshold,
                     // rendered height overflowing the collapsed cap, OR any

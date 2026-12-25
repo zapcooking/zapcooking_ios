@@ -1141,11 +1141,16 @@ struct PostCardView: View {
     @ViewBuilder
     private func videoBody(_ displayEvent: NostrEvent) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            VideoCardContent(
-                event: displayEvent,
-                profiles: profiles,
-                onProfileTap: onProfileTap
-            )
+            if VideoRoute(event: displayEvent) == nil, SensitivePosts.shared.isCovered(displayEvent) {
+                // It has no page of its own, where Show would be.
+                SensitiveCover(event: displayEvent)
+            } else {
+                VideoCardContent(
+                    event: displayEvent,
+                    profiles: profiles,
+                    onProfileTap: onProfileTap
+                )
+            }
 
             if !activeUserIsWatchOnly { actionBar }
 
