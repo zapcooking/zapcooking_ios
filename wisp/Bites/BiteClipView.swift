@@ -33,6 +33,11 @@ struct BiteClipView: View {
         .init(active: active, load: autoplay || tapped != nil, play: tapped ?? autoplay, muted: muted, online: online)
     }
 
+    /// Without sound, music from another app goes on.
+    private func takeSound() {
+        if muted { MediaAudioSession.activateMixed() } else { MediaAudioSession.activateExclusive() }
+    }
+
     var body: some View {
         GeometryReader { frame in
             let fills = BiteRules.fillsFrame(clip: player.size, frame: frame.size)
@@ -72,7 +77,10 @@ struct BiteClipView: View {
         .accessibilityAction { tapped = !wish.play }
         .onAppear { player.update(wish) }
         .onChange(of: wish) { _, new in player.update(new) }
-        .onChange(of: active) { _, now in if !now { tapped = nil } }
+        .onChange(of: active, initial: true) { _, now in
+            if now { takeSound() } else { tapped = nil }
+        }
+        .onChange(of: muted) { if active { takeSound() } }
         .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)) { note in
             let type = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
             if type == AVAudioSession.InterruptionType.ended.rawValue { player.resume() }
@@ -118,6 +126,21 @@ private struct BiteLayer: UIViewRepresentable {
 
 /// What Bites says. Not translated yet, and all of it needs Seth's yes in a test build.
 enum BitesText {
+    static let name = "Bites"
+    static let back = "Back"
+    static let viewRecipe = "View recipe"
+    static let end = "You've seen all the Bites for now."
+    static let empty = "No Bites yet."
+    static let failed = "We couldn't load Bites. Check your connection and try again."
+    static let offline = "You're offline. Bites will load when you're connected again."
+    static let tryAgain = "Try again"
+    static let more = "more"
+    static let less = "less"
+    static let options = "More options"
+    static let share = "Share"
+    static let soundOn = "Turn sound on"
+    static let soundOff = "Turn sound off"
+    static func videoBy(_ name: String) -> String { "Video by \(name)" }
     static let video = "Video"
     static let loading = "Loading"
     static let play = "Plays the video"
