@@ -385,16 +385,6 @@ struct VideoView: View {
             VStack(alignment: .leading, spacing: 0) {
                 InlineVideoView(meta: meta.primary)
                     .modifier(AltAccessibilityLabel(label: meta.alt ?? meta.title ?? "Video"))
-                if let warning = meta.contentWarning, !warning.isEmpty {
-                    Label(warning, systemImage: "exclamationmark.triangle")
-                        .font(AppFont.bodySmall)
-                        .foregroundStyle(.orange)
-                        .padding(10)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(Color.orange.opacity(0.1), in: RoundedRectangle(cornerRadius: 8))
-                        .padding(.horizontal, 16)
-                        .padding(.top, 10)
-                }
             }
             .padding(.top, 8)
         } else {

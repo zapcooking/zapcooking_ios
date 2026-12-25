@@ -33,11 +33,25 @@ struct SensitivePostsTests {
         #expect(posts.preview(clip) == "Lunch")
     }
 
-    @Test func bothKindsOfClipAreCovered_andNothingElseYet() {
+    @Test func everyKindIsCovered_butNotYetArticles() {
         let posts = SensitivePosts()
         let marked = [["d", "x"], ["content-warning", ""]]
-        #expect([22, 34236].allSatisfy { posts.isCovered(post(marked, kind: $0)) })
-        #expect(![1, 20, 21, 30023, 34235].contains { posts.isCovered(post(marked, kind: $0)) })
+        #expect([1, 20, 21, 22, 1068, 1111, 6969, 34235, 34236].allSatisfy { posts.isCovered(post(marked, kind: $0)) })
+        #expect(!posts.isCovered(post(marked, kind: 30023)))
+    }
+
+    @Test func aFreshTileHasNoPictureOrWords_untilShow() {
+        func note(_ tags: [[String]]) -> NostrEvent {
+            NostrEvent(id: UUID().uuidString, pubkey: "a", kind: 1, createdAt: 1, tags: tags,
+                       content: "Lunch https://example.com/a.jpg", sig: "")
+        }
+        #expect(FreshSpotlightTile.picture(note([])) == "https://example.com/a.jpg")
+        let marked = note([["content-warning", ""]])
+        #expect(FreshSpotlightTile.picture(marked) == nil)
+        #expect(FreshSpotlightTile.words(marked, profiles: [:]) == "Sensitive content")
+        SensitivePosts.shared.show(marked)
+        #expect(FreshSpotlightTile.picture(marked) != nil)
+        #expect(FreshSpotlightTile.words(marked, profiles: [:]) == "Lunch")
     }
 
     /// Lists load pictures for the posts just off screen. The ids are new ones, because what was

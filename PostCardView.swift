@@ -240,6 +240,7 @@ struct PostCardView: View {
         let target = resolveRepost().event
         return !isPrivate
             && target.kind == 1
+            && !SensitivePosts.shared.isCovered(target)
             && NoteReviewTrigger.isEligible(noteContent: target.content)
     }
 
@@ -347,6 +348,7 @@ struct PostCardView: View {
         // action bar, and any reply-context row are all suppressed in this
         // state — the placeholder under the banner stands in for the body.
         let isUnresolvedRepost = event.kind == 6 && displayEvent.id == event.id
+        let isCovered = SensitivePosts.shared.isCovered(displayEvent)
 
         VStack(alignment: .leading, spacing: 0) {
             if resolved.isRepost {
@@ -482,7 +484,7 @@ struct PostCardView: View {
                 // Polls and the top-zapper pill stay out of compact mode
                 // intentionally — those would crowd the slim ancestor row.
                 VStack(alignment: .leading, spacing: 8) {
-                    if SensitivePosts.shared.isCovered(displayEvent) {
+                    if isCovered {
                         SensitiveCover(event: displayEvent)
                     } else {
                         RichContentView(
@@ -511,7 +513,7 @@ struct PostCardView: View {
                             tags: displayEvent.tags,
                             createdAt: displayEvent.createdAt,
                             kind: displayEvent.kind,
-                            pollEvent: (displayEvent.kind == Nip88.kindPoll || displayEvent.kind == Nip69.kindZapPoll) ? displayEvent : nil,
+                            pollEvent: !isCovered && (displayEvent.kind == Nip88.kindPoll || displayEvent.kind == Nip69.kindZapPoll) ? displayEvent : nil,
                             profiles: profiles,
                             onProfileTap: onProfileTap,
                             onNoteTap: onNoteTap
@@ -557,11 +559,13 @@ struct PostCardView: View {
                 // reply — the subject is already established by the comment
                 // being replied to, and the "Replying to X" row above gives
                 // the local context.
-                if let external = Nip22.externalParent(of: displayEvent) {
+                if !isCovered, let external = Nip22.externalParent(of: displayEvent) {
                     externalContentCard(external)
                 }
 
-                if !displayEvent.content.isEmpty || !displayEvent.tags.isEmpty {
+                if isCovered {
+                    SensitiveCover(event: displayEvent)
+                } else if !displayEvent.content.isEmpty || !displayEvent.tags.isEmpty {
                     let cap = Self.longPostCollapsedHeight
                     let pixelLong = naturalTextHeight > cap + Self.longPostMinOverflow
                     // Char-count path is independent of measured height: a
@@ -680,9 +684,9 @@ struct PostCardView: View {
                     }
                 }
 
-                translationInline(for: displayEvent)
+                if !isCovered { translationInline(for: displayEvent) }
 
-                if displayEvent.kind == Nip88.kindPoll || displayEvent.kind == Nip69.kindZapPoll {
+                if !isCovered, displayEvent.kind == Nip88.kindPoll || displayEvent.kind == Nip69.kindZapPoll {
                     PollSection(
                         pollEvent: displayEvent,
                         onCastVote: { optionIds in handleCastVote(displayEvent, optionIds: optionIds) },
@@ -719,7 +723,7 @@ struct PostCardView: View {
                         tags: displayEvent.tags,
                         createdAt: displayEvent.createdAt,
                         kind: displayEvent.kind,
-                        pollEvent: (displayEvent.kind == Nip88.kindPoll || displayEvent.kind == Nip69.kindZapPoll) ? displayEvent : nil,
+                        pollEvent: !isCovered && (displayEvent.kind == Nip88.kindPoll || displayEvent.kind == Nip69.kindZapPoll) ? displayEvent : nil,
                         profiles: profiles,
                         onProfileTap: onProfileTap,
                         onNoteTap: onNoteTap

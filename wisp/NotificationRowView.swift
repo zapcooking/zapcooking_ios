@@ -149,7 +149,7 @@ struct NotificationRowView: View {
         // back to the most-recent voter's choice when the poll event (the label
         // source) isn't cached yet.
         if item.kind == .pollVote {
-            if let pollEvent = repo.event(forId: item.referencedEventId) {
+            if let pollEvent = repo.event(forId: item.referencedEventId), !SensitivePosts.shared.isCovered(pollEvent) {
                 let options = Nip88.parsePollOptions(pollEvent)
                 let counts = item.pollVoteCounts
                 let parts = options.compactMap { opt -> String? in
@@ -176,7 +176,7 @@ struct NotificationRowView: View {
         }
         // Kind-6969 zap polls: show selected option label.
         if item.kind == .zap, let idx = item.zapPollOptionIndex,
-           let pollEvent = repo.event(forId: item.referencedEventId) {
+           let pollEvent = repo.event(forId: item.referencedEventId), !SensitivePosts.shared.isCovered(pollEvent) {
             let opts = Nip69.parseZapPollOptions(pollEvent)
             if let label = opts.first(where: { $0.index == idx })?.label {
                 Text("voted: \(label)")
