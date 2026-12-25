@@ -53,6 +53,8 @@ final class BitePlayer {
     @ObservationIgnored private var played = false
     /// Where it stopped, until it plays again.
     @ObservationIgnored private var resumeAt = CMTime.zero
+    /// Off once the phone turned out to be full: then the system streams the clip.
+    @ObservationIgnored private var saves = true
 
     @ObservationIgnored private var next: Task<Void, Never>?
     @ObservationIgnored private var stalling: Task<Void, Never>?
@@ -94,6 +96,7 @@ final class BitePlayer {
         wish = Wish()
         next?.cancel()
         stalling?.cancel()
+        stalling = nil
         isStalled = false
         drop()
     }
@@ -105,7 +108,7 @@ final class BitePlayer {
         drop()
         failed = false
         while address < video.variants.count {
-            if let clip = store.clip(video.variants[address]) { return start(clip) }
+            if let clip = store.clip(video.variants[address], saving: saves) { return start(clip) }
             address += 1
         }
         failed = true
@@ -183,10 +186,15 @@ final class BitePlayer {
     /// This address can't be played, or can't go on.
     private func lost(_ broken: AVPlayerItem) {
         guard broken === item else { return }
+        if address < video.variants.count { store.discard(video.variants[address]) }
         let at = player.currentTime()
         if at.isNumeric, at > resumeAt { resumeAt = at }
+        let isFull = saves && clip?.couldntSave == true
         drop()
-        if address + 1 < video.variants.count {
+        if isFull {
+            saves = false
+            open()
+        } else if address + 1 < video.variants.count {
             address += 1
             open()
         } else {

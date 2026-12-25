@@ -11,8 +11,9 @@ struct BiteClipView: View {
     let active: Bool
     let muted: Bool
     let online: Bool
+    private let onSkip: () -> Void
 
-    @State private var player: BitePlayer
+    @State private var holder = Holder()
     /// What the cook last tapped, until the clip leaves the screen.
     @State private var tapped: Bool?
     @State private var hasPicture = false
@@ -24,13 +25,32 @@ struct BiteClipView: View {
         self.active = active
         self.muted = muted
         self.online = online
-        _player = State(initialValue: BitePlayer(video, onSkip: onSkip))
+        self.onSkip = onSkip
     }
+
+    /// Makes the player once. In `init` there would be a new one for every redraw.
+    private final class Holder {
+        private var player: BitePlayer?
+
+        func player(for video: BiteVideo, _ onSkip: @escaping () -> Void) -> BitePlayer {
+            if let player { return player }
+            let new = BitePlayer(video, onSkip: onSkip)
+            player = new
+            return new
+        }
+    }
+
+    private var player: BitePlayer { holder.player(for: video, onSkip) }
 
     private var autoplay: Bool { settings.autoLoadMedia && settings.videoAutoplay && !reduceMotion }
 
     private var wish: BitePlayer.Wish {
         .init(active: active, load: autoplay || tapped != nil, play: tapped ?? autoplay, muted: muted, online: online)
+    }
+
+    /// Without sound, music from another app goes on.
+    private func takeSound() {
+        if muted { MediaAudioSession.activateMixed() } else { MediaAudioSession.activateExclusive() }
     }
 
     var body: some View {
@@ -72,7 +92,10 @@ struct BiteClipView: View {
         .accessibilityAction { tapped = !wish.play }
         .onAppear { player.update(wish) }
         .onChange(of: wish) { _, new in player.update(new) }
-        .onChange(of: active) { _, now in if !now { tapped = nil } }
+        .onChange(of: active, initial: true) { _, now in
+            if now { takeSound() } else { tapped = nil }
+        }
+        .onChange(of: muted) { if active { takeSound() } }
         .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)) { note in
             let type = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
             if type == AVAudioSession.InterruptionType.ended.rawValue { player.resume() }
@@ -118,6 +141,21 @@ private struct BiteLayer: UIViewRepresentable {
 
 /// What Bites says. Not translated yet, and all of it needs Seth's yes in a test build.
 enum BitesText {
+    static let name = "Bites"
+    static let back = "Back"
+    static let viewRecipe = "View recipe"
+    static let end = "You've seen all the Bites for now."
+    static let empty = "No Bites yet."
+    static let failed = "We couldn't load Bites. Check your connection and try again."
+    static let offline = "You're offline. Bites will load when you're connected again."
+    static let tryAgain = "Try again"
+    static let more = "more"
+    static let less = "less"
+    static let options = "More options"
+    static let share = "Share"
+    static let soundOn = "Turn sound on"
+    static let soundOff = "Turn sound off"
+    static func videoBy(_ name: String) -> String { "Video by \(name)" }
     static let video = "Video"
     static let loading = "Loading"
     static let play = "Plays the video"

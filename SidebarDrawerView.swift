@@ -26,6 +26,7 @@ struct SidebarDrawerView: View {
     var onOpenCustomEmojis: () -> Void = {}
     var onOpenLists: () -> Void = {}
     var onOpenPolls: () -> Void = {}
+    var onOpenBites: () -> Void = {}
     /// Memories ("On this day") sheet — the user's own notes 1/2/3 years back.
     var onOpenMemories: () -> Void = {}
     var onOpenHashtagSets: () -> Void = {}
@@ -383,6 +384,11 @@ struct SidebarDrawerView: View {
             // the top of the drawer — still drawer-only for App Store review.
             DrawerRow(icon: "fork.knife", label: "My Kitchen") {
                 onSelectTab(.kitchen)
+            }
+            if FeatureFlags.bitesEnabled {
+                DrawerRow(icon: "play.rectangle.on.rectangle", label: BitesText.name) {
+                    onOpenBites()
+                }
             }
             DrawerRow(
                 icon: "network",

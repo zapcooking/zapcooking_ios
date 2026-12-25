@@ -16,6 +16,10 @@ struct BitePlayerTests {
             var status = 200
             /// Ends the connection after this many bytes, once.
             var cutAfter: Int?
+            /// What the server has from then on.
+            var videoAfterCut: Data?
+            /// Addresses that are never found.
+            var missing = Set<String>()
             var statesLength = true
             var silent = false
             var ranges = true
@@ -46,6 +50,7 @@ struct BitePlayerTests {
                 Self.setup.asked[request.url!.absoluteString, default: []].append(range)
                 let now = Self.setup
                 Self.setup.cutAfter = nil
+                if now.cutAfter != nil, let new = now.videoAfterCut { Self.setup.video = new }
                 return (now, now.cutAfter)
             }
             if setup.silent { return }
@@ -54,7 +59,8 @@ struct BitePlayerTests {
             var headers = ["Content-Type": "video/mp4", "ETag": "\"one\""]
             if setup.statesLength { headers["Content-Length"] = "\(body.count)" }
             if from > 0 { headers["Content-Range"] = "bytes \(from)-\(setup.video.count - 1)/\(setup.video.count)" }
-            let status = setup.status == 200 && from > 0 ? 206 : setup.status
+            let known = setup.missing.contains(request.url!.absoluteString) ? 404 : setup.status
+            let status = known == 200 && from > 0 ? 206 : known
             let answer = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: headers)!
             client?.urlProtocol(self, didReceive: answer, cacheStoragePolicy: .notAllowed)
             if let cut {
@@ -142,11 +148,13 @@ struct BitePlayerTests {
         #expect(try Data(contentsOf: store.file(for: variant())) == video)
         clip.cancel()
 
-        VideoServer.change { $0.cutAfter = 1000 }
+        let changed = video + [0]
+        VideoServer.change {
+            $0.cutAfter = 1000
+            $0.videoAfterCut = changed
+        }
         let other = try #require(store.clip(variant("b")))
-        #expect(await eventually { other.received == 1000 })
-        VideoServer.change { $0.video.append(0) }
-        #expect(await eventually { files.count == 1 })
+        #expect(await eventually { files.count == 1 && VideoServer.requests(address("b")).count == 2 })
         #expect((try? await other.asset.load(.isPlayable)) != true)
     }
 
@@ -205,6 +213,37 @@ struct BitePlayerTests {
         #expect(VideoServer.requests(address("a")).count == 1)
     }
 
+    @Test func anEmptyAnswerIsntKept() async throws {
+        VideoServer.change { $0.video = Data() }
+        let clip = try #require(store().clip(variant()))
+        #expect((try? await clip.asset.load(.isPlayable)) != true)
+        #expect(await eventually { files.isEmpty })
+    }
+
+    @Test func aFullLogoutEmptiesTheFolder_andClipsStillPlayAfter() async throws {
+        let store = store()
+        let first = try #require(store.clip(variant()))
+        #expect(await eventually { files.first?.hasSuffix(".mp4") == true })
+        first.cancel()
+        VideoServer.change { $0.silent = true }
+        _ = store.clip(variant("b"))
+        store.clear()
+        #expect(files.isEmpty)
+        VideoServer.change { $0.silent = false }
+        // Also when the system took the folder itself.
+        try FileManager.default.removeItem(at: folder)
+        let again = try #require(store.clip(variant()))
+        #expect(try await again.asset.load(.isPlayable))
+        #expect(await eventually { files.first?.hasSuffix(".mp4") == true })
+    }
+
+    @Test func whenNoFileCanBeMadeTheSystemStreamsTheClip() throws {
+        // A file where the folder should be.
+        try Data([1]).write(to: folder)
+        let clip = try #require(store().clip(variant()))
+        #expect(clip.asset.url.absoluteString == address("a"))
+    }
+
     @Test func onlySecureAddressesAreOpened() {
         #expect(store().clip(.init(url: "http://v.example/a.mp4", mime: "video/mp4")) == nil)
         #expect(store().clip(.init(url: "file:///etc/hosts", mime: "video/mp4")) == nil)
@@ -213,6 +252,13 @@ struct BitePlayerTests {
     // MARK: - The player
 
     private final class Skips { var count = 0 }
+
+    private nonisolated final class Opened: @unchecked Sendable {
+        private let lock = NSLock()
+        private var all: [String] = []
+        var urls: [String] { lock.withLock { all } }
+        func add(_ url: String) { lock.withLock { all.append(url) } }
+    }
 
     private func player(_ video: BiteVideo, _ skips: Skips) -> BitePlayer {
         BitePlayer(
@@ -270,11 +316,10 @@ struct BitePlayerTests {
         let skips = Skips()
         let player = player(try clip("url https://v.example/broken", "m video/mp4", "fallback \(address("a"))"), skips)
         defer { player.close() }
-        VideoServer.change { $0.status = 404 }
+        VideoServer.change { $0.missing = ["https://v.example/broken"] }
         player.update(watching)
-        #expect(await eventually { !VideoServer.requests("https://v.example/broken").isEmpty })
-        VideoServer.change { $0.status = 200 }
         #expect(await eventually { player.isPlaying })
+        #expect(VideoServer.requests("https://v.example/broken").count == 1)
         #expect(skips.count == 0)
     }
 
@@ -343,6 +388,37 @@ struct BitePlayerTests {
         defer { player.close() }
         player.update(watching)
         #expect(await eventually { skips.count == 1 })
+        // Fixed at the server, it can be downloaded again.
+        #expect(await eventually { files.isEmpty })
+    }
+
+    @Test func onAFullPhoneTheClipIsStreamed_notSkipped() async throws {
+        let skips = Skips()
+        let full = BiteStore(folder: folder, configuration: VideoServer.configuration, retryAfter: 0.05) { _, _ in
+            throw CocoaError(.fileWriteOutOfSpace)
+        }
+        let player = BitePlayer(try clip("url \(address("a"))"), store: full, timing: .init(giveUp: 60, offlineNotice: 60)) { skips.count += 1 }
+        defer { player.close() }
+        // Every video it's given: the system fails this made-up address almost at once.
+        let opened = Opened()
+        let watch = player.player.observe(\.currentItem) { player, _ in
+            if let url = (player.currentItem?.asset as? AVURLAsset)?.url.absoluteString { opened.add(url) }
+        }
+        defer { watch.invalidate() }
+        player.update(watching)
+        let remote = address("a")
+        #expect(await eventually { opened.urls.contains(remote) })
+        #expect(skips.count == 0 && files.isEmpty)
+    }
+
+    @Test func comingBackToAClipThatWasLoadingShowsItsLoading() async throws {
+        VideoServer.change { $0.silent = true }
+        let player = player(try clip("url \(address("a"))"), Skips())
+        defer { player.close() }
+        player.update(watching)
+        player.close()
+        player.update(watching)
+        #expect(await eventually { player.isStalled })
     }
 
     @Test func closingLetsGoOfEverything() async throws {

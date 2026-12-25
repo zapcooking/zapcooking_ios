@@ -98,11 +98,12 @@ enum AppDataWipe {
             }
         }
 
-        // Caches/{wisp_avatars, wisp_emojis}. Image data, no other implications.
+        // Caches/{wisp_avatars, wisp_emojis, Bites}. Images and watched clips, no other implications.
         if let caches = fm.urls(for: .cachesDirectory, in: .userDomainMask).first {
             try? fm.removeItem(at: caches.appendingPathComponent("wisp_avatars", isDirectory: true))
             try? fm.removeItem(at: caches.appendingPathComponent("wisp_emojis", isDirectory: true))
         }
+        BiteStore.shared.clear()
     }
 
     // MARK: - Keychain

@@ -106,9 +106,9 @@ nonisolated enum Nip19 {
         return try? bech32Encode(hrp: "note", data: eventId)
     }
 
-    /// Encode `nevent1...` with optional relay hints and author pubkey.
+    /// Encode `nevent1...` with optional relay hints, author pubkey and kind.
     /// `eventId32` and `author32` are raw 32-byte values (not hex).
-    static func neventEncode(eventId32: [UInt8], relays: [String] = [], author32: [UInt8]? = nil) -> String? {
+    static func neventEncode(eventId32: [UInt8], relays: [String] = [], author32: [UInt8]? = nil, kind: Int? = nil) -> String? {
         guard eventId32.count == 32 else { return nil }
         if let author32, author32.count != 32 { return nil }
         var tlv: [UInt8] = []
@@ -118,6 +118,9 @@ nonisolated enum Nip19 {
         }
         if let author32 {
             appendTlv(&tlv, type: 0x02, value: author32)
+        }
+        if let kind {
+            appendTlv(&tlv, type: 0x03, value: [24, 16, 8, 0].map { UInt8((kind >> $0) & 0xFF) })
         }
         return try? bech32Encode(hrp: "nevent", data: tlv)
     }
