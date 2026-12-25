@@ -11,8 +11,9 @@ struct BiteClipView: View {
     let active: Bool
     let muted: Bool
     let online: Bool
+    private let onSkip: () -> Void
 
-    @State private var player: BitePlayer
+    @State private var holder = Holder()
     /// What the cook last tapped, until the clip leaves the screen.
     @State private var tapped: Bool?
     @State private var hasPicture = false
@@ -24,8 +25,22 @@ struct BiteClipView: View {
         self.active = active
         self.muted = muted
         self.online = online
-        _player = State(initialValue: BitePlayer(video, onSkip: onSkip))
+        self.onSkip = onSkip
     }
+
+    /// Makes the player once. In `init` there would be a new one for every redraw.
+    private final class Holder {
+        private var player: BitePlayer?
+
+        func player(for video: BiteVideo, _ onSkip: @escaping () -> Void) -> BitePlayer {
+            if let player { return player }
+            let new = BitePlayer(video, onSkip: onSkip)
+            player = new
+            return new
+        }
+    }
+
+    private var player: BitePlayer { holder.player(for: video, onSkip) }
 
     private var autoplay: Bool { settings.autoLoadMedia && settings.videoAutoplay && !reduceMotion }
 

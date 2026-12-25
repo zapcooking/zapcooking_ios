@@ -20,35 +20,53 @@ final class BiteStore {
     private let limits: Limits
     private let configuration: URLSessionConfiguration
     private let retryAfter: TimeInterval
+    private let write: BiteDownload.Write
     private static let unfinished = "part"
 
     init(
-        folder: URL, limits: Limits = Limits(), configuration: URLSessionConfiguration = .ephemeral, retryAfter: TimeInterval = 3
+        folder: URL, limits: Limits = Limits(), configuration: URLSessionConfiguration = .ephemeral, retryAfter: TimeInterval = 3,
+        write: @escaping BiteDownload.Write = { try $0.write(contentsOf: $1) }
     ) {
         self.folder = folder
         self.limits = limits
         self.configuration = configuration
         self.retryAfter = retryAfter
-        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        self.write = write
         // Left behind when the app was closed during a download.
         for file in files() where file.pathExtension == Self.unfinished { try? FileManager.default.removeItem(at: file) }
     }
 
     /// A clip to play: from the phone if it's there, or downloaded once while it plays.
-    /// Streams (HLS) come in many small files, and are left to the system.
-    func clip(_ variant: BiteVideo.Variant) -> BiteClip? {
+    /// Streams (HLS) come in many small files, and are left to the system. So is any clip when
+    /// nothing can be saved: the phone may be full. `saving` is off once that was found out.
+    func clip(_ variant: BiteVideo.Variant, saving: Bool = true) -> BiteClip? {
         guard let url = URL(string: variant.url), url.scheme?.lowercased() == "https" else { return nil }
-        if variant.isHls { return BiteClip(asset: AVURLAsset(url: url), download: nil) }
+        let streamed = BiteClip(asset: AVURLAsset(url: url), download: nil)
+        if variant.isHls || !saving { return streamed }
         let file = file(for: variant)
         if FileManager.default.fileExists(atPath: file.path) {
             touch(file)
             return BiteClip(asset: AVURLAsset(url: file), download: nil)
         }
+        // Every time: the system may have taken the folder away since.
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let download = BiteDownload(
             url, mime: variant.mime, to: file, part: folder.appending(path: "\(UUID().uuidString).\(Self.unfinished)"),
-            limit: limits.clip, configuration: configuration, retryAfter: retryAfter
+            limit: limits.clip, configuration: configuration, retryAfter: retryAfter, write: write
         ) { [weak self] in self?.trim() }
-        return download.map { BiteClip(asset: $0.asset, download: $0) }
+        return download.map { BiteClip(asset: $0.asset, download: $0) } ?? streamed
+    }
+
+    /// The kept file of a clip that couldn't be played. It may be an error page, so the next
+    /// try downloads it again.
+    func discard(_ variant: BiteVideo.Variant) {
+        try? FileManager.default.removeItem(at: file(for: variant))
+    }
+
+    /// On a full logout: what was watched here leaves the phone. A download that's still
+    /// running isn't kept either, because its file is gone.
+    func clear() {
+        for file in files() { try? FileManager.default.removeItem(at: file) }
     }
 
     /// The same address is always the same file. The system goes by the ending to tell what's in it.
@@ -96,6 +114,9 @@ final class BiteClip {
     /// Goes up as the clip downloads. Always zero for one that's on the phone already.
     var received: Int { download?.received ?? 0 }
 
+    /// It ended because the file couldn't be written.
+    var couldntSave: Bool { download?.couldntSave ?? false }
+
     func cancel() { download?.cancel() }
 }
 
@@ -113,6 +134,8 @@ nonisolated final class BiteDownload: NSObject, @unchecked Sendable {
     private let limit: Int
     private let retryAfter: TimeInterval
     private let onSaved: @MainActor @Sendable () -> Void
+    typealias Write = @Sendable (FileHandle, Data) throws -> Void
+    private let write: Write
 
     private let handle: FileHandle
     private var session: URLSession?
@@ -125,6 +148,7 @@ nonisolated final class BiteDownload: NSObject, @unchecked Sendable {
     private var tag: String?
     private var ended = false
     private var failure: Error?
+    private var phoneIsFull = false
 
     /// Players only ask us, and not the network, for an address they don't know.
     private static let scheme = "zapbite"
@@ -132,7 +156,7 @@ nonisolated final class BiteDownload: NSObject, @unchecked Sendable {
 
     init?(
         _ url: URL, mime: String, to file: URL, part: URL, limit: Int, configuration: URLSessionConfiguration,
-        retryAfter: TimeInterval, onSaved: @escaping @MainActor @Sendable () -> Void
+        retryAfter: TimeInterval, write: @escaping Write, onSaved: @escaping @MainActor @Sendable () -> Void
     ) {
         guard var address = URLComponents(url: url, resolvingAgainstBaseURL: false),
               FileManager.default.createFile(atPath: part.path, contents: nil),
@@ -147,6 +171,7 @@ nonisolated final class BiteDownload: NSObject, @unchecked Sendable {
         self.handle = handle
         self.retryAfter = retryAfter
         self.onSaved = onSaved
+        self.write = write
         asset = AVURLAsset(url: own)
         super.init()
         asset.resourceLoader.setDelegate(self, queue: queue)
@@ -160,6 +185,7 @@ nonisolated final class BiteDownload: NSObject, @unchecked Sendable {
     }
 
     var received: Int { queue.sync { have } }
+    var couldntSave: Bool { queue.sync { phoneIsFull } }
 
     func cancel() {
         queue.async { self.end(CancellationError()) }
@@ -288,9 +314,9 @@ nonisolated extension BiteDownload: URLSessionDataDelegate {
         guard have + data.count <= limit else { return end(URLError(.dataLengthExceedsMaximum)) }
         do {
             try handle.seek(toOffset: UInt64(have))
-            try handle.write(contentsOf: data)
+            try write(handle, data)
         } catch {
-            // The phone is full.
+            phoneIsFull = true
             return end(error)
         }
         have += data.count
@@ -299,7 +325,7 @@ nonisolated extension BiteDownload: URLSessionDataDelegate {
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         guard !ended else { return }
-        if error == nil, length == nil || have == length { return end(nil) }
+        if error == nil, length == nil || have == length { return end(have > 0 ? nil : URLError(.zeroByteResource)) }
         // Nothing arrived yet: the address may be wrong, so the next one gets its turn.
         if have == 0, let error { return end(error) }
         queue.asyncAfter(deadline: .now() + retryAfter) { self.start() }

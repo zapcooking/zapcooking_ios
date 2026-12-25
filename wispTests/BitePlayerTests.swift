@@ -205,6 +205,37 @@ struct BitePlayerTests {
         #expect(VideoServer.requests(address("a")).count == 1)
     }
 
+    @Test func anEmptyAnswerIsntKept() async throws {
+        VideoServer.change { $0.video = Data() }
+        let clip = try #require(store().clip(variant()))
+        #expect((try? await clip.asset.load(.isPlayable)) != true)
+        #expect(await eventually { files.isEmpty })
+    }
+
+    @Test func aFullLogoutEmptiesTheFolder_andClipsStillPlayAfter() async throws {
+        let store = store()
+        let first = try #require(store.clip(variant()))
+        #expect(await eventually { files.first?.hasSuffix(".mp4") == true })
+        first.cancel()
+        VideoServer.change { $0.silent = true }
+        _ = store.clip(variant("b"))
+        store.clear()
+        #expect(files.isEmpty)
+        VideoServer.change { $0.silent = false }
+        // Also when the system took the folder itself.
+        try FileManager.default.removeItem(at: folder)
+        let again = try #require(store.clip(variant()))
+        #expect(try await again.asset.load(.isPlayable))
+        #expect(await eventually { files.first?.hasSuffix(".mp4") == true })
+    }
+
+    @Test func whenNoFileCanBeMadeTheSystemStreamsTheClip() throws {
+        // A file where the folder should be.
+        try Data([1]).write(to: folder)
+        let clip = try #require(store().clip(variant()))
+        #expect(clip.asset.url.absoluteString == address("a"))
+    }
+
     @Test func onlySecureAddressesAreOpened() {
         #expect(store().clip(.init(url: "http://v.example/a.mp4", mime: "video/mp4")) == nil)
         #expect(store().clip(.init(url: "file:///etc/hosts", mime: "video/mp4")) == nil)
@@ -343,6 +374,31 @@ struct BitePlayerTests {
         defer { player.close() }
         player.update(watching)
         #expect(await eventually { skips.count == 1 })
+        // Fixed at the server, it can be downloaded again.
+        #expect(await eventually { files.isEmpty })
+    }
+
+    @Test func onAFullPhoneTheClipIsStreamed_notSkipped() async throws {
+        let skips = Skips()
+        let full = BiteStore(folder: folder, configuration: VideoServer.configuration, retryAfter: 0.05) { _, _ in
+            throw CocoaError(.fileWriteOutOfSpace)
+        }
+        let player = BitePlayer(try clip("url \(address("a"))"), store: full, timing: .init(giveUp: 5)) { skips.count += 1 }
+        defer { player.close() }
+        player.update(watching)
+        let remote = address("a")
+        #expect(await eventually { (player.player.currentItem?.asset as? AVURLAsset)?.url.absoluteString == remote })
+        #expect(skips.count == 0 && files.isEmpty)
+    }
+
+    @Test func comingBackToAClipThatWasLoadingShowsItsLoading() async throws {
+        VideoServer.change { $0.silent = true }
+        let player = player(try clip("url \(address("a"))"), Skips())
+        defer { player.close() }
+        player.update(watching)
+        player.close()
+        player.update(watching)
+        #expect(await eventually { player.isStalled })
     }
 
     @Test func closingLetsGoOfEverything() async throws {
