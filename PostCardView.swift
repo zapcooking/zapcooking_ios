@@ -34,6 +34,10 @@ struct PostCardView: View {
     /// not identity, and depth-cap folding means a reply's visual position
     /// doesn't always trace cleanly back to its parent.
     var replyToLabelOverride: String? = nil
+    /// Set by the comments under a recipe. Puts "Replying to" after the author, so a
+    /// screen reader says who wrote it, who it answers, and then the text; lets both
+    /// names wrap; and names the reply and menu buttons.
+    var inRecipeThread: Bool = false
     /// Set by ThreadView on a muted reply the reader chose to view: puts a
     /// trailing "Hide" on the "Replying to" row that re-collapses it. The row
     /// is rendered for this even when it would otherwise have no label.
@@ -349,7 +353,7 @@ struct PostCardView: View {
                 repostBanner
             }
 
-            if !isUnresolvedRepost, showReplyContext {
+            if !isUnresolvedRepost, showReplyContext, !inRecipeThread {
                 replyingToRow(for: displayEvent)
             }
 
@@ -396,7 +400,7 @@ struct PostCardView: View {
                                         textStyle: .subheadline,
                                         weight: .semibold,
                                         color: .label,
-                                        lineLimit: 1
+                                        lineLimit: inRecipeThread ? nil : 1
                                     )
                                 }
                                 .buttonStyle(.plain)
@@ -447,6 +451,10 @@ struct PostCardView: View {
             }
             .padding(.horizontal, 16)
             .padding(.top, 12)
+            }
+
+            if !isUnresolvedRepost, showReplyContext, inRecipeThread {
+                replyingToRow(for: displayEvent)
             }
 
             // Post body — full card width, not indented under the avatar. Lets
@@ -947,7 +955,7 @@ struct PostCardView: View {
                     Text(label)
                         .font(.caption)
                         .foregroundStyle(.secondary)
-                        .lineLimit(1)
+                        .lineLimit(inRecipeThread ? nil : 1)
                 }
                 if let onHideMuted {
                     Spacer(minLength: 8)
@@ -1249,6 +1257,7 @@ struct PostCardView: View {
                     icon: "bubble.right",
                     count: replyCount
                 )
+                .modifier(AltAccessibilityLabel(label: inRecipeThread ? "Reply" : nil))
             }
             .buttonStyle(.plain)
             Spacer(minLength: 0)
@@ -1518,6 +1527,7 @@ struct PostCardView: View {
                 .foregroundStyle(.secondary)
         }
         .buttonStyle(.plain)
+        .modifier(AltAccessibilityLabel(label: inRecipeThread ? "More options" : nil))
         .accessibilityIdentifier("post-overflow-menu")
         .popover(isPresented: $showOverflowMenu) {
             VStack(alignment: .leading, spacing: 0) {

@@ -68,8 +68,9 @@ nonisolated struct PlannerRelays: Equatable {
 
 /// What a read found for one week.
 nonisolated struct PlannerWeekRead {
-    /// The newest valid record any relay sent.
-    var event: NostrEvent?
+    /// Every valid record any relay sent. Relays that haven't seen the newest one still
+    /// have an older one.
+    var events: [NostrEvent]
     /// `isComplete` over the cook's own relays.
     var complete: Bool
     /// One of the cook's own relays sent a record.
@@ -182,8 +183,7 @@ struct PlannerRelayReader {
         )
         return reads.mapValues { read in
             PlannerWeekRead(
-                event: read.events.reduce(nil) { PlannerLogic.isNewer($1, than: $0) ? $1 : $0 },
-                complete: read.complete, foundOnOwn: read.foundOnOwn,
+                events: read.events, complete: read.complete, foundOnOwn: read.foundOnOwn,
                 unfinished: read.unfinished, silent: read.silent
             )
         }

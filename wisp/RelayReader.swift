@@ -69,12 +69,15 @@ struct RelayReader {
     ///   ends without an answer. `isAnswer` says whether an item's events are one.
     /// - `limit`: the longest it may take.
     /// - `onEvent`: each new event, as it arrives.
+    /// - `onFinished`: each deciding relay that finished, after its events. The read may
+    ///   still go on for the others.
     func read<Item: Hashable>(
         _ items: [Item], prefix: String, filters: [NostrFilter], relays: PlannerRelays,
         everyRelay: Bool = false, needed: String? = nil, limit: TimeInterval = .infinity,
         item: (NostrEvent) -> Item?,
         isAnswer: (Item, [NostrEvent]) -> Bool = { !$1.isEmpty },
-        onEvent: (Item, NostrEvent) -> Void = { _, _ in }
+        onEvent: (Item, NostrEvent) -> Void = { _, _ in },
+        onFinished: (_ relay: String) -> Void = { _ in }
     ) async -> [Item: RelayItemRead] {
         let inbox = Inbox()
         let subId = prefix + "-" + String(UUID().uuidString.prefix(8)).lowercased()
@@ -133,6 +136,7 @@ struct RelayReader {
                         }
                     }
                 case .eose:
+                    if !state.done, relays.own.contains(message.relay) { onFinished(message.relay) }
                     state.done = true
                     state.wantsLogin = false
                 case .refused:
