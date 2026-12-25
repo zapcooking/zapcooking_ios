@@ -22,7 +22,13 @@ final class PeopleListRepository {
     @ObservationIgnored private var loadedFor: String?
     @ObservationIgnored private var listUpdatedAt: [String: Int] = [:]
 
+    @ObservationIgnored private let relayAccess: ListRelays
+
     private static let indexerRelays = RelayDefaults.indexers
+
+    init(relays: ListRelays? = nil) {
+        relayAccess = relays ?? .live
+    }
 
     // MARK: - Lifecycle
 
@@ -32,17 +38,18 @@ final class PeopleListRepository {
             loadFromDefaults(pubkey: pubkey)
             loadedFor = pubkey
         }
+        await rereadKeptTexts(keypair: keypair)
 
         let relays = topWriteRelays(pubkey: pubkey)
-        let events = await RelayPool.query(
-            relays: relays + Self.indexerRelays,
-            filter: NostrFilter(
+        let events = await relayAccess.fetch(
+            relays + Self.indexerRelays,
+            NostrFilter(
                 kinds: [Nip51UserLists.kindPeopleList],
                 authors: [pubkey],
                 limit: 200
             ),
-            timeout: 8
-        )
+            false
+        ).events
 
         // Newest version per list only, and only if newer than what we hold:
         // each private list costs a decrypt, which for a remote signer is a
@@ -54,7 +61,7 @@ final class PeopleListRepository {
             newest[d] = event
         }
         for (d, event) in newest {
-            if let existingTs = listUpdatedAt[d], event.createdAt <= existingTs { continue }
+            guard isNews(event, for: d) else { continue }
             await ingest(event, keypair: keypair, persist: true)
         }
     }
@@ -80,7 +87,8 @@ final class PeopleListRepository {
             name: trimmed,
             publicMembers: [],
             privateMembers: [],
-            createdAt: now
+            createdAt: now,
+            privatePart: .readable
         )
         lists.append(list)
         listUpdatedAt[dTag] = now
@@ -89,17 +97,14 @@ final class PeopleListRepository {
         return list
     }
 
-    func renameList(dTag: String, newName: String, keypair: Keypair) {
-        guard let idx = lists.firstIndex(where: { $0.dTag == dTag }) else { return }
+    @discardableResult
+    func renameList(dTag: String, newName: String, keypair: Keypair) async -> ListEditRefusal? {
         let trimmed = newName.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
-        var list = lists[idx]
-        list.name = trimmed
-        list.createdAt = NostrClock.now()
-        lists[idx] = list
-        listUpdatedAt[dTag] = list.createdAt
-        save(pubkey: keypair.pubkey)
-        publish(list, keypair: keypair)
+        guard !trimmed.isEmpty else { return nil }
+        return await edit(dTag, keypair: keypair) { list in
+            list.name = trimmed
+            return true
+        }
     }
 
     func deleteList(dTag: String, keypair: Keypair) {
@@ -110,62 +115,137 @@ final class PeopleListRepository {
         publishDeletion(dTag: dTag, keypair: keypair)
     }
 
-    func addMember(_ pubkey: String, to dTag: String, isPrivate: Bool, keypair: Keypair) {
+    @discardableResult
+    func addMember(_ pubkey: String, to dTag: String, isPrivate: Bool, keypair: Keypair) async -> ListEditRefusal? {
         let normalized = pubkey.lowercased()
-        guard Nip51UserLists.isHexPubkey(normalized) else { return }
-        guard let idx = lists.firstIndex(where: { $0.dTag == dTag }) else { return }
-        var list = lists[idx]
-        // Remove from both arrays first, then re-insert in target visibility.
-        list.publicMembers.removeAll { $0 == normalized }
-        list.privateMembers.removeAll { $0 == normalized }
-        if isPrivate {
-            list.privateMembers.append(normalized)
-        } else {
-            list.publicMembers.append(normalized)
+        guard Nip51UserLists.isHexPubkey(normalized) else { return nil }
+        return await edit(dTag, keypair: keypair) { list in
+            // Remove from both arrays first, then re-insert in target visibility.
+            list.publicMembers.removeAll { $0 == normalized }
+            list.privateMembers.removeAll { $0 == normalized }
+            if isPrivate {
+                list.privateMembers.append(normalized)
+            } else {
+                list.publicMembers.append(normalized)
+            }
+            return true
+        }
+    }
+
+    @discardableResult
+    func removeMember(_ pubkey: String, from dTag: String, keypair: Keypair) async -> ListEditRefusal? {
+        let normalized = pubkey.lowercased()
+        return await edit(dTag, keypair: keypair) { list in
+            let before = list.publicMembers.count + list.privateMembers.count
+            list.publicMembers.removeAll { $0 == normalized }
+            list.privateMembers.removeAll { $0 == normalized }
+            return list.publicMembers.count + list.privateMembers.count != before
+        }
+    }
+
+    @discardableResult
+    func setMemberPrivacy(_ pubkey: String, in dTag: String, isPrivate: Bool, keypair: Keypair) async -> ListEditRefusal? {
+        let normalized = pubkey.lowercased()
+        return await edit(dTag, keypair: keypair) { list in
+            if isPrivate, list.publicMembers.contains(normalized) {
+                list.publicMembers.removeAll { $0 == normalized }
+                list.privateMembers.append(normalized)
+            } else if !isPrivate, list.privateMembers.contains(normalized) {
+                list.privateMembers.removeAll { $0 == normalized }
+                list.publicMembers.append(normalized)
+            } else {
+                return false
+            }
+            return true
+        }
+    }
+
+    /// Every change to an existing list goes through here. `change` returns false when there is
+    /// nothing to change. Returns why the change was refused, or nil.
+    private func edit(
+        _ dTag: String, keypair: Keypair, _ change: (inout PeopleList) -> Bool
+    ) async -> ListEditRefusal? {
+        guard var list = list(dTag: dTag), change(&list) else { return nil }
+        if needsCheck(dTag) {
+            let account = loadedFor
+            await check(dTag, keypair: keypair)
+            guard loadedFor == account, !needsCheck(dTag) else { return .notChecked }
+        }
+        guard let idx = lists.firstIndex(where: { $0.dTag == dTag }) else { return nil }
+        list = lists[idx]
+        guard change(&list) else { return nil }
+        if case .unreadable = list.privatePart, list.privateMembers != lists[idx].privateMembers {
+            return .privatePartUnreadable
         }
         list.createdAt = NostrClock.now()
+        list.privatePart = list.privatePart ?? .readable
         lists[idx] = list
         listUpdatedAt[dTag] = list.createdAt
         save(pubkey: keypair.pubkey)
         publish(list, keypair: keypair)
+        return nil
     }
 
-    func removeMember(_ pubkey: String, from dTag: String, keypair: Keypair) {
-        let normalized = pubkey.lowercased()
-        guard let idx = lists.firstIndex(where: { $0.dTag == dTag }) else { return }
-        var list = lists[idx]
-        let before = list.publicMembers.count + list.privateMembers.count
-        list.publicMembers.removeAll { $0 == normalized }
-        list.privateMembers.removeAll { $0 == normalized }
-        guard list.publicMembers.count + list.privateMembers.count != before else { return }
-        list.createdAt = NostrClock.now()
-        lists[idx] = list
-        listUpdatedAt[dTag] = list.createdAt
-        save(pubkey: keypair.pubkey)
-        publish(list, keypair: keypair)
+    // MARK: - What the published list holds
+
+    /// The app may hold less than the published list does, so a change could erase entries.
+    private func needsCheck(_ dTag: String) -> Bool {
+        list(dTag: dTag)?.mayHaveLostPrivatePart == true
     }
 
-    func setMemberPrivacy(_ pubkey: String, in dTag: String, isPrivate: Bool, keypair: Keypair) {
-        let normalized = pubkey.lowercased()
-        guard let idx = lists.firstIndex(where: { $0.dTag == dTag }) else { return }
-        var list = lists[idx]
-        let inPublic = list.publicMembers.contains(normalized)
-        let inPrivate = list.privateMembers.contains(normalized)
-        guard inPublic || inPrivate else { return }
-        if isPrivate, inPublic {
-            list.publicMembers.removeAll { $0 == normalized }
-            list.privateMembers.append(normalized)
-        } else if !isPrivate, inPrivate {
-            list.privateMembers.removeAll { $0 == normalized }
-            list.publicMembers.append(normalized)
-        } else {
+    /// Reads the published list again. Afterwards `needsCheck` is still true if that didn't work out.
+    private func check(_ dTag: String, keypair: Keypair) async {
+        let account = loadedFor
+        let found = await relayAccess.fetch(
+            topWriteRelays(pubkey: keypair.pubkey) + Self.indexerRelays,
+            NostrFilter(kinds: [Nip51UserLists.kindPeopleList], authors: [keypair.pubkey], dTags: [dTag]),
+            true
+        )
+        guard loadedFor == account else { return }
+        let newest = found.events
+            .filter { $0.tags.first { $0.count >= 2 && $0[0] == "d" }?[1] == dTag }
+            .max { $0.createdAt < $1.createdAt }
+        if let newest, isNews(newest, for: dTag) {
+            await ingest(newest, keypair: keypair, persist: true)
             return
         }
-        list.createdAt = NostrClock.now()
-        lists[idx] = list
-        listUpdatedAt[dTag] = list.createdAt
+        // Only an older version, or none. A relay that didn't answer may have a newer one.
+        guard found.allAnswered else { return }
+        var part = ListPrivatePart.readable
+        if let newest {
+            guard let parsed = await Nip51UserLists.parsePeopleList(newest, keypair: keypair), loadedFor == account else { return }
+            part = parsed.privatePart ?? .readable
+        }
+        // The change saved here never reached the relays. It stays, with the text it left out.
+        guard let idx = lists.firstIndex(where: { $0.dTag == dTag }), lists[idx].mayHaveLostPrivatePart else { return }
+        lists[idx].privatePart = part
         save(pubkey: keypair.pubkey)
-        publish(list, keypair: keypair)
+    }
+
+    /// Newer than the copy here, or the same version when that copy may have lost its private part.
+    private func isNews(_ event: NostrEvent, for dTag: String) -> Bool {
+        guard let have = listUpdatedAt[dTag] else { return true }
+        return event.createdAt > have || (event.createdAt == have && list(dTag: dTag)?.mayHaveLostPrivatePart == true)
+    }
+
+    /// A text this account couldn't read before may be readable now, for example when it was only
+    /// being watched and has its key since.
+    private func rereadKeptTexts(keypair: Keypair) async {
+        guard Signer.canSign(keypair) else { return }
+        let account = loadedFor
+        for list in lists {
+            guard case .unreadable(let text) = list.privatePart, Nip44.isV2Ciphertext(text) else { continue }
+            let read = await Nip51UserLists.decodePrivateTags(
+                text, keypair: keypair, tagName: "p", validate: { Nip51UserLists.isHexPubkey($0) }
+            )
+            guard loadedFor == account else { return }
+            guard let read, read.part == .readable,
+                  let idx = lists.firstIndex(where: { $0.dTag == list.dTag }),
+                  lists[idx].privatePart == .unreadable(text) else { continue }
+            lists[idx].privatePart = .readable
+            lists[idx].privateMembers = read.entries.filter { !lists[idx].publicMembers.contains($0) }
+            save(pubkey: keypair.pubkey)
+        }
     }
 
     // MARK: - Ingest
@@ -175,9 +255,7 @@ final class PeopleListRepository {
         let bootstrappedFor = loadedFor
         guard let parsed = await Nip51UserLists.parsePeopleList(event, keypair: keypair) else { return }
         guard loadedFor == bootstrappedFor, event.pubkey == loadedFor else { return }
-        if let existingTs = listUpdatedAt[parsed.dTag], event.createdAt <= existingTs {
-            return
-        }
+        guard isNews(event, for: parsed.dTag) else { return }
         if let idx = lists.firstIndex(where: { $0.dTag == parsed.dTag }) {
             lists[idx] = parsed
         } else {
@@ -221,10 +299,14 @@ final class PeopleListRepository {
         Task { @MainActor in
             let content: String
             do {
-                content = try await Nip51UserLists.buildPeopleListPrivateContent(
-                    privateMembers: list.privateMembers,
-                    keypair: keypair
-                )
+                if case .unreadable(let text) = list.privatePart {
+                    content = text
+                } else {
+                    content = try await Nip51UserLists.buildPeopleListPrivateContent(
+                        privateMembers: list.privateMembers,
+                        keypair: keypair
+                    )
+                }
             } catch { return }
             guard let event = try? await Signer.sign(
                 keypair: keypair,
@@ -233,8 +315,7 @@ final class PeopleListRepository {
                 content: content,
                 createdAt: createdAt
             ) else { return }
-            _ = await RelayPool.publish(event: event, to: relays, timeout: 6)
-            await EventStore.shared.persist([event])
+            await relayAccess.publish(event, relays)
         }
     }
 

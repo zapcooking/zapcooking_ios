@@ -143,6 +143,8 @@ struct wispApp: App {
             } else if let scenario = Self.launchValue(of: "-LogoutQuestionHarness")
                 .flatMap(LogoutQuestionHarness.Scenario.init(rawValue:)) {
                 LogoutQuestionHarness(scenario: scenario)
+            } else if ProcessInfo.processInfo.arguments.contains("-ListRefusalHarness") {
+                ListRefusalHarness()
             } else if ProcessInfo.processInfo.arguments.contains("-LeaveGroupHarness") {
                 LeaveGroupHarness()
             } else if ProcessInfo.processInfo.arguments.contains("-VideoCardHarness") {

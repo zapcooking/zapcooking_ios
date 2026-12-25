@@ -19,6 +19,7 @@ struct ListsHubView: View {
     @State private var renameTarget: RenameTarget?
     @State private var renameInput = ""
     @State private var deleteTarget: DeleteTarget?
+    @State private var refusal: ListEditRefusal?
 
     private struct RenameTarget: Identifiable {
         let id = UUID()
@@ -63,6 +64,7 @@ struct ListsHubView: View {
                 Button("Done") { dismiss() }
             }
         }
+        .listEditRefusalAlert($refusal)
         .alert(createAlertTitle, isPresented: $showCreate) {
             TextField("List name", text: $newListName)
             Button("Cancel", role: .cancel) {}
@@ -84,9 +86,11 @@ struct ListsHubView: View {
                 if let target = renameTarget {
                     let trimmed = renameInput.trimmingCharacters(in: .whitespacesAndNewlines)
                     if !trimmed.isEmpty {
-                        switch target.tab {
-                        case .people: peopleRepo.renameList(dTag: target.dTag, newName: trimmed, keypair: keypair)
-                        case .notes: noteRepo.renameList(dTag: target.dTag, newName: trimmed, keypair: keypair)
+                        Task {
+                            refusal = switch target.tab {
+                            case .people: await peopleRepo.renameList(dTag: target.dTag, newName: trimmed, keypair: keypair)
+                            case .notes: await noteRepo.renameList(dTag: target.dTag, newName: trimmed, keypair: keypair)
+                            }
                         }
                     }
                 }
