@@ -303,7 +303,7 @@ struct BitePlayerTests {
             $0.videoAfterCut = changed
         }
         let other = try #require(store.clip(variant("b")))
-        #expect(await eventually { files.count == 1 && VideoServer.requests(address("b")).count == 3 })
+        #expect(await eventually { files.count == 1 && VideoServer.requests(address("b")).count == 2 })
         #expect((try? await other.asset.load(.isPlayable)) != true)
     }
 
@@ -531,7 +531,9 @@ struct BitePlayerTests {
     }
 
     @Test(arguments: [true, false]) func aClipThatsStillComingIsntSkipped_whenTheSystemStopsWaiting(_ comes: Bool) async throws {
+        let video = large
         VideoServer.change {
+            $0.video = video
             $0.holdAfter = 600
             $0.ranges = false
         }
