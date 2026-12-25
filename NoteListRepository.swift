@@ -13,9 +13,10 @@ final class NoteListRepository {
     @ObservationIgnored private var loadedFor: String?
     @ObservationIgnored private var listUpdatedAt: [String: Int] = [:]
 
-    /// Lists with a newer published version that the signer app didn't answer for (by `d` tag).
-    /// They can't be changed until that version is read. Saved, so a restart doesn't forget it.
-    @ObservationIgnored private var unansweredLists: Set<String> = []
+    /// Lists with a newer published version that the app hasn't read yet, and that version's date
+    /// (by `d` tag). A signer app can take a minute to answer, or not answer at all. Until it does,
+    /// these lists can't be changed. Saved, so a restart doesn't forget it.
+    @ObservationIgnored private var unreadVersions: [String: Int] = [:]
 
     @ObservationIgnored private let relayAccess: ListRelays
 
@@ -33,7 +34,6 @@ final class NoteListRepository {
             loadFromDefaults(pubkey: pubkey)
             loadedFor = pubkey
         }
-        await rereadKeptTexts(keypair: keypair)
 
         let relays = topWriteRelays(pubkey: pubkey)
         let events = await relayAccess.fetch(
@@ -55,10 +55,13 @@ final class NoteListRepository {
             if let have = newest[d], have.createdAt >= event.createdAt { continue }
             newest[d] = event
         }
+        guard loadedFor == pubkey else { return }
+        markUnread(Array(newest.values), pubkey: pubkey)
         for (d, event) in newest {
             guard isNews(event, for: d) else { continue }
             await ingest(event, keypair: keypair, persist: true)
         }
+        await rereadKeptTexts(keypair: keypair)
     }
 
     // MARK: - Lookup
@@ -117,7 +120,7 @@ final class NoteListRepository {
         guard let idx = lists.firstIndex(where: { $0.dTag == dTag }) else { return }
         lists.remove(at: idx)
         listUpdatedAt.removeValue(forKey: dTag)
-        unansweredLists.remove(dTag)
+        unreadVersions[dTag] = nil
         save(pubkey: keypair.pubkey)
         publishDeletion(dTag: dTag, keypair: keypair)
     }
@@ -197,7 +200,7 @@ final class NoteListRepository {
 
     /// The app may hold less than the published list does, so a change could erase entries.
     private func needsCheck(_ dTag: String) -> Bool {
-        unansweredLists.contains(dTag) || list(dTag: dTag)?.mayHaveLostPrivatePart == true
+        unreadVersions[dTag] != nil || list(dTag: dTag)?.mayHaveLostPrivatePart == true
     }
 
     /// Reads the published list again. Afterwards `needsCheck` is still true if that didn't work out.
@@ -213,6 +216,7 @@ final class NoteListRepository {
             .filter { $0.tags.first { $0.count >= 2 && $0[0] == "d" }?[1] == dTag }
             .max { $0.createdAt < $1.createdAt }
         if let newest, isNews(newest, for: dTag) {
+            markUnread([newest], pubkey: keypair.pubkey)
             await ingest(newest, keypair: keypair, persist: true)
             return
         }
@@ -229,6 +233,17 @@ final class NoteListRepository {
         save(pubkey: keypair.pubkey)
     }
 
+    /// Remembers newer versions before the app starts to read them, all at once: a signer app is
+    /// asked about them one by one.
+    private func markUnread(_ events: [NostrEvent], pubkey: String) {
+        for event in events where event.kind == Nip51UserLists.kindNoteList && event.pubkey == pubkey {
+            guard let dTag = event.tags.first(where: { $0.count >= 2 && $0[0] == "d" })?[1], !dTag.isEmpty,
+                  isNews(event, for: dTag) else { continue }
+            unreadVersions[dTag] = max(event.createdAt, unreadVersions[dTag] ?? 0)
+        }
+        save(pubkey: pubkey)
+    }
+
     /// Newer than the copy here, or the same version when that copy may have lost its private part.
     private func isNews(_ event: NostrEvent, for dTag: String) -> Bool {
         guard let have = listUpdatedAt[dTag] else { return true }
@@ -239,7 +254,8 @@ final class NoteListRepository {
     /// being watched and has its key since.
     private func rereadKeptTexts(keypair: Keypair) async {
         guard Signer.canSign(keypair) else { return }
-        let account = loadedFor
+        let account = keypair.pubkey
+        guard loadedFor == account else { return }
         for list in lists {
             guard case .unreadable(let text) = list.privatePart, Nip44.isV2Ciphertext(text) else { continue }
             let read = await Nip51UserLists.decodePrivateTags(
@@ -262,18 +278,10 @@ final class NoteListRepository {
         // bootstrapping meanwhile swaps `loadedFor`. Re-check after the await
         // so a stale ingest never mutates the wrong account's lists.
         let bootstrappedFor = loadedFor
-        let read = await Nip51UserLists.parseNoteList(event, keypair: keypair)
+        guard let parsed = await Nip51UserLists.parseNoteList(event, keypair: keypair) else { return }
         guard loadedFor == bootstrappedFor, event.pubkey == loadedFor else { return }
-        guard let parsed = read else {
-            if event.kind == Nip51UserLists.kindNoteList,
-               let dTag = event.tags.first(where: { $0.count >= 2 && $0[0] == "d" })?[1], isNews(event, for: dTag) {
-                unansweredLists.insert(dTag)
-                if persist { save(pubkey: event.pubkey) }
-            }
-            return
-        }
         guard isNews(event, for: parsed.dTag) else { return }
-        unansweredLists.remove(parsed.dTag)
+        if let unread = unreadVersions[parsed.dTag], event.createdAt >= unread { unreadVersions[parsed.dTag] = nil }
         if let idx = lists.firstIndex(where: { $0.dTag == parsed.dTag }) {
             lists[idx] = parsed
         } else {
@@ -286,7 +294,7 @@ final class NoteListRepository {
     // MARK: - Persistence
 
     private func loadFromDefaults(pubkey: String) {
-        unansweredLists = Set(UserDefaults.standard.stringArray(forKey: unansweredKey(pubkey)) ?? [])
+        unreadVersions = UserDefaults.standard.dictionary(forKey: unreadKey(pubkey)) as? [String: Int] ?? [:]
         if let data = UserDefaults.standard.data(forKey: storageKey(pubkey)),
            let decoded = try? JSONDecoder().decode([NoteList].self, from: data) {
             lists = decoded
@@ -301,15 +309,15 @@ final class NoteListRepository {
         if let data = try? JSONEncoder().encode(lists) {
             UserDefaults.standard.set(data, forKey: storageKey(pubkey))
         }
-        if unansweredLists.isEmpty {
-            UserDefaults.standard.removeObject(forKey: unansweredKey(pubkey))
+        if unreadVersions.isEmpty {
+            UserDefaults.standard.removeObject(forKey: unreadKey(pubkey))
         } else {
-            UserDefaults.standard.set(unansweredLists.sorted(), forKey: unansweredKey(pubkey))
+            UserDefaults.standard.set(unreadVersions, forKey: unreadKey(pubkey))
         }
     }
 
     private func storageKey(_ pubkey: String) -> String { "note_lists_\(pubkey)" }
-    private func unansweredKey(_ pubkey: String) -> String { "note_lists_unanswered_\(pubkey)" }
+    private func unreadKey(_ pubkey: String) -> String { "note_lists_unread_\(pubkey)" }
 
     // MARK: - Publish
 
@@ -372,7 +380,7 @@ final class NoteListRepository {
 
     private func uniqueDTag(forName name: String) -> String {
         let base = Nip51Lists.dTag(forName: name)
-        let existing = Set(lists.map(\.dTag)).union(unansweredLists)
+        let existing = Set(lists.map(\.dTag)).union(unreadVersions.keys)
         if !existing.contains(base) { return base }
         var i = 2
         while existing.contains("\(base)-\(i)") { i += 1 }

@@ -55,10 +55,10 @@ struct ListPrivatePartTests {
                 ? await notes.setNotePrivacy(id, in: "soups", isPrivate: hidden, keypair: keypair)
                 : await people.setMemberPrivacy(id, in: "soups", isPrivate: hidden, keypair: keypair)
         }
-        func rename(_ name: String) async -> ListEditRefusal? {
+        func rename(_ name: String, list: String = "soups") async -> ListEditRefusal? {
             kind == .notes
-                ? await notes.renameList(dTag: "soups", newName: name, keypair: keypair)
-                : await people.renameList(dTag: "soups", newName: name, keypair: keypair)
+                ? await notes.renameList(dTag: list, newName: name, keypair: keypair)
+                : await people.renameList(dTag: list, newName: name, keypair: keypair)
         }
         func create(_ name: String) -> String? {
             kind == .notes
@@ -135,14 +135,18 @@ struct ListPrivatePartTests {
             }
         }
 
-        /// Puts the list "soups", with a public `a`, on the relays.
+        /// Puts the list "soups", with a public `a`, on the relays, as the only one.
         @discardableResult
         func publishList(_ content: String, at time: Int = 1_700_000_000) throws -> NostrEvent {
-            let event = try NostrEvent.sign(
-                privkey32: privkey, pubkey: keypair.pubkey, kind: kind.number, createdAt: time,
-                tags: [["d", "soups"], ["title", "Soups"], [kind.tag, ListPrivatePartTests.a]], content: content)
+            let event = try version(of: "soups", content, at: time)
             events = [event]
             return event
+        }
+
+        func version(of list: String, _ content: String, at time: Int) throws -> NostrEvent {
+            try NostrEvent.sign(
+                privkey32: privkey, pubkey: keypair.pubkey, kind: kind.number, createdAt: time,
+                tags: [["d", list], ["title", "Soups"], [kind.tag, ListPrivatePartTests.a]], content: content)
         }
 
         /// What an app version from before this fix left on the phone.
@@ -170,7 +174,7 @@ struct ListPrivatePartTests {
         func cleanUp() {
             restore.forEach { $0() }
             UserDefaults.standard.removeObject(forKey: kind.storageKey + keypair.pubkey)
-            UserDefaults.standard.removeObject(forKey: kind.storageKey + "unanswered_" + keypair.pubkey)
+            UserDefaults.standard.removeObject(forKey: kind.storageKey + "unread_" + keypair.pubkey)
         }
 
         /// The only event published since the last call. Publishing goes on after the edit returns.
@@ -192,7 +196,7 @@ struct ListPrivatePartTests {
         }
     }
 
-    /// A signer app holding the account's key. It can be out of reach.
+    /// A signer app holding the account's key. It can be out of reach, or wait for the member.
     private actor FakeSigner: RemoteSigning {
         struct NoAnswer: Error {}
         let privkey: Data
@@ -205,6 +209,16 @@ struct ListPrivatePartTests {
         }
         func set(answers: Bool) { self.answers = answers }
 
+        private(set) var asked = 0
+        private var waits = false
+        private var waiting: [CheckedContinuation<Void, Never>] = []
+        func wait() { waits = true }
+        func goOn() {
+            waits = false
+            waiting.forEach { $0.resume() }
+            waiting = []
+        }
+
         func signEvent(unsigned: [String: Any]) async throws -> NostrEvent {
             try NostrEvent.sign(
                 privkey32: privkey, pubkey: pubkey, kind: unsigned["kind"] as! Int, createdAt: unsigned["created_at"] as! Int,
@@ -214,6 +228,8 @@ struct ListPrivatePartTests {
             try Nip44.encrypt(plaintext: plaintext, conversationKey: key(peerPubkeyHex))
         }
         func nip44Decrypt(peerPubkeyHex: String, ciphertext: String) async throws -> String {
+            asked += 1
+            if waits { await withCheckedContinuation { waiting.append($0) } }
             guard answers else { throw NoAnswer() }
             return try Nip44.decrypt(payload: ciphertext, conversationKey: key(peerPubkeyHex))
         }
@@ -527,6 +543,77 @@ struct ListPrivatePartTests {
         #expect(await lists.add(Self.b, hidden: false) == nil)
         #expect(try world.decrypt(try await world.published().content).contains(Self.c))
         #expect(lists.shown == Shown(name: "Soups", open: [Self.a, Self.b], hidden: [Self.c]))
+    }
+
+    /// The signer app still waits for the member while they edit. It's asked about one list at a
+    /// time, so the lists it hasn't been asked about yet count too.
+    @Test(arguments: Kind.allCases)
+    func nothingOlderIsPublishedWhileTheSignerIsBeingAsked(kind: Kind) async throws {
+        let world = try World(kind)
+        defer { world.cleanUp() }
+        let signer = FakeSigner(privkey: world.privkey, pubkey: world.keypair.pubkey)
+        let keypair = world.remote(signer)
+        world.events = [try world.version(of: "soups", "", at: 1_700_000_000), try world.version(of: "stews", "", at: 1_700_000_000)]
+        let lists = world.open(as: keypair)
+        await lists.start()
+
+        let text = try world.encrypt("[[\"\(kind.tag)\",\"\(Self.c)\"]]")
+        let newest = try ["soups", "stews", "cakes"].map { try world.version(of: $0, text, at: 1_700_000_100) }
+        world.events = newest
+        await signer.wait()
+        let start = Task { await lists.start() }
+        for _ in 0..<200 where await signer.asked == 0 { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(await signer.asked == 1)
+
+        // The app closes now, and next time no relay has the newest versions.
+        world.events = []
+        let again = world.open(as: keypair)
+        await again.start()
+        for list in ["soups", "stews"] { #expect(await again.rename("New", list: list) == .notChecked) }
+        #expect(again.create("Cakes") == "cakes-2")
+        #expect(try await world.published().tags.contains(["d", "cakes-2"]))
+        world.events = newest
+
+        let soups = Task { await lists.rename("New") }
+        let stews = Task { await lists.rename("New", list: "stews") }
+        try await world.nothingPublished()
+        #expect(lists.create("Cakes") == "cakes-2")
+        #expect(try await world.published().tags.contains(["d", "cakes-2"]))
+
+        await signer.goOn()
+        #expect(await soups.value == nil)
+        #expect(await stews.value == nil)
+        await start.value
+        for _ in 0..<200 where world.sent.count < 2 { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(world.sent.count == 2)
+        for event in world.sent {
+            #expect(event.tags.contains(["title", "New"]))
+            #expect(try world.decrypt(event.content).contains(Self.c))
+        }
+    }
+
+    /// A version in between can be read. The newest one still can't.
+    @Test(arguments: Kind.allCases)
+    func readingAVersionInBetweenIsntEnough(kind: Kind) async throws {
+        let world = try World(kind)
+        defer { world.cleanUp() }
+        let signer = FakeSigner(privkey: world.privkey, pubkey: world.keypair.pubkey)
+        let keypair = world.remote(signer)
+        try world.publishList("")
+        let lists = world.open(as: keypair)
+        await lists.start()
+        await signer.set(answers: false)
+        let newest = try world.publishList(try world.encrypt("[[\"\(kind.tag)\",\"\(Self.c)\"]]"), at: 1_700_000_200)
+        await lists.start()
+        try world.publishList("", at: 1_700_000_100)
+        await lists.start()
+        #expect(await lists.rename("Stews") == .notChecked)
+        try await world.nothingPublished()
+
+        world.events = [newest]
+        await signer.set(answers: true)
+        #expect(await lists.rename("Stews") == nil)
+        #expect(try world.decrypt(try await world.published().content).contains(Self.c))
     }
 
     /// The list isn't shown, but a new one with its name must not take its place.
