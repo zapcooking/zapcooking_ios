@@ -20,6 +20,7 @@ struct BitesView: View {
     @State private var isShowing = false
     /// The share sheet is up. It opens inside the app, so nothing else here says so.
     @State private var sharing = false
+    @State private var delete = BiteDelete()
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var phase
 
@@ -40,7 +41,7 @@ struct BitesView: View {
     }
 
     private var onScreen: Bool {
-        isShowing && inFront && !sharing && phase == .active && ReportPresenter.shared.target == nil
+        isShowing && inFront && !sharing && !delete.isOpen && phase == .active && ReportPresenter.shared.target == nil
     }
 
     var body: some View {
@@ -57,7 +58,8 @@ struct BitesView: View {
                         online: connection.online,
                         model: model,
                         path: $path,
-                        sharing: $sharing
+                        sharing: $sharing,
+                        delete: delete
                     )
                     .containerRelativeFrame([.horizontal, .vertical])
                     .id(bite.id)
@@ -98,6 +100,8 @@ struct BitesView: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: .contentHidden)) { _ in model.refresh() }
         .onReceive(NotificationCenter.default.publisher(for: .safetyFilterChanged)) { _ in model.refresh() }
+        .onReceive(NotificationCenter.default.publisher(for: .eventDeletionRecorded)) { _ in model.refresh() }
+        .sheet(isPresented: Binding { delete.isOpen } set: { if !$0 { delete.close() } }) { BiteDeleteSheet(delete: delete) }
     }
 
     private var topBar: some View {
@@ -146,6 +150,7 @@ private struct BiteCard: View {
     let model: BitesModel
     @Binding var path: NavigationPath
     @Binding var sharing: Bool
+    let delete: BiteDelete
 
     @State private var recipe: BiteRecipe?
     @State private var profile: ProfileData?
@@ -232,7 +237,16 @@ private struct BiteCard: View {
                 sharing = ShareSheetPresenter.present(url: url.absoluteString, message: title) { sharing = false }
             }
         }
-        if event.pubkey != keypair.pubkey {
+        if event.pubkey == keypair.pubkey {
+            if BiteDelete.isOffered(event, to: keypair) {
+                Menu {
+                    Button(role: .destructive) { delete.open(event, by: keypair) } label: {
+                        Label(BitesText.delete, systemImage: "trash")
+                    }
+                } label: { BiteIcon(name: "ellipsis") }
+                .accessibilityLabel(BitesText.options)
+            }
+        } else {
             Menu {
                 Button { ReportPresenter.shared.present(BitesList.report(event)) } label: {
                     Label("Report", systemImage: "flag")
