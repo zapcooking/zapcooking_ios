@@ -143,7 +143,7 @@ enum BitesList {
         let event = bite.event
         let hints = Array(bite.relays.filter { $0.hasPrefix("wss://") }.prefix(3))
         // A kind 22 event can carry a `d` too, but relays only replace by it for 34236.
-        let dTag = event.kind == BiteRules.kind ? BiteRules.dTag(event) : ""
+        let dTag = event.kind == BiteRules.kind ? BiteRules.dTag(of: event) : ""
         let code: String?
         if !dTag.isEmpty {
             code = Nip19.naddrEncode(kind: event.kind, pubkeyHex: event.pubkey, dTag: dTag, relays: hints)
@@ -156,8 +156,7 @@ enum BitesList {
     }
 
     static func title(_ event: NostrEvent) -> String {
-        let title = event.tags.first { $0.first == "title" && $0.count > 1 }?[1] ?? ""
-        return title.trimmingCharacters(in: .whitespacesAndNewlines)
+        (BiteRules.value("title", in: event) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     static func isMuted(_ event: NostrEvent, by mutes: MuteRepository) -> Bool {
