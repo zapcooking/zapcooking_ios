@@ -9,6 +9,7 @@ struct AddToNoteListSheet: View {
 
     @Environment(\.dismiss) private var dismiss
     @State private var repo = NoteListRepository.shared
+    @State private var refusal: ListEditRefusal?
     @State private var showCreate = false
     @State private var newListName = ""
     @State private var isPrivate = false
@@ -41,6 +42,7 @@ struct AddToNoteListSheet: View {
                 Button("Done") { dismiss() }
             }
         }
+        .listEditRefusalAlert($refusal)
         .alert("New note list", isPresented: $showCreate) {
             TextField("List name", text: $newListName)
             Button("Cancel", role: .cancel) {}
@@ -48,7 +50,7 @@ struct AddToNoteListSheet: View {
                 let trimmed = newListName.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !trimmed.isEmpty else { return }
                 if let created = repo.createList(name: trimmed, keypair: keypair) {
-                    repo.addNote(noteId, to: created.dTag, isPrivate: isPrivate, keypair: keypair)
+                    Task { refusal = await repo.addNote(noteId, to: created.dTag, isPrivate: isPrivate, keypair: keypair) }
                 }
             }
         } message: {
@@ -104,10 +106,12 @@ struct AddToNoteListSheet: View {
     private func listRow(_ list: NoteList) -> some View {
         let alreadyIn = list.publicNotes.contains(noteId) || list.privateNotes.contains(noteId)
         return Button {
-            if alreadyIn {
-                repo.removeNote(noteId, from: list.dTag, keypair: keypair)
-            } else {
-                repo.addNote(noteId, to: list.dTag, isPrivate: isPrivate, keypair: keypair)
+            Task {
+                refusal = if alreadyIn {
+                    await repo.removeNote(noteId, from: list.dTag, keypair: keypair)
+                } else {
+                    await repo.addNote(noteId, to: list.dTag, isPrivate: isPrivate, keypair: keypair)
+                }
             }
         } label: {
             HStack(spacing: 12) {

@@ -12,6 +12,12 @@ struct NoteList: Codable, Identifiable, Hashable {
     var publicNotes: [String]
     var privateNotes: [String]
     var createdAt: Int
+    /// nil in a copy saved by an older version of the app.
+    var privatePart: ListPrivatePart?
+
+    /// An older version of the app saved a private part it couldn't read as no private entries.
+    /// Such a copy has to be compared with the published list before it's changed.
+    var mayHaveLostPrivatePart: Bool { privatePart == nil && privateNotes.isEmpty }
 
     var id: String { dTag }
 
