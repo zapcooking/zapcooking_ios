@@ -173,6 +173,10 @@ enum BitesText {
     static let deletedPartly = "Some servers haven't confirmed, so it may still show in other apps."
     static let deleteUnconfirmed = "We couldn't confirm that your Bite was deleted. It may still be up. Try again."
     static let notDeleted = "Your Bite wasn't deleted."
+    /// On a clip's own page.
+    static let deletedPage = "This Bite was deleted."
+    static let deletedByCreator = "This Bite was deleted by its creator."
+    static let moreBites = "More Bites"
     static let cancel = "Cancel"
     static let ok = "OK"
 }

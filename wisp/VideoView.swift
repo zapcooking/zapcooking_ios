@@ -255,8 +255,15 @@ struct VideoView: View {
     @Binding var path: NavigationPath
 
     @State private var viewModel = VideoViewModel()
+    @State private var bitePage = BitePage()
     @Environment(\.dismiss) private var dismiss
     @Environment(AppSettings.self) private var settings
+
+    /// For a Bite, whether its creator deleted it. Anything else is always shown.
+    private var biteLook: BitePage.Look {
+        guard FeatureFlags.bitesEnabled, BiteRules.clipKinds.contains(viewModel.video?.kind ?? route.kind) else { return .shown }
+        return bitePage.look(at: viewModel.video, link: "\(BiteRules.kind):\(route.author):\(route.dTag)")
+    }
 
     private var activeUserIsWatchOnly: Bool {
         NostrKey.isWatchOnly(pubkey: keypair.pubkey)
@@ -278,6 +285,10 @@ struct VideoView: View {
             )
             viewModel.loadComments(kind: route.kind, author: route.author, dTag: route.dTag)
         }
+        .task(id: viewModel.video?.id) {
+            guard let video = viewModel.video, BitePage.isClip(video) else { return }
+            await bitePage.check(video, seenOn: route.relayHints + BiteTrail.shared.relays(of: video))
+        }
         .onDisappear { viewModel.cancel() }
     }
 
@@ -286,12 +297,12 @@ struct VideoView: View {
     private var topBar: some View {
         HStack(spacing: 12) {
             BackChevronButton { dismiss() }
-            Text(viewModel.metadata?.title ?? "Video")
+            Text((biteLook == .shown ? viewModel.metadata?.title : nil) ?? "Video")
                 .font(AppFont.titleMedium)
                 .foregroundStyle(Color.wispOnSurface)
                 .lineLimit(1)
             Spacer(minLength: 0)
-            if let video = viewModel.video {
+            if let video = viewModel.video, biteLook == .shown {
                 overflowMenu(video)
             }
         }
@@ -316,6 +327,12 @@ struct VideoView: View {
                 } label: {
                     Label("Block User", systemImage: "person.crop.circle.badge.xmark")
                 }
+            } else if BitePage.isClip(video), BiteDelete.isOffered(video, to: keypair) {
+                Button(role: .destructive) {
+                    BiteDelete.shared.open(video, seenOn: route.relayHints + BiteTrail.shared.relays(of: video), by: keypair)
+                } label: {
+                    Label(BitesText.delete, systemImage: "trash")
+                }
             }
         } label: {
             Image(systemName: "ellipsis")
@@ -335,11 +352,18 @@ struct VideoView: View {
                 Spacer()
             }
             .frame(maxWidth: .infinity)
+        } else if biteLook != .shown {
+            BitePageView(look: biteLook) { path.append(BitesRoute()) }
         } else if let video = viewModel.video {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
                     player(video)
                     byline(video)
+                    if BitePage.isClip(video) {
+                        BitePageLinks(clip: video) { path.append(RecipeRoute(author: $0.author, dTag: $0.dTag)) } moreBites: {
+                            path.append(BitesRoute())
+                        }
+                    }
                     if !activeUserIsWatchOnly {
                         Divider()
                             .padding(.horizontal, 16)

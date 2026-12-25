@@ -3,9 +3,16 @@ import SwiftUI
 
 struct BitesRoute: Hashable {}
 
+extension View {
+    /// `inFront`: whether the tab with this stack is what the cook sees.
+    func bitesNavigation(keypair: Keypair, inFront: Bool, path: Binding<NavigationPath>) -> some View {
+        navigationDestination(for: BitesRoute.self) { _ in BitesView(keypair: keypair, inFront: inFront, path: path) }
+    }
+}
+
 /// Short cooking videos, one at a time. Swipe up for the next one.
 ///
-/// Off until `FeatureFlags.bitesEnabled`. It's pushed on the feed's stack, so profiles, recipes
+/// Off until `FeatureFlags.bitesEnabled`. It's pushed on a tab's stack, so profiles, recipes
 /// and the report sheet open as they do from the feed.
 struct BitesView: View {
     let keypair: Keypair
@@ -20,7 +27,6 @@ struct BitesView: View {
     @State private var isShowing = false
     /// The share sheet is up. It opens inside the app, so nothing else here says so.
     @State private var sharing = false
-    @State private var delete = BiteDelete()
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var phase
 
@@ -41,7 +47,7 @@ struct BitesView: View {
     }
 
     private var onScreen: Bool {
-        isShowing && inFront && !sharing && !delete.isOpen && phase == .active && ReportPresenter.shared.target == nil
+        isShowing && inFront && !sharing && !BiteDelete.shared.isOpen && phase == .active && ReportPresenter.shared.target == nil
     }
 
     var body: some View {
@@ -58,8 +64,7 @@ struct BitesView: View {
                         online: connection.online,
                         model: model,
                         path: $path,
-                        sharing: $sharing,
-                        delete: delete
+                        sharing: $sharing
                     )
                     .containerRelativeFrame([.horizontal, .vertical])
                     .id(bite.id)
@@ -101,7 +106,6 @@ struct BitesView: View {
         .onReceive(NotificationCenter.default.publisher(for: .contentHidden)) { _ in model.refresh() }
         .onReceive(NotificationCenter.default.publisher(for: .safetyFilterChanged)) { _ in model.refresh() }
         .onReceive(NotificationCenter.default.publisher(for: .eventDeletionRecorded)) { _ in model.refresh() }
-        .sheet(isPresented: Binding { delete.isOpen } set: { if !$0 { delete.close() } }) { BiteDeleteSheet(delete: delete) }
     }
 
     private var topBar: some View {
@@ -150,7 +154,6 @@ private struct BiteCard: View {
     let model: BitesModel
     @Binding var path: NavigationPath
     @Binding var sharing: Bool
-    let delete: BiteDelete
 
     @State private var recipe: BiteRecipe?
     @State private var profile: ProfileData?
@@ -240,7 +243,7 @@ private struct BiteCard: View {
         if event.pubkey == keypair.pubkey {
             if BiteDelete.isOffered(event, to: keypair) {
                 Menu {
-                    Button(role: .destructive) { delete.open(event, by: keypair) } label: {
+                    Button(role: .destructive) { BiteDelete.shared.open(event, seenOn: bite.relays, by: keypair) } label: {
                         Label(BitesText.delete, systemImage: "trash")
                     }
                 } label: { BiteIcon(name: "ellipsis") }

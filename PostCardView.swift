@@ -1659,7 +1659,12 @@ struct PostCardView: View {
                         role: .destructive
                     ) {
                         showOverflowMenu = false
-                        showDeleteConfirm = true
+                        // A Bite goes with its copies, and isn't gone until a relay has said so.
+                        if BitePage.isClip(target), let keypair = NostrKey.load(), BiteDelete.isOffered(target, to: keypair) {
+                            BiteDelete.shared.open(target, seenOn: BiteTrail.shared.relays(of: target), by: keypair)
+                        } else {
+                            showDeleteConfirm = true
+                        }
                     }
                 }
 

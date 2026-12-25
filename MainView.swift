@@ -553,6 +553,7 @@ struct MainView: View {
         .sheet(item: $reportPresenter.target) { target in
             ReportSheet(target: target, keypair: keypair)
         }
+        .biteDeleteSheet()
         .sheet(item: $pendingShare) { share in
             if let text = share.text {
                 ComposeView(keypair: keypair, initialText: text)
@@ -1002,9 +1003,7 @@ struct MainView: View {
             .navigationDestination(for: HashtagFeedRoute.self) { route in
                 hashtagFeedView(for: route, path: $feedPath)
             }
-            .navigationDestination(for: BitesRoute.self) { _ in
-                BitesView(keypair: keypair, inFront: selectedTab == .feed && !drawerOpen, path: $feedPath)
-            }
+            .bitesNavigation(keypair: keypair, inFront: selectedTab == .feed && !drawerOpen, path: $feedPath)
             .navigationDestination(for: PeopleListFeedRoute.self) { route in
                 PeopleListFeedView(
                     keypair: keypair,
@@ -1154,6 +1153,7 @@ struct MainView: View {
                 VideoView(route: route, keypair: keypair, path: $recipesPath)
             }
             .recipeNavigation(keypair: keypair, path: $recipesPath)
+            .bitesNavigation(keypair: keypair, inFront: selectedTab == .recipes && !drawerOpen, path: $recipesPath)
             .toolbar(.hidden, for: .navigationBar)
             .fullScreenCover(isPresented: $showRecipeCompose) {
                 RecipeComposeView(
@@ -1230,6 +1230,7 @@ struct MainView: View {
                 VideoView(route: route, keypair: keypair, path: $kitchenPath)
             }
             .recipeNavigation(keypair: keypair, path: $kitchenPath)
+            .bitesNavigation(keypair: keypair, inFront: selectedTab == .kitchen && !drawerOpen, path: $kitchenPath)
             .toolbar(.hidden, for: .navigationBar)
         }
     }
@@ -1293,6 +1294,7 @@ struct MainView: View {
                                 VideoView(route: route, keypair: keypair, path: $searchPath)
                             }
                             .recipeNavigation(keypair: keypair, path: $searchPath)
+                            .bitesNavigation(keypair: keypair, inFront: selectedTab == .search && !drawerOpen, path: $searchPath)
                             .toolbar(.hidden, for: .navigationBar)
                     }
                 case .notifications:
@@ -1366,6 +1368,7 @@ struct MainView: View {
                                 VideoView(route: route, keypair: keypair, path: $notificationsPath)
                         }
                         .recipeNavigation(keypair: keypair, path: $notificationsPath)
+                        .bitesNavigation(keypair: keypair, inFront: selectedTab == .notifications && !drawerOpen, path: $notificationsPath)
                         .toolbar(.hidden, for: .navigationBar)
                     }
                 case .kitchen:

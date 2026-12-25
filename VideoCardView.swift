@@ -196,6 +196,7 @@ struct VideoCardView: View {
                     profiles: profiles,
                     onProfileTap: onProfileTap
                 )
+                .onAppear { if BitePage.isClip(event) { BiteTrail.shared.link(to: event, names: relayHints) } }
             } else if loaded {
                 missingCard
             } else {

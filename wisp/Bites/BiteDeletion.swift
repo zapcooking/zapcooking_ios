@@ -29,6 +29,8 @@ struct BiteDeletion {
     /// Relays refuse events dated much further ahead than this.
     private nonisolated static let maxAhead = 5 * 60
     private nonisolated static let mostPosts = 200
+    /// Anyone can put relays in a link, so only this many are used.
+    private nonisolated static let mostOtherRelays = 3
 
     var ask: BiteAsk = PoolBiteRelays(retry: true).ask
     /// Whether the relay took it.
@@ -39,17 +41,62 @@ struct BiteDeletion {
     /// Who is signed in.
     var account: () -> String? = { NostrKey.load()?.pubkey }
     var now: () -> Int = { NostrClock.now() }
+    /// How long a clip's own page waits for the other relays once one has answered, and for all of them.
+    var grace: TimeInterval = 1.5
+    var wait: TimeInterval = 4
+
+    /// Every relay Bites reads, and up to three others the clip was seen on or its link names.
+    nonisolated static func relays(seenOn: [String]) -> [String] {
+        let ours = BitesFeed.sources.map(\.url)
+        var others: [String] = []
+        for url in seenOn.compactMap(RelayUrlValidator.canonicalize) where !ours.contains(url) && !others.contains(url) { others.append(url) }
+        return ours + others.prefix(mostOtherRelays)
+    }
+
+    /// Whether its creator deleted this clip. `show` is called when it's time to show it anyway:
+    /// a relay may be slow, or never answer.
+    func isDeleted(_ clip: NostrEvent, seenOn: [String], show: @escaping @MainActor () -> Void) async -> Bool {
+        var filters = [NostrFilter(kinds: [Nip09.kindDeletion], authors: [clip.pubkey], eTags: [clip.id])]
+        if clip.kind == BiteRules.kind {
+            filters.append(NostrFilter(kinds: [Nip09.kindDeletion], authors: [clip.pubkey], aTags: [BiteRules.clipKey(clip)]))
+        }
+        func timer(_ seconds: TimeInterval) -> Task<Void, Never> {
+            Task { @MainActor in
+                try? await Task.sleep(for: .seconds(seconds))
+                if !Task.isCancelled { show() }
+            }
+        }
+        var timers = [timer(wait)]
+        defer { timers.forEach { $0.cancel() } }
+        let (ask, asked) = (ask, filters)
+        return await withTaskGroup(of: (deleted: Bool, finished: Bool).self) { group in
+            for url in Self.relays(seenOn: seenOn) {
+                group.addTask {
+                    let answer = await ask(url, asked, 8)
+                    return (answer.events.contains { BiteRules.isDeleted(clip, by: $0) }, answer.finished)
+                }
+            }
+            for await answer in group {
+                if answer.deleted {
+                    group.cancelAll()
+                    return true
+                }
+                if answer.finished, timers.count == 1 { timers.append(timer(grace)) }
+            }
+            return false
+        }
+    }
 
     /// The clip with its creator's other posts of the same video, one of which would otherwise
     /// take its place. Looks for 4 seconds at most, and leaves out what wasn't found by then.
-    func doomed(with clip: NostrEvent) async -> Doomed {
+    func doomed(with clip: NostrEvent, seenOn: [String]) async -> Doomed {
         var filters = [NostrFilter(kinds: BiteRules.clipKinds, authors: [clip.pubkey], limit: Self.mostPosts)]
         if clip.kind == BiteRules.kind {
             filters.append(NostrFilter(kinds: [clip.kind], authors: [clip.pubkey], dTags: [BiteRules.dTag(of: clip)]))
         }
         let (ask, asked) = (ask, filters)
         let found = await withTaskGroup(of: [NostrEvent].self) { group in
-            for source in BitesFeed.sources { group.addTask { await ask(source.url, asked, 4).events } }
+            for url in Self.relays(seenOn: seenOn) { group.addTask { await ask(url, asked, 4).events } }
             return await group.reduce(into: []) { $0 += $1 }
         }
         return await Task.detached { Self.doomed(with: clip, among: found) }.value
@@ -68,7 +115,7 @@ struct BiteDeletion {
     }
 
     /// `signed`: the request from an earlier try.
-    func delete(_ doomed: Doomed, by keypair: Keypair, signed: NostrEvent? = nil) async -> Outcome {
+    func delete(_ doomed: Doomed, by keypair: Keypair, seenOn: [String], signed: NostrEvent? = nil) async -> Outcome {
         let owner = keypair.pubkey
         guard account() == owner else { return .stopped }
         var request = signed
@@ -82,7 +129,7 @@ struct BiteDeletion {
 
         let (ask, send) = (ask, send)
         // These hear of it too, but don't decide.
-        for url in BitesFeed.sources.map(\.url) where !Self.confirm.contains(url) { Task { _ = await send(request, url) } }
+        for url in Self.relays(seenOn: seenOn) where !Self.confirm.contains(url) { Task { _ = await send(request, url) } }
         var took = await Self.count { await send(request, $0) }
         if took == 0 {
             // One may have taken it without our hearing back.
@@ -121,6 +168,9 @@ struct BiteDeletion {
 @Observable
 @MainActor
 final class BiteDelete {
+    /// One for the app, so the sheet outlives the card it was opened from.
+    static let shared = BiteDelete()
+
     enum Step { case looking, ready, deleting, notSigned, unconfirmed, partly }
 
     private(set) var isOpen = false
@@ -134,13 +184,17 @@ final class BiteDelete {
     /// Every relay we publish to has confirmed.
     @ObservationIgnored private let celebrate: () -> Void
     @ObservationIgnored private var keypair: Keypair?
+    @ObservationIgnored private var seenOn: [String] = []
     @ObservationIgnored private var doomed: BiteDeletion.Doomed?
     @ObservationIgnored private var signed: NostrEvent?
     @ObservationIgnored private var looking: Task<Void, Never>?
 
     init(
         _ deletion: BiteDeletion? = nil,
-        record: @escaping (NostrEvent) async -> Void = { await DeletionSender.record($0) },
+        record: @escaping (NostrEvent) async -> Void = {
+            BiteTrail.shared.add($0)
+            await DeletionSender.record($0)
+        },
         celebrate: @escaping () -> Void = { SuccessToast.shared.show(BitesText.deleted) }
     ) {
         self.deletion = deletion ?? BiteDeletion()
@@ -153,16 +207,18 @@ final class BiteDelete {
         clip.pubkey == keypair.pubkey && Signer.canSign(keypair)
     }
 
-    func open(_ clip: NostrEvent, by keypair: Keypair) {
+    /// `seenOn`: relays that may have it, besides the ones Bites reads.
+    func open(_ clip: NostrEvent, seenOn: [String], by keypair: Keypair) {
         guard !isOpen, Self.isOffered(clip, to: keypair) else { return }
         self.keypair = keypair
+        self.seenOn = seenOn
         doomed = nil
         signed = nil
         others = 0
         step = .looking
         isOpen = true
         looking = Task { [weak self, deletion] in
-            let found = await deletion.doomed(with: clip)
+            let found = await deletion.doomed(with: clip, seenOn: seenOn)
             guard !Task.isCancelled, let self else { return }
             doomed = found
             others = found.others
@@ -182,7 +238,7 @@ final class BiteDelete {
         step = .deleting
         // Also when the screen is gone by then: the request may be on its way.
         Task {
-            switch await deletion.delete(doomed, by: keypair, signed: signed) {
+            switch await deletion.delete(doomed, by: keypair, seenOn: seenOn, signed: signed) {
             case .deleted(let request, let everywhere):
                 await record(request)
                 if everywhere {

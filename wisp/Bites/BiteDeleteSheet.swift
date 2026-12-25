@@ -85,3 +85,17 @@ struct BiteDeleteSheet: View {
         Text(title).fontWeight(.semibold).frame(maxWidth: .infinity, minHeight: 34)
     }
 }
+
+extension View {
+    /// For the app's root: a card that opens it can leave the screen while it's up.
+    func biteDeleteSheet() -> some View { modifier(BiteDeletePresenter()) }
+}
+
+private struct BiteDeletePresenter: ViewModifier {
+    func body(content: Content) -> some View {
+        let delete = BiteDelete.shared
+        // Read here, so this view follows it.
+        let isOpen = delete.isOpen
+        content.sheet(isPresented: Binding { isOpen } set: { if !$0 { delete.close() } }) { BiteDeleteSheet(delete: delete) }
+    }
+}

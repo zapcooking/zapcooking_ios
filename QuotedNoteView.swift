@@ -242,6 +242,7 @@ struct QuotedNoteView: View {
                 safetyHiddenCard
             } else if let event {
                 noteCard(event)
+                    .onAppear { if BitePage.isClip(event) { BiteTrail.shared.link(to: event, names: relayHints) } }
             } else if loaded {
                 missingCard
             } else {

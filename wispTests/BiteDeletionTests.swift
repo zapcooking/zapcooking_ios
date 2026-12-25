@@ -31,10 +31,12 @@ struct BiteDeletionTests {
         private var held: [NostrEvent] = []
         private var answers: [String: Answer] = [:]
         private var requests: [(url: String, event: NostrEvent)] = []
+        private var urls = Set<String>()
         private var kept: [String: [NostrEvent]] = [:]
 
         func hold(_ events: [NostrEvent]) { lock.withLock { held = events } }
         func answer(_ url: String, _ answer: Answer) { lock.withLock { answers[url] = answer } }
+        var asked: Set<String> { lock.withLock { urls } }
         var sent: [(url: String, event: NostrEvent)] { lock.withLock { requests } }
 
         func send(_ event: NostrEvent, _ url: String) -> Bool {
@@ -48,6 +50,7 @@ struct BiteDeletionTests {
 
         func ask(_ url: String, _ filters: [NostrFilter]) -> BiteAnswer {
             lock.withLock {
+                urls.insert(url)
                 let ids = filters.compactMap(\.ids).flatMap { $0 }
                 let found = ids.isEmpty ? held : (kept[url] ?? []).filter { ids.contains($0.id) }
                 return BiteAnswer(events: found, finished: true, count: found.count)
@@ -98,9 +101,9 @@ struct BiteDeletionTests {
         return false
     }
 
-    private func opened(_ clip: NostrEvent) async -> BiteDelete {
+    private func opened(_ clip: NostrEvent, seenOn: [String] = []) async -> BiteDelete {
         let dialog = dialog
-        dialog.open(clip, by: me)
+        dialog.open(clip, seenOn: seenOn, by: me)
         #expect(await eventually { dialog.step == .ready })
         return dialog
     }
@@ -118,7 +121,7 @@ struct BiteDeletionTests {
         let theirs = clip(7, "soup", by: other)
         let note = NostrEvent(id: "n", pubkey: me.pubkey, kind: 1, createdAt: 1, tags: shown.tags, content: "", sig: "")
         world.hold([older, plain, copy, copysPast, bread, theirs, note])
-        let doomed = await deletion.doomed(with: shown)
+        let doomed = await deletion.doomed(with: shown, seenOn: [])
         #expect(doomed.events.map(\.id) == [copy, shown, plain, older, copysPast].map(\.id))
         #expect(doomed.others == 2)
     }
@@ -126,7 +129,7 @@ struct BiteDeletionTests {
     @Test func aPlainClipGoesByItself() async {
         let plain = clip(1, "soup", kind: 22)
         world.hold([plain, clip(2, "bread", kind: 22)])
-        let doomed = await deletion.doomed(with: plain)
+        let doomed = await deletion.doomed(with: plain, seenOn: [])
         #expect(doomed.events.map(\.id) == [plain.id] && doomed.others == 0)
         #expect(BiteDeletion.tags(doomed.events) == [["e", plain.id], ["k", "22"]])
     }
@@ -158,6 +161,22 @@ struct BiteDeletionTests {
         #expect(request.kind == 5 && request.pubkey == me.pubkey && request.content.isEmpty && request.hasValidSignature())
         #expect(BiteRules.isDeleted(shown, by: request) && request.createdAt == Self.now + 60)
         #expect(phone.recorded.map(\.id) == [request.id] && phone.celebrated == 1)
+    }
+
+    /// Up to three, however many a link names. They don't decide.
+    @Test func otherRelaysTheClipIsOnAreAskedAndToldToo() async {
+        let seenOn = [
+            "wss://nos.lol/", "wss://One.example/", "wss://one.example", "https://web.example", "ws://plain.example", "wss://10.0.0.1",
+            "wss://two.example", "wss://three.example", "wss://four.example",
+        ]
+        let all = Set(BitesFeed.sources.map(\.url) + ["wss://one.example", "wss://two.example", "wss://three.example"])
+        #expect(Set(BiteDeletion.relays(seenOn: seenOn)) == all && BiteDeletion.relays(seenOn: seenOn).count == all.count)
+        for url in BiteDeletion.confirm { world.answer(url, .refuses) }
+        let dialog = await opened(clip(1, "soup"), seenOn: seenOn)
+        #expect(world.asked == all)
+        dialog.confirm()
+        #expect(await eventually { dialog.step == .unconfirmed && world.sent.count == all.count })
+        #expect(Set(world.sent.map(\.url)) == all && phone.recorded.isEmpty)
     }
 
     @Test func cancelSendsNothing() async {
@@ -246,7 +265,7 @@ struct BiteDeletionTests {
         #expect(!BiteDelete.isOffered(mine, to: other))
         #expect(!BiteDelete.isOffered(mine, to: Keypair(privkey: "", pubkey: me.pubkey)))
         let dialog = dialog
-        dialog.open(mine, by: other)
+        dialog.open(mine, seenOn: [], by: other)
         #expect(!dialog.isOpen)
     }
 
