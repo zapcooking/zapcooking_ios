@@ -75,6 +75,32 @@ struct ComposeToolbarTests {
                 == ["Add GIF", "Create poll", "More options"])
     }
 
+    @Test func biteIsOnTheRow_whereOneCanBeMade_butNotInAPoll() {
+        #expect(ComposeActionsRow.controls(mode: .new, pollEnabled: false, galleryMode: false, bites: true)
+                == ["Add photos", "Add GIF", "Post a Bite", "Create poll", "More options"])
+        #expect(ComposeActionsRow.controls(mode: .new, pollEnabled: true, galleryMode: false, bites: true)
+                == ["Create poll", "More options"])
+    }
+
+    @Test func aBiteIsOfferedInANewPost_asTheSignedInAccountOnly() throws {
+        let me = freshKeypair()
+        let parent = try NostrEvent.sign(privkey32: #require(Hex.decode(me.privkey)), pubkey: me.pubkey, kind: 1, createdAt: 1_700_000_000, tags: [], content: "Hi")
+        func offered(_ mode: ComposeMode = .new, by account: Keypair? = nil, signer: Keypair? = nil, enabled: Bool = true) -> Bool {
+            ComposeView.offersBite(mode: mode, account: account ?? me, signer: signer ?? account ?? me, enabled: enabled)
+        }
+        #expect(offered())
+        #expect(!offered(enabled: false))
+        #expect(!offered(signer: freshKeypair()))
+        let reader = freshKeypair().pubkey
+        UserDefaults.standard.set(true, forKey: "watch_only_\(reader)")
+        defer { UserDefaults.standard.removeObject(forKey: "watch_only_\(reader)") }
+        #expect(!offered(by: Keypair(privkey: "", pubkey: reader)))
+        #expect(!offered(.reply(parent: parent, root: nil)))
+        #expect(!offered(.quote(parent)))
+        // Bites are off, so nobody gets it yet.
+        #expect(!ComposeView.offersBite(mode: .new, account: me, signer: me))
+    }
+
     // MARK: - The More sheet: where the moved options live
 
     @Test func moreSheetRows_pasteSensitivePowSchedule_always_privateReplyInReplies() {

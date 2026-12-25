@@ -34,6 +34,8 @@ struct ComposeView: View {
     @State private var showAccountPicker = false
     @State private var showFoodTagConfirm = false
     @State private var showTagPicker = false
+    @State private var showBite = false
+    @State private var showBiteTooSoon = false
     /// Live drag reorder, ported from Android's `AttachmentThumbStrip`
     /// (zap_cooking_android PR 268): at lift, each slot's layout x is
     /// snapshotted; the dragged cell follows the finger (1.06 scaled,
@@ -156,6 +158,9 @@ struct ComposeView: View {
                     if viewModel.lastError == ComposeViewModel.commentNotSentMessage {
                         commentNotSentBanner
                     }
+
+                    // The one over the whole app is behind this sheet.
+                    if offersBite { BitePostingStrip(open: nil) }
 
                     Divider().overlay(Color.wispSurfaceVariant.opacity(0.5))
 
@@ -310,8 +315,36 @@ struct ComposeView: View {
         }
     }
 
-    private var autosaveHost: some View {
+    private var biteHost: some View {
         sheetHost
+        .fullScreenCover(isPresented: $showBite) { BiteMakerView(keypair: viewModel.keypair) }
+        .alert(BitesText.stillPosting, isPresented: $showBiteTooSoon) { Button(BitesText.ok) {} }
+    }
+
+    private var offersBite: Bool {
+        Self.offersBite(mode: viewModel.mode, account: viewModel.keypair, signer: viewModel.signingKeypair)
+    }
+
+    /// Not in a reply or a quote, and only as the account that's signed in: a Bite is kept and
+    /// posted as that one.
+    static func offersBite(
+        mode: ComposeMode, account: Keypair, signer: Keypair, enabled: Bool = FeatureFlags.bitesEnabled
+    ) -> Bool {
+        guard enabled, case .new = mode else { return false }
+        return !account.isWatchOnly && signer.pubkey == account.pubkey
+    }
+
+    /// The post stays as it is behind the camera.
+    private func makeBite() {
+        guard !BitePosting.shared.isBusy else { return showBiteTooSoon = true }
+        contentFocused = false
+        // From here on the draft is that screen's.
+        BitePosting.shared.release()
+        showBite = true
+    }
+
+    private var autosaveHost: some View {
+        biteHost
         .onChange(of: viewModel.draftSaved) { _, saved in
             if saved { dismiss() }
         }
@@ -1321,6 +1354,7 @@ struct ComposeView: View {
                 contentFocused = false
                 showGifPicker = true
             },
+            onBite: offersBite ? { makeBite() } : nil,
             onMore: { showMoreSheet = true }
         )
     }
