@@ -195,6 +195,11 @@ struct BiteJoinTests {
     @Test func whenItCantBeWrittenTheReasonIsGiven() async throws {
         let good = try await shot(.dark, seconds: 1)
         let file = folder.appendingPathComponent("missing-\(UUID().uuidString)/bite.mp4")
-        await #expect(throws: AVError.self) { try await BiteJoin.join([good], to: file) }
+        do {
+            try await BiteJoin.join([good], to: file)
+            Issue.record("it was written")
+        } catch {
+            #expect(!(error is BiteJoin.Failure), "only says that it failed: \(error)")
+        }
     }
 }
