@@ -26,7 +26,16 @@ nonisolated final class FakeGroupSocket: GroupRelaySocket, @unchecked Sendable {
     /// Settle it with true to open the connection, or false to fail it.
     let opening = SocketOpening()
 
-    init(opensAtOnce: Bool = true) {
+    /// Answers what the app sends. By default this is a relay that never asks for a login.
+    private let answer: @Sendable (FakeGroupSocket, String) -> Void
+
+    static let withoutLogin: @Sendable (FakeGroupSocket, String) -> Void = { socket, text in
+        let parts = text.split(separator: "\"")
+        if parts.count > 3, parts[1] == "REQ", parts[3].hasPrefix("grp-login-") { socket.feed("[\"EOSE\",\"\(parts[3])\"]") }
+    }
+
+    init(opensAtOnce: Bool = true, answer: @escaping @Sendable (FakeGroupSocket, String) -> Void = FakeGroupSocket.withoutLogin) {
+        self.answer = answer
         if opensAtOnce { opening.settle(true) }
         var c: AsyncStream<String>.Continuation!
         stream = AsyncStream { c = $0 }
@@ -38,6 +47,7 @@ nonisolated final class FakeGroupSocket: GroupRelaySocket, @unchecked Sendable {
 
     func send(_ text: String) {
         lock.lock(); _sent.append(text); lock.unlock()
+        answer(self, text)
     }
 
     func receive() async throws -> String {
@@ -80,11 +90,16 @@ nonisolated final class FakeGroupTransport: GroupRelayTransport, @unchecked Send
     /// How many sockets open at once. Later ones wait for the test.
     private let openAtOnce: Int
 
-    init(openAtOnce: Int = .max) { self.openAtOnce = openAtOnce }
+    private let answer: @Sendable (FakeGroupSocket, String) -> Void
+
+    init(openAtOnce: Int = .max, answer: @escaping @Sendable (FakeGroupSocket, String) -> Void = FakeGroupSocket.withoutLogin) {
+        self.openAtOnce = openAtOnce
+        self.answer = answer
+    }
 
     func open(url: URL) -> GroupRelaySocket {
         lock.lock(); defer { lock.unlock() }
-        let socket = FakeGroupSocket(opensAtOnce: _opened.count < openAtOnce)
+        let socket = FakeGroupSocket(opensAtOnce: _opened.count < openAtOnce, answer: answer)
         _opened.append(socket)
         return socket
     }
