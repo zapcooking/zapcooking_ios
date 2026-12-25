@@ -104,7 +104,7 @@ struct BiteClipView: View {
     }
 }
 
-private struct BiteLayer: UIViewRepresentable {
+struct BiteLayer: UIViewRepresentable {
     let player: AVPlayer
     let fills: Bool
     let onPicture: (Bool) -> Void

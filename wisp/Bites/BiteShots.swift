@@ -33,6 +33,15 @@ nonisolated struct BiteShots: Sendable {
     /// Where the camera records to. It isn't a shot until `keep`.
     var inProgress: URL { folder.appendingPathComponent("recording.mov") }
 
+    /// The shots put together. Made again each time, so an old or half a one is never used.
+    var finished: URL { folder.appendingPathComponent("bite.mp4") }
+
+    /// Whether something was recorded and not posted. Doesn't open anything.
+    static func isWaiting(in folder: URL) -> Bool {
+        let found = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
+        return found.contains { number($0) != nil }
+    }
+
     /// In the folder that `AppDataWipe` empties.
     static func folder(for pubkey: String, in root: URL = .applicationSupportDirectory.appendingPathComponent("wisp", isDirectory: true)) -> URL {
         root.appendingPathComponent("BiteShots", isDirectory: true).appendingPathComponent(pubkey, isDirectory: true)

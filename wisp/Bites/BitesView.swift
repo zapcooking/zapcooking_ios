@@ -27,6 +27,9 @@ struct BitesView: View {
     @State private var isShowing = false
     /// The share sheet is up. It opens inside the app, so nothing else here says so.
     @State private var sharing = false
+    @State private var making = false
+    /// Shots that weren't posted yet.
+    @State private var waiting = false
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var phase
 
@@ -47,7 +50,7 @@ struct BitesView: View {
     }
 
     private var onScreen: Bool {
-        isShowing && inFront && !sharing && !BiteDelete.shared.isOpen && phase == .active && ReportPresenter.shared.target == nil
+        isShowing && inFront && !sharing && !making && !BiteDelete.shared.isOpen && phase == .active && ReportPresenter.shared.target == nil
     }
 
     var body: some View {
@@ -85,11 +88,17 @@ struct BitesView: View {
         .overlay(alignment: .topLeading) { topBar }
         .background(Color.wispBackground)
         .toolbar(.hidden, for: .navigationBar)
+        .fullScreenCover(isPresented: $making) {
+            waiting = BiteShots.isWaiting(in: BiteShots.folder(for: keypair.pubkey))
+        } content: {
+            BiteMakerView(owner: keypair.pubkey)
+        }
         .task { await connection.watch() }
         .task { await model.open() }
         .onAppear {
             isShowing = true
             sharing = false
+            waiting = BiteShots.isWaiting(in: BiteShots.folder(for: keypair.pubkey))
             // A video in its own small window would talk over this one.
             VideoPiPCoordinator.shared.activePlayer?.pause()
         }
@@ -118,6 +127,13 @@ struct BitesView: View {
                     .padding(.horizontal, 12)
                     .padding(.vertical, 8)
                     .background(.black.opacity(0.75), in: RoundedRectangle(cornerRadius: 12))
+            }
+            Spacer(minLength: 0)
+            if !keypair.isWatchOnly {
+                BiteButton(icon: "camera.fill", label: waiting ? BitesText.finish : BitesText.make) { making = true }
+                    .overlay(alignment: .topTrailing) {
+                        if waiting { Circle().fill(Color.wispPrimary).frame(width: 14, height: 14).allowsHitTesting(false) }
+                    }
             }
         }
         .padding(12)
@@ -306,7 +322,7 @@ private struct BiteCaption: View {
     }
 }
 
-private struct BiteButton: View {
+struct BiteButton: View {
     let icon: String
     let label: String
     let action: () -> Void
@@ -317,7 +333,7 @@ private struct BiteButton: View {
     }
 }
 
-private struct BiteIcon: View {
+struct BiteIcon: View {
     let name: String
 
     var body: some View {

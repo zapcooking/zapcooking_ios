@@ -1881,8 +1881,9 @@
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = "Zap Cooking";
-				INFOPLIST_KEY_NSCameraUsageDescription = "Scan QR codes to log in and to pay Lightning invoices";
+				INFOPLIST_KEY_NSCameraUsageDescription = "Scan QR codes to log in and pay Lightning invoices, and record Bites.";
 				INFOPLIST_KEY_NSFaceIDUsageDescription = "Authenticate to reveal your private key";
+				INFOPLIST_KEY_NSMicrophoneUsageDescription = "Record sound for your Bites.";
 				"INFOPLIST_KEY_UIApplicationSceneManifest_Generation[sdk=iphoneos*]" = YES;
 				"INFOPLIST_KEY_UIApplicationSceneManifest_Generation[sdk=iphonesimulator*]" = YES;
 				"INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents[sdk=iphoneos*]" = YES;
@@ -1932,8 +1933,9 @@
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = "Zap Cooking";
-				INFOPLIST_KEY_NSCameraUsageDescription = "Scan QR codes to log in and to pay Lightning invoices";
+				INFOPLIST_KEY_NSCameraUsageDescription = "Scan QR codes to log in and pay Lightning invoices, and record Bites.";
 				INFOPLIST_KEY_NSFaceIDUsageDescription = "Authenticate to reveal your private key";
+				INFOPLIST_KEY_NSMicrophoneUsageDescription = "Record sound for your Bites.";
 				"INFOPLIST_KEY_UIApplicationSceneManifest_Generation[sdk=iphoneos*]" = YES;
 				"INFOPLIST_KEY_UIApplicationSceneManifest_Generation[sdk=iphonesimulator*]" = YES;
 				"INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents[sdk=iphoneos*]" = YES;
