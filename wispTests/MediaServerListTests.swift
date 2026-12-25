@@ -5,16 +5,23 @@ import Testing
 /// A media server list that couldn't be read is never replaced. Against made-up relays.
 @MainActor
 final class MediaServerListTests {
-    private let me = String(repeating: "a", count: 64)
+    private let key = Schnorr.randomPrivkey()
+    private let me: String
     private let relays = BlossomServerList.Relays(own: ["wss://mine.test"], top: ["wss://one.test", "wss://two.test", "wss://three.test"])
     private let suite = "media-servers-\(UUID().uuidString)"
     private let defaults: UserDefaults
 
-    init() throws { defaults = try #require(UserDefaults(suiteName: suite)) }
+    init() throws {
+        me = Hex.encode(try Schnorr.xonlyPubkey(privkey32: key))
+        defaults = try #require(UserDefaults(suiteName: suite))
+    }
     deinit { UserDefaults.standard.removePersistentDomain(forName: suite) }
 
-    private func list(_ servers: [String], at createdAt: Int, by author: String? = nil) -> NostrEvent {
-        NostrEvent(id: "\(createdAt)", pubkey: author ?? me, kind: 10063, createdAt: createdAt, tags: servers.map { ["server", $0] }, content: "", sig: "")
+    private func list(_ servers: [String], at createdAt: Int, by other: Data? = nil) throws -> NostrEvent {
+        try NostrEvent.sign(
+            privkey32: other ?? key, pubkey: Hex.encode(try Schnorr.xonlyPubkey(privkey32: other ?? key)),
+            kind: 10063, createdAt: createdAt, tags: servers.map { ["server", $0] }, content: ""
+        )
     }
 
     /// `answers`: what each relay has. One that isn't in it doesn't answer.
@@ -50,26 +57,26 @@ final class MediaServerListTests {
         #expect(saved == ["https://mine.test"])
     }
 
-    @Test func theDefaultIsUsedWhenNothingIsSaved_andNeverSaved() async {
+    @Test func theDefaultIsUsedWhenNothingIsSaved_andNeverSaved() async throws {
         #expect(await refresh([], answered: false) == [BlossomServerList.defaultServer])
         #expect(await refresh([]) == [BlossomServerList.defaultServer])
-        #expect(await refresh([list([], at: 100)]) == [BlossomServerList.defaultServer])
+        #expect(try await refresh([list([], at: 100)]) == [BlossomServerList.defaultServer])
         #expect(saved == nil)
     }
 
-    @Test func theNewestListFromARelayIsSaved_butNotAnOlderOneThanTheSaved() async {
+    @Test func theNewestListFromARelayIsSaved_butNotAnOlderOneThanTheSaved() async throws {
         // Saved by an older version of the app, so without a date.
         defaults.set([BlossomServerList.defaultServer], forKey: "blossom_servers_\(me)")
-        let new = list(["https://new.test", "https://second.test"], at: 200)
-        let theirs = list(["https://theirs.test"], at: 300, by: String(repeating: "b", count: 64))
-        #expect(await refresh([list(["https://old.test"], at: 100), new, theirs]) == ["https://new.test", "https://second.test"])
+        let new = try list(["https://new.test", "https://second.test"], at: 200)
+        let theirs = try list(["https://theirs.test"], at: 300, by: Schnorr.randomPrivkey())
+        #expect(try await refresh([list(["https://old.test"], at: 100), new, theirs]) == ["https://new.test", "https://second.test"])
         #expect(saved == ["https://new.test", "https://second.test"])
-        #expect(await refresh([list(["https://old.test"], at: 100)]) == ["https://new.test", "https://second.test"])
+        #expect(try await refresh([list(["https://old.test"], at: 100)]) == ["https://new.test", "https://second.test"])
         #expect(saved == ["https://new.test", "https://second.test"])
     }
 
-    @Test func aListOnOnlyMyOwnRelayIsFound() async {
-        let mine = list(["https://mine.test"], at: 100)
+    @Test func aListOnOnlyMyOwnRelayIsFound() async throws {
+        let mine = try list(["https://mine.test"], at: 100)
         #expect(await read(["wss://mine.test": [mine], "wss://one.test": [], "wss://two.test": [], "wss://three.test": []], relays: relays)
                 == .list(["https://mine.test"], createdAt: 100, canReplace: true))
     }
@@ -88,8 +95,18 @@ final class MediaServerListTests {
         #expect(await BlossomServerList.refresh(for: me, defaults: defaults, editing: { false }, find: { _ in nil }, ask: ask(answers)) == ["https://mine.test"])
     }
 
-    @Test func anOldCopyWhileMyOwnRelaysAreSilent_isUsedForUploads_butCantBeEdited() async {
-        let answers = ["wss://one.test": [list(["https://old.test"], at: 100)], "wss://two.test": [], "wss://three.test": []]
+    @Test func aListThatIsntSignedRightIsntUsed_andDoesntMeanThereIsNone() async throws {
+        let real = try list(["https://real.test"], at: 100)
+        let odd = NostrEvent(id: real.id, pubkey: me, kind: 10063, createdAt: 200, tags: [["server", "https://odd.test"]], content: "", sig: real.sig)
+        func all(_ events: [NostrEvent]) -> [String: [NostrEvent]] { Dictionary(uniqueKeysWithValues: relays.all.map { ($0, events) }) }
+        #expect(await read(all([odd, real]), relays: relays) == .list(["https://real.test"], createdAt: 100, canReplace: true))
+        #expect(await read(all([odd]), relays: relays) == .unread)
+        #expect(await refresh([odd]) == [BlossomServerList.defaultServer])
+        #expect(saved == nil)
+    }
+
+    @Test func anOldCopyWhileMyOwnRelaysAreSilent_isUsedForUploads_butCantBeEdited() async throws {
+        let answers = try ["wss://one.test": [list(["https://old.test"], at: 100)], "wss://two.test": [], "wss://three.test": []]
         let answer = await read(answers, relays: relays)
         #expect(answer == .list(["https://old.test"], createdAt: 100, canReplace: false))
         #expect(await BlossomServerList.refresh(for: me, defaults: defaults, editing: { false }, find: { [relays] _ in relays }, ask: ask(answers)) == ["https://old.test"])
@@ -99,7 +116,7 @@ final class MediaServerListTests {
         #expect(screen.listState == .unread && screen.servers == ["https://old.test"])
         // One of two is enough, even if it doesn't have the list.
         let two = BlossomServerList.Relays(own: ["wss://mine.test", "wss://dead.test"], top: ["wss://one.test"])
-        #expect(await read(["wss://mine.test": [], "wss://one.test": [list(["https://old.test"], at: 100)]], relays: two)
+        #expect(try await read(["wss://mine.test": [], "wss://one.test": [list(["https://old.test"], at: 100)]], relays: two)
                 == .list(["https://old.test"], createdAt: 100, canReplace: true))
     }
 
@@ -108,7 +125,7 @@ final class MediaServerListTests {
         let usual = try #require(BlossomServerList.Relays(.noList, top: ["wss://one.test", "wss://two.test"]))
         #expect(usual.own.isEmpty && usual.all == ["wss://one.test", "wss://two.test"])
         #expect(await read(["wss://one.test": []], relays: usual) == .noList)
-        #expect(await read(["wss://one.test": [list(["https://mine.test"], at: 100)]], relays: usual)
+        #expect(try await read(["wss://one.test": [list(["https://mine.test"], at: 100)]], relays: usual)
                 == .list(["https://mine.test"], createdAt: 100, canReplace: true))
     }
 

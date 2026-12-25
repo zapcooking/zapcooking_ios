@@ -80,12 +80,13 @@ enum BlossomServerList {
         async let ownAnswer = ask(relays.own, filter)
         let others = await ask(relays.others, filter)
         let own = await ownAnswer
-        let newest = (own.events + others.events)
-            .filter { $0.kind == kindServerList && $0.pubkey == pubkey }
-            .max { $0.createdAt < $1.createdAt }
+        let lists = (own.events + others.events).filter { $0.kind == kindServerList && $0.pubkey == pubkey }
+        let newest = lists.filter { $0.hasValidSignature() }.max { $0.createdAt < $1.createdAt }
         if let newest {
             return .list(parseServers(newest), createdAt: newest.createdAt, canReplace: relays.own.isEmpty || own.answered > 0)
         }
+        // There is something, but it can't be used.
+        guard lists.isEmpty else { return .unread }
         // One relay without it says little when most didn't answer, and the others say little
         // about what's on the person's own.
         let answered = own.answered + others.answered
