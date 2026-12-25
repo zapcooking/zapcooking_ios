@@ -140,7 +140,7 @@ struct BiteDeletion {
         return took == 0 ? .unconfirmed(request) : .deleted(request, everywhere: took == Self.confirm.count)
     }
 
-    private nonisolated static func count(_ has: @escaping @Sendable (String) async -> Bool) async -> Int {
+    nonisolated static func count(_ has: @escaping @Sendable (String) async -> Bool) async -> Int {
         await withTaskGroup(of: Bool.self) { group in
             for url in confirm { group.addTask { await has(url) } }
             return await group.reduce(into: 0) { $0 += $1 ? 1 : 0 }
@@ -193,6 +193,7 @@ final class BiteDelete {
         _ deletion: BiteDeletion? = nil,
         record: @escaping @MainActor (NostrEvent) async -> Void = {
             BiteTrail.shared.add($0)
+            BitePosting.shared.deleted($0)
             await DeletionSender.record($0)
         },
         celebrate: @escaping @MainActor () -> Void = { SuccessToast.shared.show(BitesText.deleted) }
