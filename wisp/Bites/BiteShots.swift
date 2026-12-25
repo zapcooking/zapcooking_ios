@@ -3,8 +3,8 @@ import Foundation
 /// The shots of a Bite that isn't posted yet, in the app's own storage, one folder per account.
 /// They are kept until the Bite is live or discarded, and stay out of the phone's backups.
 ///
-/// A shot is recorded to `inProgress` and only gets its number once it's finished, so after a
-/// crash everything with a number can be played.
+/// A shot is recorded to `inProgress` and gets its number once it's finished. When the app was
+/// closed between the two, the next `init` does it. So open them once, and never during a shot.
 nonisolated struct BiteShots: Sendable {
     /// In seconds, for all shots together. A chosen video has limits of its own.
     static let longest = 15.0
@@ -33,9 +33,13 @@ nonisolated struct BiteShots: Sendable {
     /// Where the camera records to. It isn't a shot until `keep`.
     var inProgress: URL { folder.appendingPathComponent("recording.mov") }
 
-    static func folder(for pubkey: String, in root: URL = .applicationSupportDirectory) -> URL {
+    /// In the folder that `AppDataWipe` empties.
+    static func folder(for pubkey: String, in root: URL = .applicationSupportDirectory.appendingPathComponent("wisp", isDirectory: true)) -> URL {
         root.appendingPathComponent("BiteShots", isDirectory: true).appendingPathComponent(pubkey, isDirectory: true)
     }
+
+    /// When the account leaves this phone and others stay.
+    static func forget(_ pubkey: String) { try? FileManager.default.removeItem(at: folder(for: pubkey)) }
 
     /// Makes the folder, or throws when the phone can't store anything there.
     /// `length` reads how long a file is, and gives nil for one that can't be played.
@@ -50,11 +54,14 @@ nonisolated struct BiteShots: Sendable {
         values.isExcludedFromBackup = true
         try place.setResourceValues(values)
 
-        try? files.removeItem(at: inProgress)
         let found = try files.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
         for file in found.sorted(by: { (Self.number($0) ?? 0) < (Self.number($1) ?? 0) }) where Self.number(file) != nil {
             // One that can't be read now may be readable later, so it isn't deleted.
             if let seconds = await length(file), seconds > 0 { shots.append(Shot(file: file, seconds: seconds)) }
+        }
+        if files.fileExists(atPath: inProgress.path) {
+            // Finished, but the app was closed before `keep`. One cut off halfway can't be played.
+            if let seconds = await length(inProgress), seconds > 0 { try keep(seconds: seconds) } else { try? files.removeItem(at: inProgress) }
         }
     }
 

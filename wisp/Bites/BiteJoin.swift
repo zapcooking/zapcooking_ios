@@ -1,4 +1,5 @@
 import AVFoundation
+import Synchronization
 
 /// Puts the shots of a Bite together in the one file that is posted: an ordinary MP4 with H.264
 /// picture and AAC sound, 720 by 1280, upright, in ordinary colour. Nothing of a shot but its
@@ -12,7 +13,19 @@ nonisolated enum BiteJoin {
     private static let soundBits = 128_000
     private static let rate: CMTimeScale = 30
 
+    /// The shots stay as they are. If it fails or is cancelled, there's no file.
     static func join(_ shots: [URL], to file: URL, longest: Double = BiteShots.longest) async throws {
+        try? FileManager.default.removeItem(at: file)
+        do {
+            try await make(shots, file, longest)
+        } catch {
+            try? FileManager.default.removeItem(at: file)
+            try Task.checkCancellation()
+            throw error
+        }
+    }
+
+    private static func make(_ shots: [URL], _ file: URL, _ longest: Double) async throws {
         let whole = AVMutableComposition()
         guard let picture = whole.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid) else { throw Failure.noPicture }
         var sound: AVMutableCompositionTrack?
@@ -51,13 +64,7 @@ nonisolated enum BiteJoin {
         look.colorTransferFunction = AVVideoTransferFunction_ITU_R_709_2
         look.colorYCbCrMatrix = AVVideoYCbCrMatrix_ITU_R_709_2
 
-        try? FileManager.default.removeItem(at: file)
-        do {
-            try await write(whole, picture, sound, look, until: end, to: file)
-        } catch {
-            try? FileManager.default.removeItem(at: file)
-            throw error
-        }
+        try await write(whole, picture, sound, look, until: end, to: file)
     }
 
     /// Turns a shot upright and lets it fill the picture, cut off evenly where it's too wide or too high.
@@ -117,40 +124,78 @@ nonisolated enum BiteJoin {
 
         await withTaskCancellationHandler {
             await withTaskGroup(of: Void.self) { group in
-                for lane in lanes { group.addTask { await lane.run() } }
+                for lane in lanes {
+                    group.addTask {
+                        // When one can't go on, the other may wait for a call that never comes.
+                        if await !lane.run() { lanes.forEach { $0.stop() } }
+                    }
+                }
             }
         } onCancel: {
-            // Every lane then runs out, and ends.
-            reader.cancelReading()
+            lanes.forEach { $0.stop() }
         }
-        if Task.isCancelled || reader.status != .completed {
-            writer.cancelWriting()
-            try Task.checkCancellation()
-            throw reader.error ?? Failure.notWritten
+        // Only now: the reader may not be stopped while a lane takes a sample from it.
+        let isWhole = lanes.allSatisfy(\.isWhole)
+        if reader.status == .reading { reader.cancelReading() }
+        if Task.isCancelled || !isWhole || writer.status != .writing || reader.status != .completed {
+            // Read before it's cancelled. It says when the phone is full.
+            let why = writer.error ?? reader.error ?? Failure.notWritten
+            if writer.status == .writing { writer.cancelWriting() }
+            throw why
         }
         writer.endSession(atSourceTime: end)
         await writer.finishWriting()
         guard writer.status == .completed else { throw writer.error ?? Failure.notWritten }
     }
 
-    /// Picture or sound, on its way from the reader to the writer.
-    private struct Lane: @unchecked Sendable {
+    /// Picture or sound, on its way from the reader to the writer. All but the flag belongs to `queue`.
+    private final class Lane: @unchecked Sendable {
         let output: AVAssetReaderOutput
         let input: AVAssetWriterInput
+        private let queue = DispatchQueue(label: "bite-join")
+        private let isStopped = Atomic(false)
+        private var done: CheckedContinuation<Bool, Never>?
+        private var reachedEnd = false
 
-        func run() async {
-            let queue = DispatchQueue(label: "bite-join")
+        init(output: AVAssetReaderOutput, input: AVAssetWriterInput) {
+            self.output = output
+            self.input = input
+        }
+
+        /// Every sample was read and written.
+        var isWhole: Bool { queue.sync { reachedEnd } }
+
+        /// Returns when it's over, and whether every sample came across.
+        func run() async -> Bool {
             await withCheckedContinuation { done in
-                var isDone = false
-                input.requestMediaDataWhenReady(on: queue) {
-                    while !isDone, input.isReadyForMoreMediaData {
-                        if let sample = output.copyNextSampleBuffer(), input.append(sample) { continue }
-                        isDone = true
-                        input.markAsFinished()
-                        done.resume()
+                queue.async { [self] in
+                    self.done = done
+                    if isStopped.load(ordering: .relaxed) { return end() }
+                    input.requestMediaDataWhenReady(on: queue) { [self] in
+                        while self.done != nil, input.isReadyForMoreMediaData {
+                            if isStopped.load(ordering: .relaxed) { return end() }
+                            guard let sample = output.copyNextSampleBuffer() else {
+                                reachedEnd = true
+                                return end()
+                            }
+                            if !input.append(sample) { return end() }
+                        }
                     }
                 }
             }
+        }
+
+        /// After the sample it's working on.
+        func stop() {
+            isStopped.store(true, ordering: .relaxed)
+            queue.async { [self] in end() }
+        }
+
+        private func end() {
+            guard let done else { return }
+            self.done = nil
+            input.markAsFinished()
+            done.resume(returning: reachedEnd)
         }
     }
 }

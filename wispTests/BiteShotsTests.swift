@@ -16,15 +16,29 @@ struct BiteShotsTests {
 
     private func words(_ shots: BiteShots) throws -> [String] { try shots.shots.map { String(decoding: try Data(contentsOf: $0.file), as: UTF8.self) } }
 
-    @Test func finishedShotsAreThereNextTime_inOrder_andAnUnfinishedOneIsnt() async throws {
+    @Test func finishedShotsAreThereNextTime_inOrder_andOneCutOffHalfwayIsnt() async throws {
         defer { try? FileManager.default.removeItem(at: root) }
         var shots = try await open()
         for i in 1...11 { try record(&shots, "\(i)", seconds: 1) }
         try Data("half".utf8).write(to: shots.inProgress)
 
-        let again = try await open()
+        let again = try await open(unreadable: "recording.mov")
         #expect(try words(again) == (1...11).map(String.init))
         #expect(!FileManager.default.fileExists(atPath: again.inProgress.path))
+    }
+
+    /// The phone was locked during a shot, and the app was closed before it could keep it.
+    @Test func aFinishedShotThatWasNeverKeptIsKeptNextTime() async throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        var shots = try await open()
+        try record(&shots, "1")
+        try record(&shots, "2")
+        try Data("locked".utf8).write(to: shots.inProgress)
+
+        let again = try await open(unreadable: "2.mov")
+        #expect(try words(again) == ["1", "locked"])
+        #expect(!FileManager.default.fileExists(atPath: again.inProgress.path))
+        #expect(try words(try await open()) == ["1", "2", "locked"])
     }
 
     @Test func anotherAccountSeesNothing_andDeletesNothing() async throws {

@@ -179,13 +179,22 @@ struct BiteJoinTests {
         #expect(FileManager.default.fileExists(atPath: good.path), "the shots must stay")
     }
 
-    @Test func stoppingLeavesNoFile() async throws {
+    @Test func stoppingLeavesNoFile_wheneverItComes() async throws {
         let good = try await shot(.dark, seconds: 8)
-        let file = folder.appendingPathComponent("bite-\(UUID().uuidString).mp4")
-        let work = Task { try await BiteJoin.join([good], to: file) }
-        try await Task.sleep(for: .milliseconds(150))
-        work.cancel()
-        await #expect(throws: (any Error).self) { try await work.value }
-        #expect(!FileManager.default.fileExists(atPath: file.path))
+        for wait in [0, 5, 20, 60, 150] {
+            let file = folder.appendingPathComponent("bite-\(UUID().uuidString).mp4")
+            let work = Task { try await BiteJoin.join([good], to: file) }
+            try await Task.sleep(for: .milliseconds(wait))
+            work.cancel()
+            await #expect(throws: CancellationError.self, "after \(wait) ms") { try await work.value }
+            #expect(!FileManager.default.fileExists(atPath: file.path))
+        }
+    }
+
+    /// A folder that isn't there stands in for a full phone: the reason has to come through.
+    @Test func whenItCantBeWrittenTheReasonIsGiven() async throws {
+        let good = try await shot(.dark, seconds: 1)
+        let file = folder.appendingPathComponent("missing-\(UUID().uuidString)/bite.mp4")
+        await #expect(throws: AVError.self) { try await BiteJoin.join([good], to: file) }
     }
 }
