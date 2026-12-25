@@ -114,8 +114,6 @@ final class MediaServersViewModel {
         let tags = servers.map { ["server", $0] }
         // Later than the one it replaces, even if this phone's clock is behind.
         let createdAt = max(NostrClock.now(), replaces + 1)
-        let pubkeyHex = keypair.pubkey
-        let relays = BlossomServerList.relays(for: pubkeyHex)
 
         let signed: NostrEvent
         do {
@@ -131,7 +129,12 @@ final class MediaServersViewModel {
             return
         }
 
-        let acked = await RelayPool.publish(event: signed, to: relays, timeout: 6)
+        // Also the person's own write relays, where other apps look for it.
+        guard let relays = await BlossomServerList.lookUp(keypair.pubkey) else {
+            publishState = .failed("Your relays couldn't be looked up")
+            return
+        }
+        let acked = await RelayPool.publish(event: signed, to: relays.all, timeout: 6)
         await EventStore.shared.persist([signed])
 
         if acked.isEmpty {
@@ -143,7 +146,7 @@ final class MediaServersViewModel {
     }
 
     private func persist() {
-        BlossomServerList.save(servers: servers, for: pubkey, createdAt: max(NostrClock.now(), replaces), defaults: defaults)
+        BlossomServerList.save(servers: servers, for: pubkey, createdAt: max(NostrClock.now(), replaces + 1), defaults: defaults)
     }
 }
 

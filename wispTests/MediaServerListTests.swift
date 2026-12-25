@@ -6,7 +6,7 @@ import Testing
 @MainActor
 final class MediaServerListTests {
     private let me = String(repeating: "a", count: 64)
-    private let relays = ["wss://one.test", "wss://two.test", "wss://three.test", "wss://four.test"]
+    private let relays = BlossomServerList.Relays(own: ["wss://mine.test"], top: ["wss://one.test", "wss://two.test", "wss://three.test"])
     private let suite = "media-servers-\(UUID().uuidString)"
     private let defaults: UserDefaults
 
@@ -17,8 +17,22 @@ final class MediaServerListTests {
         NostrEvent(id: "\(createdAt)", pubkey: author ?? me, kind: 10063, createdAt: createdAt, tags: servers.map { ["server", $0] }, content: "", sig: "")
     }
 
-    private func refresh(_ events: [NostrEvent], answered: Int) async -> [String] {
-        await BlossomServerList.refresh(for: me, relays: relays, defaults: defaults, editing: { false }) { _, _ in (events, answered) }
+    /// `answers`: what each relay has. One that isn't in it doesn't answer.
+    private func ask(_ answers: [String: [NostrEvent]]) -> BlossomServerList.Ask {
+        { relays, _ in
+            let found = relays.compactMap { answers[$0] }
+            return (found.flatMap { $0 }, found.count)
+        }
+    }
+
+    /// All relays have the same.
+    private func refresh(_ events: [NostrEvent], answered: Bool = true) async -> [String] {
+        let answers = Dictionary(uniqueKeysWithValues: answered ? relays.all.map { ($0, events) } : [])
+        return await BlossomServerList.refresh(for: me, defaults: defaults, editing: { false }, find: { [relays] _ in relays }, ask: ask(answers))
+    }
+
+    private func read(_ answers: [String: [NostrEvent]], relays: BlossomServerList.Relays?) async -> BlossomServerList.Answer {
+        await BlossomServerList.read(for: me, find: { _ in relays }, ask: ask(answers))
     }
 
     private var saved: [String]? { defaults.stringArray(forKey: "blossom_servers_\(me)") }
@@ -31,15 +45,15 @@ final class MediaServerListTests {
 
     @Test func withoutAnAnswerTheSavedListIsUsedAndKept() async {
         save(["https://mine.test"], at: 100)
-        #expect(await refresh([], answered: 0) == ["https://mine.test"])
-        #expect(await refresh([], answered: 4) == ["https://mine.test"])
+        #expect(await refresh([], answered: false) == ["https://mine.test"])
+        #expect(await refresh([]) == ["https://mine.test"])
         #expect(saved == ["https://mine.test"])
     }
 
     @Test func theDefaultIsUsedWhenNothingIsSaved_andNeverSaved() async {
-        #expect(await refresh([], answered: 0) == [BlossomServerList.defaultServer])
-        #expect(await refresh([], answered: 4) == [BlossomServerList.defaultServer])
-        #expect(await refresh([list([], at: 100)], answered: 4) == [BlossomServerList.defaultServer])
+        #expect(await refresh([], answered: false) == [BlossomServerList.defaultServer])
+        #expect(await refresh([]) == [BlossomServerList.defaultServer])
+        #expect(await refresh([list([], at: 100)]) == [BlossomServerList.defaultServer])
         #expect(saved == nil)
     }
 
@@ -48,19 +62,37 @@ final class MediaServerListTests {
         defaults.set([BlossomServerList.defaultServer], forKey: "blossom_servers_\(me)")
         let new = list(["https://new.test", "https://second.test"], at: 200)
         let theirs = list(["https://theirs.test"], at: 300, by: String(repeating: "b", count: 64))
-        #expect(await refresh([list(["https://old.test"], at: 100), new, theirs], answered: 1) == ["https://new.test", "https://second.test"])
+        #expect(await refresh([list(["https://old.test"], at: 100), new, theirs]) == ["https://new.test", "https://second.test"])
         #expect(saved == ["https://new.test", "https://second.test"])
-        #expect(await refresh([list(["https://old.test"], at: 100)], answered: 4) == ["https://new.test", "https://second.test"])
+        #expect(await refresh([list(["https://old.test"], at: 100)]) == ["https://new.test", "https://second.test"])
         #expect(saved == ["https://new.test", "https://second.test"])
     }
 
-    @Test func oneRelayOfManyWithoutAListSaysNothing() async {
-        func read(_ answered: Int) async -> BlossomServerList.Answer {
-            await BlossomServerList.read(for: me, relays: relays) { _, _ in ([], answered) }
-        }
-        #expect(await read(0) == .unread)
-        #expect(await read(1) == .unread)
-        #expect(await read(2) == .noList)
+    @Test func aListOnOnlyMyOwnRelayIsFound() async {
+        let mine = list(["https://mine.test"], at: 100)
+        #expect(await read(["wss://mine.test": [mine], "wss://one.test": [], "wss://two.test": [], "wss://three.test": []], relays: relays)
+                == .list(["https://mine.test"], createdAt: 100))
+    }
+
+    @Test func thereIsNoListOnlyWhenEnoughRelaysSaySo_alsoMyOwn() async {
+        #expect(await read([:], relays: relays) == .unread)
+        #expect(await read(["wss://mine.test": []], relays: relays) == .unread)
+        #expect(await read(["wss://one.test": [], "wss://two.test": [], "wss://three.test": []], relays: relays) == .unread)
+        #expect(await read(["wss://mine.test": [], "wss://one.test": []], relays: relays) == .noList)
+    }
+
+    @Test func whenMyOwnRelaysCantBeLookedUp_nothingIsKnown() async {
+        save(["https://mine.test"], at: 100)
+        let answers = Dictionary(uniqueKeysWithValues: relays.all.map { ($0, [NostrEvent]()) })
+        #expect(await read(answers, relays: nil) == .unread)
+        #expect(await BlossomServerList.refresh(for: me, defaults: defaults, editing: { false }, find: { _ in nil }, ask: ask(answers)) == ["https://mine.test"])
+    }
+
+    @Test func myOwnRelaysAndTheOthersAreAskedOnce() {
+        #expect(BlossomServerList.Relays(own: ["wss://a.test"], top: ["wss://a.test", "wss://b.test"]).all == ["wss://a.test", "wss://b.test"])
+        #expect(BlossomServerList.Relays(own: ["wss://a.test"], top: []).all == ["wss://a.test"])
+        // Nothing is known about this person: the usual two.
+        #expect(BlossomServerList.Relays(own: [], top: []).all.count == 2)
     }
 
     // MARK: - The Media Servers screen
@@ -106,6 +138,17 @@ final class MediaServerListTests {
         let screen = opened(.list(["https://real.test"], createdAt: 200))
         await screen.load()
         #expect(screen.listState == .read && screen.servers == ["https://changed.test"])
+    }
+
+    @Test func aChangeStays_alsoWhenTheListItReplacesIsDatedAhead() async {
+        let ahead = NostrClock.now() + 3600
+        let first = opened(.list(["https://real.test"], createdAt: ahead))
+        await first.load()
+        first.newServerInput = "new.test"
+        first.addServer()
+        let again = opened(.list(["https://real.test"], createdAt: ahead))
+        await again.load()
+        #expect(again.servers == ["https://real.test", "https://new.test"])
     }
 
     @Test func someoneWithoutAListCanMakeOne() async {

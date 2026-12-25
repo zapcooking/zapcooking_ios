@@ -19,9 +19,10 @@ enum BlossomServerList {
     }
 
     /// Asks these relays, and says how many answered.
-    typealias Ask = (_ relays: [String], _ filter: NostrFilter) async -> (events: [NostrEvent], answered: Int)
+    typealias Ask = @Sendable (_ relays: [String], _ filter: NostrFilter) async -> (events: [NostrEvent], answered: Int)
 
     static let live: Ask = { relays, filter in
+        guard !relays.isEmpty else { return ([], 0) }
         // All of them: the list may be on one only.
         let found = await RelayPool.queryDetailed(relays: relays, filter: filter, timeout: 6, waitForAllRelays: true, eachRelayOnce: true)
         return (found.events, found.relaysResponded)
@@ -51,34 +52,57 @@ enum BlossomServerList {
         createdAt >= defaults.integer(forKey: dateKey(pubkey))
     }
 
+    /// Where a list is read and published.
+    struct Relays {
+        /// The person's own write relays. Other apps publish the list there.
+        var own: [String]
+        /// The ones this app has always used: those that most of the people they follow write to.
+        var others: [String]
+        var all: [String] { own + others }
+    }
+
+    typealias Find = (_ pubkey: String) async -> Relays?
+
+    /// Nil when the person's own relays couldn't be looked up.
+    static let lookUp: Find = { pubkey in
+        let own: [String]
+        switch await RelayListRepository.shared.lookUpWriteRelays(pubkey) {
+        case .found(let relays): own = relays
+        case .noList: own = []
+        case .failed: return nil
+        }
+        return Relays(own: own, top: RelayScoreBoard.load(pubkey: pubkey)?.scoredRelays.prefix(5).map(\.url) ?? [])
+    }
+
     /// Look for the newest list. Saves nothing.
-    static func read(for pubkey: String, relays: [String]? = nil, ask: Ask = live) async -> Answer {
-        let relays = relays ?? self.relays(for: pubkey)
-        let found = await ask(relays, NostrFilter(kinds: [kindServerList], authors: [pubkey], limit: 5))
-        let newest = found.events
+    static func read(for pubkey: String, find: Find = lookUp, ask: @escaping Ask = live) async -> Answer {
+        guard let relays = await find(pubkey) else { return .unread }
+        let filter = NostrFilter(kinds: [kindServerList], authors: [pubkey], limit: 5)
+        // Apart, to know how many of each answered.
+        async let ownAnswer = ask(relays.own, filter)
+        let others = await ask(relays.others, filter)
+        let own = await ownAnswer
+        let newest = (own.events + others.events)
             .filter { $0.kind == kindServerList && $0.pubkey == pubkey }
             .max { $0.createdAt < $1.createdAt }
         if let newest { return .list(parseServers(newest), createdAt: newest.createdAt) }
-        // One relay without it says little when most didn't answer.
-        return found.answered > 0 && found.answered * 2 >= relays.count ? .noList : .unread
+        // One relay without it says little when most didn't answer, and the others say little
+        // about what's on the person's own.
+        let answered = own.answered + others.answered
+        let enough = answered > 0 && answered * 2 >= relays.all.count && own.answered * 2 >= relays.own.count
+        return enough ? .noList : .unread
     }
 
     /// The list to upload to. The saved one is only replaced by a list from a relay that isn't
     /// older. Cheap to call repeatedly: callers do on the first composer open per session.
     static func refresh(
-        for pubkey: String, relays: [String]? = nil, defaults: UserDefaults = .standard,
-        editing: () -> Bool = { editorOpen }, ask: Ask = live
+        for pubkey: String, defaults: UserDefaults = .standard,
+        editing: () -> Bool = { editorOpen }, find: Find = lookUp, ask: @escaping Ask = live
     ) async -> [String] {
-        guard case .list(let servers, let createdAt) = await read(for: pubkey, relays: relays, ask: ask),
+        guard case .list(let servers, let createdAt) = await read(for: pubkey, find: find, ask: ask),
               isCurrent(createdAt, for: pubkey, defaults: defaults) else { return cached(for: pubkey, defaults: defaults) }
         if !editing() { save(servers: servers, for: pubkey, createdAt: createdAt, defaults: defaults) }
         return servers.isEmpty ? [defaultServer] : servers
-    }
-
-    /// Where the list is read and published.
-    static func relays(for pubkey: String) -> [String] {
-        let top = RelayScoreBoard.load(pubkey: pubkey)?.scoredRelays.prefix(5).map(\.url) ?? []
-        return top.isEmpty ? ["wss://relay.primal.net", "wss://nos.lol"] : top
     }
 
     private static func parseServers(_ event: NostrEvent) -> [String] {
@@ -96,5 +120,12 @@ enum BlossomServerList {
 
     private static func dateKey(_ pubkey: String) -> String {
         "blossom_servers_date_\(pubkey)"
+    }
+}
+
+extension BlossomServerList.Relays {
+    init(own: [String], top: [String]) {
+        self.own = own
+        others = own.isEmpty && top.isEmpty ? ["wss://relay.primal.net", "wss://nos.lol"] : top.filter { !own.contains($0) }
     }
 }
