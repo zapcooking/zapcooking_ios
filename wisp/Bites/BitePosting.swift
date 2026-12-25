@@ -32,7 +32,7 @@ final class BitePosting {
 
     /// Asks the phone to go on for a moment when the app leaves the screen. Calls `ranOut` when
     /// that's over, and returns what to call when it isn't needed anymore.
-    typealias Time = (_ ranOut: @escaping @MainActor () -> Void) -> @MainActor () -> Void
+    typealias Time = @MainActor (_ ranOut: @escaping @MainActor () -> Void) -> @MainActor () -> Void
 
     private(set) var phase = Phase.idle
     /// One at a time.
