@@ -1,0 +1,77 @@
+import Foundation
+import Testing
+@testable import wisp
+
+/// An edited article is one article: one card in a list, and one delete for every version.
+struct ArticleVersionTests {
+    private static let me = String(repeating: "a", count: 64)
+
+    private func article(_ id: String, at createdAt: Int, d: String? = "soup", kind: Int = 30023, by author: String = me) -> NostrEvent {
+        NostrEvent(id: id, pubkey: author, kind: kind, createdAt: createdAt, tags: d.map { [["d", $0]] } ?? [], content: "", sig: "")
+    }
+
+    // MARK: - Deleting
+
+    @Test func deletingAnArticleNamesItsAddressAndEveryKnownVersion() {
+        let old = article("old", at: 100), new = article("new", at: 200)
+        let others = [
+            article("another", at: 100, d: "stew"),
+            article("draft", at: 100, kind: 30024),
+            article("theirs", at: 100, by: String(repeating: "b", count: 64)),
+        ]
+        // The phone and the relays can both have the same one.
+        #expect(Nip09.deletionTags(for: new, known: [old, new, old] + others) == [
+            ["e", "new"], ["a", "30023:\(Self.me):soup"], ["k", "30023"], ["e", "old"],
+        ])
+    }
+
+    @Test func aRequestIsNeverTooLong() {
+        let known = (0..<500).map { article("\($0)", at: $0) }
+        let tags = Nip09.deletionTags(for: article("new", at: 1000), known: known)
+        #expect(tags.filter { $0[0] == "e" }.count == 100)
+    }
+
+    @Test func otherPostsAreDeletedAsBefore() {
+        // A blank address could be shared by posts that aren't the same.
+        for event in [article("1", at: 1, kind: 1), article("1", at: 1, d: nil), article("1", at: 1, d: " ")] {
+            #expect(Nip09.deletionTags(for: event, known: [article("2", at: 2, d: nil)]) == Nip09.deletionTagsForEvent(id: "1", kind: event.kind))
+            #expect(Nip09.deletionDate(for: event, known: [], now: 500) == 500)
+        }
+    }
+
+    @Test func theRequestIsAsNewAsTheNewestVersion_butNeverFarAhead() {
+        func date(_ newest: Int) -> Int {
+            Nip09.deletionDate(for: article("a", at: 100), known: [article("b", at: newest), article("c", at: 9000, d: "stew")], now: 1000)
+        }
+        #expect(date(900) == 1000)
+        #expect(date(1060) == 1060)
+        #expect(date(5000) == 1300)
+    }
+
+    // MARK: - Lists
+
+    @Test func onlyTheNewestVersionIsInAList() {
+        let list = [
+            article("new", at: 300), article("note", at: 250, kind: 1), article("old", at: 200),
+            article("stew", at: 150, d: "stew"), article("blank 1", at: 140, d: nil), article("blank 2", at: 130, d: nil),
+        ]
+        #expect(Nip09.withoutOldVersions(list).map(\.id) == ["new", "note", "stew", "blank 1", "blank 2"])
+        #expect(Nip09.withoutOldVersions(list.reversed()).map(\.id) == ["blank 2", "blank 1", "stew", "note", "new"])
+        // The same second: the lower id.
+        #expect(Nip09.withoutOldVersions([article("b", at: 1), article("a", at: 1)]).map(\.id) == ["a"])
+        #expect(Nip09.withoutOldVersions([article("a", at: 1), article("b", at: 1)]).map(\.id) == ["a"])
+    }
+
+    @MainActor @Test func theSavedVersionsAreFound() async {
+        let author = Hex.encode(Schnorr.randomPrivkey())
+        func saved(_ d: String, at createdAt: Int) -> NostrEvent {
+            article(Hex.encode(Schnorr.randomPrivkey()), at: createdAt, d: d, by: author)
+        }
+        let (old, new) = (saved("soup", at: 100), saved("soup", at: 200))
+        await EventStore.shared.persist([old, new, saved("stew", at: 300)])
+        let found = await EventStore.shared.loadVersions(kind: 30023, author: author, dTag: "soup")
+        #expect(Set(found.map(\.id)) == [old.id, new.id])
+        #expect(await EventStore.shared.loadAddressable(kind: 30023, author: author, dTag: "soup")?.id == new.id)
+        await EventStore.shared.removeByAuthor(author)
+    }
+}

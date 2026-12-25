@@ -76,7 +76,9 @@ final class DeletionSender {
     func delete(_ targetEvent: NostrEvent, keypair: Keypair, reason: String = "") async throws {
         guard targetEvent.pubkey == keypair.pubkey else { throw SendError.notAuthor }
 
-        var tags = Nip09.deletionTagsForEvent(id: targetEvent.id, kind: targetEvent.kind)
+        // Older versions of an edited article would come back when only the newest is named.
+        let versions = await Self.versions(of: targetEvent)
+        var tags = Nip09.deletionTags(for: targetEvent, known: versions)
         if let clientTag = NostrEvent.clientTagIfEnabled() {
             tags.append(clientTag)
         }
@@ -87,27 +89,44 @@ final class DeletionSender {
                 keypair: keypair,
                 kind: Nip09.kindDeletion,
                 tags: tags,
-                content: reason
+                content: reason,
+                createdAt: Nip09.deletionDate(for: targetEvent, known: versions, now: NostrClock.now())
             )
         } catch {
             throw SendError.missingKey
         }
 
-        var set = Set<String>()
-        let writes = await RelayListRepository.shared.getWriteRelays(keypair.pubkey)
-        for r in writes { set.insert(r) }
-        for r in NoteSourceTracker.shared.relays(for: targetEvent.id) { set.insert(r) }
-        if let board = RelayScoreBoard.load(pubkey: keypair.pubkey) {
-            for entry in board.scoredRelays.prefix(3) { set.insert(entry.url) }
-        }
-        if set.isEmpty {
-            set = ["wss://relay.primal.net", "wss://nos.lol"]
-        }
-
-        let succeeded = await RelayPool.publish(event: event, to: Array(set), timeout: 8)
+        let relays = await Self.relays(for: [targetEvent] + versions, by: keypair.pubkey)
+        let succeeded = await RelayPool.publish(event: event, to: relays, timeout: 8)
         if succeeded.isEmpty { throw SendError.publishFailed }
         DeletionTracker.shared.ingest(event)
         await EventPersistQueue.shared.enqueue(event)
         Self.announce(event)
+    }
+
+    /// The other versions this phone has, and those the relays still have. Empty for an event
+    /// that can't be edited.
+    private static func versions(of event: NostrEvent) async -> [NostrEvent] {
+        guard Nip09.address(event) != nil else { return [] }
+        let dTag = Nip71.dTag(of: event)
+        let saved = await EventStore.shared.loadVersions(kind: event.kind, author: event.pubkey, dTag: dTag)
+        let relays = await Self.relays(for: [event] + saved, by: event.pubkey)
+        let found = await RelayPool.query(
+            relays: Array(Set(relays + RelayDefaults.indexers)),
+            filter: NostrFilter(kinds: [event.kind], authors: [event.pubkey], dTags: [dTag]),
+            timeout: 4,
+            waitForAllRelays: true
+        )
+        return saved + found
+    }
+
+    /// The author's own relays, and those we've seen the events on.
+    private static func relays(for events: [NostrEvent], by pubkey: String) async -> [String] {
+        var set = Set(await RelayListRepository.shared.getWriteRelays(pubkey))
+        for event in events { set.formUnion(NoteSourceTracker.shared.relays(for: event.id)) }
+        if let board = RelayScoreBoard.load(pubkey: pubkey) {
+            for entry in board.scoredRelays.prefix(3) { set.insert(entry.url) }
+        }
+        return set.isEmpty ? ["wss://relay.primal.net", "wss://nos.lol"] : Array(set)
     }
 }
