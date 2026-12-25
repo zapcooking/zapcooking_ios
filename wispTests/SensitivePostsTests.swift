@@ -96,4 +96,12 @@ struct SensitivePostsTests {
         SensitivePosts.shared.show(marked)
         #expect(profile.mediaItems().map(\.isCovered) == [false, false])
     }
+
+    @Test func theWelcomeScreenUsesNoMarkedPhoto() {
+        func photos(_ tags: [[String]]) -> [String] {
+            FoodPhotoCache.extractImageUrls(from: ["pubkey": "a", "tags": tags, "content": "Lunch https://example.com/a.jpg"])
+        }
+        #expect(photos([["t", "food"]]).count == 1)
+        #expect(photos([["content-warning"]]).isEmpty && photos([["content-warning", "Butchering"]]).isEmpty)
+    }
 }
