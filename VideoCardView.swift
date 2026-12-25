@@ -39,9 +39,20 @@ struct VideoCardContent: View {
     }
 
     private var card: some View {
+        let covered = SensitivePosts.shared.isCovered(event)
         let meta = Nip71.metadata(of: event)
         return VStack(alignment: .leading, spacing: 0) {
-            poster(meta)
+            if covered {
+                // Show is on the clip's own page, which the card opens.
+                Image(systemName: "eye.slash")
+                    .font(.title2)
+                    .foregroundStyle(Color.wispOnSurfaceVariant)
+                    .frame(maxWidth: .infinity, minHeight: 120)
+                    .background(Color.wispSurfaceVariant.opacity(0.4))
+                    .accessibilityHidden(true)
+            } else {
+                poster(meta)
+            }
             VStack(alignment: .leading, spacing: 0) {
                 HStack(alignment: .center, spacing: 8) {
                     Text(badge(meta))
@@ -50,7 +61,7 @@ struct VideoCardContent: View {
                         .padding(.horizontal, 6)
                         .padding(.vertical, 2)
                         .background(Color.zapSubtleFill, in: RoundedRectangle(cornerRadius: 4))
-                    Text(meta?.title ?? "Video")
+                    Text(covered ? SensitivePosts.label : meta?.title ?? "Video")
                         .font(AppFont.scaled(14, weight: .semibold))
                         .foregroundStyle(Color.wispOnSurface)
                         .lineLimit(2)
