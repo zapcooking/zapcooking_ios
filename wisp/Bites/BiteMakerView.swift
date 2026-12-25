@@ -443,6 +443,9 @@ private struct BitePreviewView: View {
     /// All of it is optional.
     private var details: some View {
         VStack(alignment: .leading, spacing: 12) {
+            if maker.isUnsaved {
+                Text(BitesText.unsaved).padding(12).background(.black.opacity(0.75), in: RoundedRectangle(cornerRadius: 12))
+            }
             if isWriting || !maker.draft.caption.isEmpty {
                 TextField(BitesText.addCaption, text: Binding { maker.draft.caption } set: { maker.setCaption($0) }, axis: .vertical)
                     .lineLimit(1...4)
@@ -559,6 +562,7 @@ extension BitesText {
     static let linkRecipe = "Link a recipe"
     static let removeRecipe = "Remove recipe"
     static let post = "Post"
+    static let unsaved = "Your last change isn't saved on this phone. Post your Bite before you leave."
     static func text(_ problem: BiteUpload.Problem) -> String {
         switch problem {
         case .notTaken: "Your media server didn't accept the video. Your Bite is saved. Try again."

@@ -310,6 +310,21 @@ struct BiteMakerTests {
         #expect(files() == ["1.mov"])
     }
 
+    @Test func aChangeThatCantBeSavedIsSaid() async throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let maker = opened()
+        await maker.open()
+        try FileManager.default.removeItem(at: folder)
+        maker.setCaption("Soup")
+        #expect(maker.isUnsaved && maker.draft.caption == "Soup")
+        // A chosen video makes the folder again.
+        let copy = try pick("mp4")
+        await maker.choose { copy }
+        #expect(files() == ["chosen.mp4"])
+        maker.setCaption("Soups")
+        #expect(!maker.isUnsaved && files() == ["chosen.mp4", "draft.json"])
+    }
+
     @Test func anUploadedVideoIsntUploadedAgain_unlessTheShotsChanged() async throws {
         defer { try? FileManager.default.removeItem(at: folder) }
         try saved([4, 3])

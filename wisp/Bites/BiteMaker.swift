@@ -34,6 +34,8 @@ final class BiteMaker {
     private(set) var isChecking = false
     /// Why the video that was chosen last can't be used.
     private(set) var problem: BiteUpload.Problem?
+    /// The phone wouldn't store the last change. It's still here until this is closed.
+    private(set) var isUnsaved = false
     private(set) var isPosted = false
     private(set) var live: Live?
 
@@ -166,7 +168,12 @@ final class BiteMaker {
     /// Nothing is written once it's posted: from there it's `BitePosting`'s.
     private func save() {
         guard !isPosted, !isClosed, live == nil else { return }
-        if draft.isBlank { BiteDraft.delete(from: folder) } else { try? draft.save(in: folder) }
+        if draft.isBlank {
+            BiteDraft.delete(from: folder)
+            isUnsaved = false
+        } else {
+            isUnsaved = (try? draft.save(in: folder)) == nil
+        }
     }
 
     /// The clip changed, so what was uploaded is out of date.

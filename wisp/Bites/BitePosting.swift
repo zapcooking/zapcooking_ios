@@ -4,7 +4,8 @@ import UIKit
 /// Posts a Bite while its cook does something else in the app, and says where it is. What can go
 /// wrong and be tried again is in `BitePost`.
 ///
-/// Nothing is ever posted without a tap: once it has failed or was stopped, it waits. The draft and
+/// Nothing is ever posted without a tap: once it has failed or was stopped, it waits. That's also so
+/// when the phone gives the app no more time in the background. The draft and
 /// the shots stay until a relay has the Bite.
 @Observable
 @MainActor
@@ -29,6 +30,10 @@ final class BitePosting {
 
     typealias Make = (_ by: Keypair, _ file: URL?, _ onProgress: @escaping @Sendable (Double) -> Void) -> BitePost
 
+    /// Asks the phone to go on for a moment when the app leaves the screen. Calls `ranOut` when
+    /// that's over, and returns what to call when it isn't needed anymore.
+    typealias Time = (_ ranOut: @escaping @MainActor () -> Void) -> @MainActor () -> Void
+
     private(set) var phase = Phase.idle
     /// One at a time.
     var isBusy: Bool {
@@ -44,20 +49,25 @@ final class BitePosting {
         let file: URL?
         let folder: URL
         var draft: BiteDraft
+        /// The phone stopped it.
+        var ranOut = false
     }
 
     @ObservationIgnored private let make: Make
     @ObservationIgnored private let folder: (String) -> URL
+    @ObservationIgnored private let time: Time
     /// What's being posted, or can be tried again. A result for any other job is ignored.
     @ObservationIgnored private var job: Job?
     @ObservationIgnored private var work: Task<Void, Never>?
 
     init(
         make: @escaping Make = { BitePost(by: $0, file: $1, onProgress: $2) },
-        folder: @escaping (String) -> URL = { BiteShots.folder(for: $0) }
+        folder: @escaping (String) -> URL = { BiteShots.folder(for: $0) },
+        time: @escaping Time = { BiteTime($0).end }
     ) {
         self.make = make
         self.folder = folder
+        self.time = time
     }
 
     /// `file`: the finished clip, only needed while the draft has no uploaded video. False when
@@ -75,13 +85,13 @@ final class BitePosting {
         post.save = { [weak self] in self?.keep($0, id) }
         post.onPublishing = { [weak self] in if self?.job?.id == id { self?.phase = .publishing } }
         let (ready, before) = (post, work)
+        let end = time { [weak self] in self?.timeRanOut(id) }
         work = Task { [weak self] in
             // One that was stopped may still be winding down.
             await before?.value
-            guard !Task.isCancelled else { return }
-            let time = BiteTime()
+            // Stops at once when it was cancelled meanwhile.
             let outcome = await ready.post(draft)
-            time.end()
+            end()
             self?.finish(outcome, new)
         }
         return true
@@ -126,6 +136,14 @@ final class BitePosting {
         if let next = draft.afterDeletion(by: request.pubkey) { try? next.save(in: folder) } else { try? BiteShots.empty(folder) }
     }
 
+    /// The work goes on when the app comes back, however much later. So it's cancelled now, and then
+    /// only finds out whether an event that was already sent has arrived.
+    private func timeRanOut(_ id: UUID) {
+        guard job?.id == id, isBusy else { return }
+        job?.ranOut = true
+        work?.cancel()
+    }
+
     private func stop() {
         work?.cancel()
         job = nil
@@ -149,25 +167,36 @@ final class BitePosting {
         switch outcome {
         case .live(let event, let everywhere):
             // Also when it was stopped just too late: what's kept would be posted again. Unless the
-            // folder has another draft by now.
-            if isCurrent || BiteDraft.load(from: done.folder)?.d == done.draft.d { try? BiteShots.empty(done.folder) }
+            // folder has another draft by now, or this one was changed.
+            let kept = BiteDraft.load(from: done.folder)
+            let isSame = kept.map { $0.signed?.id == event.id && BiteTemplate.isUpToDate($0, by: event.pubkey) } ?? false
+            if isCurrent || isSame { try? BiteShots.empty(done.folder) }
             guard isCurrent else { return }
             job = nil
             phase = .live(event, everywhere: everywhere)
         case .notUploaded(let problem): if isCurrent { phase = .failed(.upload(problem)) }
         case .notSigned: if isCurrent { phase = .failed(.signing) }
         case .notPublished: if isCurrent { phase = .failed(.publishing) }
-        case .stopped: if isCurrent { stop() }
+        case .stopped:
+            guard isCurrent else { return }
+            // Back from the background: say how far it came, and wait for a tap.
+            if job?.ranOut == true { phase = .failed(job?.draft.video == nil ? .upload(nil) : .publishing) } else { stop() }
         }
     }
 }
 
-/// The phone goes on for a moment when the app leaves the screen.
+/// The system's side of `BitePosting.Time`.
 @MainActor
 private final class BiteTime {
     private var id = UIBackgroundTaskIdentifier.invalid
 
-    init() { id = UIApplication.shared.beginBackgroundTask(withName: "Post Bite") { [weak self] in self?.end() } }
+    init(_ ranOut: @escaping @MainActor () -> Void) {
+        // Keeps this until it's ended.
+        id = UIApplication.shared.beginBackgroundTask(withName: "Post Bite") {
+            ranOut()
+            self.end()
+        }
+    }
 
     func end() {
         guard id != .invalid else { return }

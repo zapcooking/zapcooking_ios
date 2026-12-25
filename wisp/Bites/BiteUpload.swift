@@ -40,10 +40,12 @@ nonisolated enum BiteUpload {
 
     /// Checks and cleans a copy. The file stays as it is, and nothing is uploaded.
     static func prepare(_ file: URL) async throws -> Ready {
-        guard let bytes = try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize else { throw Problem.missing }
+        // Asked of the disk: a `URL` can remember an older size.
+        guard let bytes = try? FileManager.default.attributesOfItem(atPath: file.path)[.size] as? Int else { throw Problem.missing }
         guard bytes <= mostBytes else { throw Problem.size }
         let work = Task.detached(priority: .userInitiated) {
             guard let data = try? Data(contentsOf: file) else { throw Problem.missing }
+            guard data.count <= mostBytes else { throw Problem.size }
             let mime = try Self.mime(of: data)
             let (seconds, size) = try await look(at: file)
             guard !BiteRules.tooLong(seconds) else { throw Problem.length }

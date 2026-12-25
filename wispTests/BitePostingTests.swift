@@ -17,7 +17,8 @@ struct BitePostingTests {
     /// The phone and the relays. Uploading and publishing wait until they're let go.
     private nonisolated final class World: @unchecked Sendable {
         private let lock = NSLock()
-        private var state = (uploads: 0, sent: [NostrEvent](), takes: true, holdsUpload: false, holdsSending: false, account: "")
+        private var state = (uploads: 0, sent: [NostrEvent](), takes: true, holdsUpload: false, holdsSending: false, account: "",
+                             holdsStill: false, holdsSigning: false, finds: false, waiting: "")
         var uploads: Int { lock.withLock { state.uploads } }
         /// One per try, though each goes to three relays.
         var sent: [NostrEvent] { lock.withLock { state.sent } }
@@ -25,24 +26,56 @@ struct BitePostingTests {
             get { lock.withLock { state.account } }
             set { lock.withLock { state.account = newValue } }
         }
-        func set(takes: Bool = true, holdsUpload: Bool = false, holdsSending: Bool = false) {
-            lock.withLock { (state.takes, state.holdsUpload, state.holdsSending) = (takes, holdsUpload, holdsSending) }
+        /// `finds`: the relays have what was sent, whatever they said.
+        func set(takes: Bool = true, holdsUpload: Bool = false, holdsStill: Bool = false, holdsSigning: Bool = false,
+                 holdsSending: Bool = false, finds: Bool = false) {
+            lock.withLock {
+                (state.takes, state.holdsUpload, state.holdsSending) = (takes, holdsUpload, holdsSending)
+                (state.holdsStill, state.holdsSigning, state.finds) = (holdsStill, holdsSigning, finds)
+            }
         }
+        /// What it got to last.
+        var waiting: String { lock.withLock { state.waiting } }
+        private func reach(_ step: String) { lock.withLock { state.waiting = step } }
+
+        /// These two go on when they're cancelled, as a signer app may.
+        func still() async -> String? {
+            reach("still")
+            while lock.withLock({ state.holdsStill }) { await Self.moment() }
+            return nil
+        }
+        func signing() async {
+            reach("signing")
+            while lock.withLock({ state.holdsSigning }) { await Self.moment() }
+        }
+        private static func moment() async { await Task.detached { try? await Task.sleep(for: .milliseconds(5)) }.value }
+
+        func ask() -> BiteAnswer { lock.withLock { BiteAnswer(events: state.finds ? state.sent : [], finished: true) } }
+
         private func wait(_ holds: () -> Bool) async throws { while holds() { try await Task.sleep(for: .milliseconds(5)) } }
 
         func upload() async throws -> BiteDraft.Video {
             lock.withLock { state.uploads += 1 }
+            reach("upload")
             try await wait { lock.withLock { state.holdsUpload } }
             return BitePostingTests.video
         }
         func send(_ event: NostrEvent, _ url: String) async -> BitePost.Answer {
             if url == BiteDeletion.confirm[0] { lock.withLock { state.sent.append(event) } }
+            reach("sending")
             try? await wait { lock.withLock { state.holdsSending } }
             return lock.withLock { state.takes } ? .took : .silent
         }
     }
 
+    /// The time the phone gives in the background.
+    private final class Clock {
+        var ranOut: () -> Void = {}
+        var ended = 0
+    }
+
     private let world = World()
+    private let clock = Clock()
 
     init() throws {
         world.account = me.pubkey
@@ -51,7 +84,7 @@ struct BitePostingTests {
     }
 
     private func posting() -> BitePosting {
-        let (world, root) = (world, root)
+        let (world, root, clock) = (world, root, clock)
         return BitePosting(make: { keypair, _, onProgress in
             BitePost(
                 owner: keypair.pubkey,
@@ -59,13 +92,20 @@ struct BitePostingTests {
                     onProgress(0.4)
                     return try await world.upload()
                 },
-                sign: { try await Signer.sign(keypair: keypair, kind: BiteRules.kind, tags: $0.tags, content: $0.content, createdAt: $0.createdAt) },
+                poster: { await world.still() },
+                sign: {
+                    await world.signing()
+                    return try await Signer.sign(keypair: keypair, kind: BiteRules.kind, tags: $0.tags, content: $0.content, createdAt: $0.createdAt)
+                },
                 send: { await world.send($0, $1) },
-                ask: { _, _, _ in BiteAnswer(finished: true) },
+                ask: { _, _, _ in world.ask() },
                 account: { world.account },
                 now: { 1_800_000_000 }
             )
-        }, folder: { root.appendingPathComponent($0) })
+        }, folder: { root.appendingPathComponent($0) }, time: { ranOut in
+            clock.ranOut = ranOut
+            return { clock.ended += 1 }
+        })
     }
 
     private func name(_ phase: BitePosting.Phase) -> String {
@@ -207,6 +247,59 @@ struct BitePostingTests {
         posting.showLive(event, everywhere: true)
         #expect(posting.isBusy)
         posting.cancel()
+    }
+
+    // MARK: - The phone pauses the app
+
+    private func reaches(_ step: String) async -> Bool {
+        for _ in 0..<400 {
+            if world.waiting == step { return true }
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        return false
+    }
+
+    /// Whatever it was doing, coming back never posts it. It waits for a tap.
+    @Test(arguments: ["upload", "still", "signing"])
+    func whenTheTimeRunsOutBeforeItIsSent_nothingIsSentLater(step: String) async {
+        defer { try? FileManager.default.removeItem(at: root) }
+        world.set(holdsUpload: step == "upload", holdsStill: step == "still", holdsSigning: step == "signing")
+        let posting = posting()
+        posting.start(draft(), file: nil, by: me)
+        #expect(await reaches(step))
+        clock.ranOut()
+        // Back in the app, where all of it would work now.
+        world.set()
+        #expect(await reaches(step == "upload" ? "failed: upload(nil)" : "failed: publishing", posting))
+        try? await Task.sleep(for: .milliseconds(100))
+        #expect(world.sent.isEmpty && clock.ended == 1)
+        #expect(files() == ["1.mov", "draft.json"])
+
+        posting.tryAgain()
+        #expect(await reaches("live", posting))
+        #expect(world.sent.count == 1 && world.uploads == (step == "upload" ? 2 : 1))
+    }
+
+    @Test func whenTheTimeRunsOutAfterItIsSent_oneThatARelayHasIsStillLive() async {
+        defer { try? FileManager.default.removeItem(at: root) }
+        world.set(takes: false, holdsSending: true, finds: true)
+        let posting = posting()
+        posting.start(draft(), file: nil, by: me)
+        #expect(await reaches("sending"))
+        clock.ranOut()
+        #expect(await reaches("live", posting))
+        #expect(world.sent.count == 1 && files().isEmpty)
+    }
+
+    @Test func whenTheTimeRunsOutAfterItIsSent_andNoRelayHasIt_itWaitsForATap() async {
+        defer { try? FileManager.default.removeItem(at: root) }
+        world.set(takes: false, holdsSending: true)
+        let posting = posting()
+        posting.start(draft(), file: nil, by: me)
+        #expect(await reaches("sending"))
+        clock.ranOut()
+        #expect(await reaches("failed: publishing", posting))
+        #expect(world.sent.count == 1 && files() == ["1.mov", "draft.json"])
     }
 
     // MARK: - Deleted

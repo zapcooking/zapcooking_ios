@@ -56,6 +56,8 @@ nonisolated struct BiteShots: Sendable {
 
     /// Moves it there, over the one before.
     static func setChosen(_ file: URL, isQuickTime: Bool, in folder: URL) throws {
+        // There may be no shots, so also no folder yet.
+        try makeFolder(folder)
         deleteChosen(in: folder)
         try FileManager.default.moveItem(at: file, to: folder.appendingPathComponent(isQuickTime ? "chosen.mov" : "chosen.mp4"))
     }
@@ -112,7 +114,9 @@ nonisolated struct BiteShots: Sendable {
         if let length, length > 0 { try keep(seconds: length) } else { try FileManager.default.removeItem(at: inProgress) }
     }
 
-    private func makeFolder() throws {
+    private func makeFolder() throws { try Self.makeFolder(folder) }
+
+    private static func makeFolder(_ folder: URL) throws {
         // Readable while the phone is locked: a call or the lock button ends a shot, and it's saved after that.
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true,
                                                 attributes: [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication])

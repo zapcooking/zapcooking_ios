@@ -144,6 +144,8 @@ struct BitesView: View {
 
     private func make() {
         guard !BitePosting.shared.isBusy else { return isTooSoon = true }
+        // It would take the draft of the deleted Bite with it, or give it a new address.
+        guard !BiteDelete.shared.isOpen else { return }
         // From here on the draft is this screen's.
         BitePosting.shared.release()
         making = true

@@ -78,7 +78,8 @@ struct BitePost {
             let answers = await tell(event)
             var took = answers.filter { $0 == .took }.count
             if took == 0 {
-                took = await Self.count(of: event.id, ask)
+                // Its own task: it's asked also when this one was cancelled. The event may be out.
+                took = await Task { [ask] in await Self.count(of: event.id, ask) }.value
             }
             if took > 0 { return .live(event, everywhere: took == BiteDeletion.confirm.count) }
             guard !isStopped else { return .stopped }
