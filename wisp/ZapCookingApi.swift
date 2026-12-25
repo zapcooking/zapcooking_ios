@@ -40,6 +40,21 @@ nonisolated enum ZapCookingApi {
     /// read-only accounts (which cannot sign).
     static func getPublicMembership(pubkeyHex: String) async throws -> MembershipStatus {
         let lookupKey = pubkeyHex.lowercased()
+        let data = try await publicMembershipData(lookupKey: lookupKey)
+        let batch = try decode(data, as: [String: PublicMembershipEntry].self)
+        return MembershipStatus(batchEntry: batch[lookupKey])
+    }
+
+    /// The same public read, for the member badge: nil when the server left
+    /// the pubkey out of its answer, which it does when it couldn't find out.
+    /// `getPublicMembership` reports that as inactive.
+    static func getMemberBadgeAnswer(pubkeyHex: String) async throws -> MemberBadgeAnswer? {
+        let lookupKey = pubkeyHex.lowercased()
+        let data = try await publicMembershipData(lookupKey: lookupKey)
+        return try decode(data, as: [String: MemberBadgeAnswer].self)[lookupKey]
+    }
+
+    private static func publicMembershipData(lookupKey: String) async throws -> Data {
         guard var components = URLComponents(
             url: baseURL.appendingPathComponent("api/membership"),
             resolvingAgainstBaseURL: false
@@ -52,8 +67,7 @@ nonisolated enum ZapCookingApi {
         }
         let (status, data) = try await get(url: url, client: HttpClientFactory.generalClient)
         try throwErrorIfNeeded(status: status.statusCode, body: data)
-        let batch = try decode(data, as: [String: PublicMembershipEntry].self)
-        return MembershipStatus(batchEntry: batch[lookupKey])
+        return data
     }
 
     /// `GET /api/reads/moderation` — the site's public block lists. No account, and

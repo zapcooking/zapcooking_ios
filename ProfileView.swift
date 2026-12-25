@@ -139,6 +139,7 @@ struct ProfileView: View {
             }
         }
         .task { await viewModel.start() }
+        .task { MemberBadges.shared.look(pubkey) }
         .task(id: selectedTab) {
             await viewModel.loadTab(selectedTab)
         }
@@ -492,6 +493,9 @@ private struct ProfileHeaderView: View {
                         color: .label,
                         lineLimit: 1
                     )
+                    if let badge = MemberBadges.shared.badge(for: viewModel.pubkey) {
+                        MemberBadgeIcon(badge: badge)
+                    }
                     if viewModel.followsYou {
                         followsYouBadge
                     }

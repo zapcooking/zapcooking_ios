@@ -24,6 +24,14 @@ struct ProfileRecipesHarness: View {
         case ownEmpty
         /// Someone else's profile, nothing published.
         case otherEmpty
+        /// Someone else's profile, a member.
+        case member
+        /// The same, with a long name.
+        case memberLongName
+        /// My own profile, a Founder.
+        case founder
+        /// Someone else's profile, on the purple tier.
+        case proKitchen
     }
 
     static let me = String(repeating: "5e", count: 32)
@@ -38,12 +46,23 @@ struct ProfileRecipesHarness: View {
     @State private var session: RecipeAuthorSession
 
     init(scenario: Scenario) {
-        let own = scenario == .own || scenario == .ownEmpty
+        let own = [.own, .ownEmpty, .founder].contains(scenario)
         let pubkey = own ? Self.me : Self.chef
         self.pubkey = pubkey
 
+        let chefName = scenario == .memberLongName
+            ? "Nonna Giuseppina of the Sunday Sauce and the Sourdough Bread" : "Nonna"
         Self.seedProfile(pubkey: Self.me, json: #"{"name":"seth","display_name":"Seth","about":"Cooking, mostly on weeknights."}"#)
-        Self.seedProfile(pubkey: Self.chef, json: #"{"name":"nonna","display_name":"Nonna","about":"Sunday sauce and the bread to go with it."}"#)
+        Self.seedProfile(pubkey: Self.chef, json: #"{"name":"nonna","display_name":"\#(chefName)","about":"Sunday sauce and the bread to go with it."}"#)
+
+        // Every scenario seeds an answer, so none asks the server.
+        let tier: String? = switch scenario {
+        case .member, .memberLongName: "standard"
+        case .founder: "founders"
+        case .proKitchen: "pro_kitchen"
+        case .own, .other, .ownEmpty, .otherEmpty: nil
+        }
+        MemberBadges.shared.seed(MemberBadgeAnswer(active: tier != nil, tier: tier), for: pubkey)
 
         let session = RecipeRepository.shared.profileSession(for: pubkey)
         if scenario == .own || scenario == .other {
