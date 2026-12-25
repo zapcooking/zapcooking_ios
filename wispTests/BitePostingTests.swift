@@ -58,6 +58,8 @@ struct BitePostingTests {
             lock.withLock { state.uploads += 1 }
             reach("upload")
             try await wait { lock.withLock { state.holdsUpload } }
+            // Stopped is stopped, even if the test let go of it right after.
+            try Task.checkCancellation()
             return BitePostingTests.video
         }
         func send(_ event: NostrEvent, _ url: String) async -> BitePost.Answer {

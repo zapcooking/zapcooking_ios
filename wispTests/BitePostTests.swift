@@ -109,7 +109,7 @@ struct BitePostTests {
     @Test func whenAllGoesWell() async {
         #expect(name(await post().post(fresh())) == "live")
         #expect(relays.posts.count == 1)
-        #expect([phone.uploads, phone.signs, phone.publishing] == [1, 1, 1])
+        #expect([phone.uploads, phone.signs, phone.publishing] as [Int] == [1, 1, 1])
         #expect(relays.posts.first?.hasValidSignature() == true)
     }
 
@@ -131,7 +131,7 @@ struct BitePostTests {
         #expect(try saved().video == Self.video)
         relays.set(.take, clock: Self.start + 3600)
         #expect(name(await post().post(try saved())) == "live")
-        #expect([phone.uploads, phone.signs, relays.posts.count] == [1, 1, 1])
+        #expect([phone.uploads, phone.signs, relays.posts.count] as [Int] == [1, 1, 1])
         #expect(relays.sent.count == 2 && relays.sent[0].id == relays.sent[1].id)
     }
 
@@ -168,7 +168,7 @@ struct BitePostTests {
         _ = await post().post(fresh())
         relays.set(.tooOld, clock: Self.start + 7200)
         #expect(name(await post().post(try saved())) == "live")
-        #expect([phone.uploads, phone.signs, relays.posts.count] == [1, 2, 1])
+        #expect([phone.uploads, phone.signs, relays.posts.count] as [Int] == [1, 2, 1])
         #expect(BiteRules.value("published_at", in: try #require(relays.posts.first)) == String(Self.start))
     }
 
