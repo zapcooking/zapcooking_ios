@@ -99,6 +99,11 @@ struct BiteUploadTests {
         await #expect(throws: BiteUpload.Failure.self) { try await upload(to: []) }
     }
 
+    @Test func onlyAnAnswerIsTheServersFault() {
+        #expect([BiteUpload.Failure.refused(413), .badAnswer, .noServer].allSatisfy(\.isTheServers))
+        #expect(![BiteUpload.Failure.stalled, .notSigned].contains(where: \.isTheServers))
+    }
+
     @Test func cancelledIsNotTheNextServersTurn() async {
         BiteServerStub.reset(["slow.test": (0, "")])
         let work = Task { try await upload(to: ["https://slow.test", "https://good.test"]) }

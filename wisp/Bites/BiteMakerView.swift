@@ -1,15 +1,22 @@
 import AVFoundation
+import CoreTransferable
+import PhotosUI
 import SwiftUI
+import UniformTypeIdentifiers
 
-/// Record a Bite, and watch it before it's posted. Only this opens the camera and the microphone,
+/// Record a Bite or choose a video, and watch it before it's posted. Only this opens the camera and the microphone,
 /// and both are off once it's gone.
 struct BiteMakerView: View {
+    let keypair: Keypair
     @State private var maker: BiteMaker
     @State private var isLeaving = false
     @State private var isStuck = false
     @Environment(\.dismiss) private var dismiss
 
-    init(owner: String) { _maker = State(wrappedValue: BiteMaker(folder: BiteShots.folder(for: owner))) }
+    init(keypair: Keypair) {
+        self.keypair = keypair
+        _maker = State(wrappedValue: BiteMaker(owner: keypair.pubkey, folder: BiteShots.folder(for: keypair.pubkey)))
+    }
 
     var body: some View {
         ZStack {
@@ -28,7 +35,7 @@ struct BiteMakerView: View {
             case .camera:
                 if let camera = maker.camera { BiteCameraView(maker: maker, camera: camera, close: leave) }
             case .preview:
-                BitePreviewView(maker: maker)
+                BitePreviewView(maker: maker, pubkey: keypair.pubkey, post: post)
             }
         }
         .foregroundStyle(.white)
@@ -37,6 +44,11 @@ struct BiteMakerView: View {
         .task { await maker.open() }
         // The film is upright only, so turning the phone may not turn the picture.
         .onAppear { ScreenTurn.keepUpright(true) }
+        .onChange(of: maker.live?.event.id) {
+            guard let live = maker.live else { return }
+            BitePosting.shared.showLive(live.event, everywhere: live.everywhere)
+            Task { await leaveNow() }
+        }
         .alert(BitesText.keepTitle, isPresented: $isLeaving) {
             Button(BitesText.saveDraft) { Task { await leaveNow() } }
             Button(BitesText.discard, role: .destructive) {
@@ -64,10 +76,14 @@ struct BiteMakerView: View {
         if BitesSound.shared.muted { MediaAudioSession.activateMixed() } else { MediaAudioSession.activateExclusive() }
     }
 
+    private func post() {
+        if maker.post({ BitePosting.shared.start($0, file: $1, by: keypair) }) { Task { await leaveNow() } }
+    }
+
     private func leave() {
         Task {
             await maker.endShot()
-            if maker.shots.isEmpty { await leaveNow() } else { isLeaving = true }
+            if maker.hasSomething { isLeaving = true } else { await leaveNow() }
         }
     }
 }
@@ -104,6 +120,8 @@ private struct BiteCameraView: View {
     let camera: BiteCamera
     let close: () -> Void
 
+    @State private var isChoosing = false
+    @State private var chosen: PhotosPickerItem?
     @Environment(\.scenePhase) private var phase
     @Environment(\.openURL) private var openURL
 
@@ -146,6 +164,13 @@ private struct BiteCameraView: View {
             if !isRecording, camera.shots.isFull { maker.preview() }
         }
         .onDisappear { if camera.isRecording { CookWakeLock.shared.release() } }
+        // The system's own picker: the app sees only what's chosen, and doesn't ask for the library.
+        .photosPicker(isPresented: $isChoosing, selection: $chosen, matching: .videos, preferredItemEncoding: .compatible)
+        .onChange(of: chosen) { _, item in
+            guard let item else { return }
+            chosen = nil
+            Task { await maker.choose { try await item.loadTransferable(type: BitePick.self)?.file } }
+        }
     }
 
     private var problem: String? {
@@ -172,6 +197,8 @@ private struct BiteCameraView: View {
         VStack(spacing: 8) {
             if maker.isPhoneFull { note(BitesText.phoneFull) }
             if camera.lostShot { note(BitesText.lostShot) }
+            if maker.isChecking { note(BitesText.checking) }
+            if let problem = maker.problem { note(BitesText.text(problem)) }
             if camera.state == .ready, !camera.hasSound { note(BitesText.noSound) }
         }
         .padding(12)
@@ -188,10 +215,16 @@ private struct BiteCameraView: View {
 
     private var controls: some View {
         HStack(spacing: 12) {
-            tool(maker.isDeleting ? BitesText.deleteAgain : BitesText.deleteLast, "delete.left", colour: maker.isDeleting ? .red : .white) { maker.deleteLastShot() }
-                .opacity(camera.shots.shots.isEmpty || camera.isRecording ? 0 : 1)
-                .disabled(camera.shots.shots.isEmpty || camera.isRecording)
-                .accessibilityHidden(camera.shots.shots.isEmpty || camera.isRecording)
+            Group {
+                if camera.shots.shots.isEmpty {
+                    tool(BitesText.choose, "photo.on.rectangle") { isChoosing = true }.disabled(!maker.canChoose)
+                } else {
+                    tool(maker.isDeleting ? BitesText.deleteAgain : BitesText.deleteLast, "delete.left", colour: maker.isDeleting ? .red : .white) { maker.deleteLastShot() }
+                }
+            }
+            .opacity(camera.isRecording ? 0 : 1)
+            .disabled(camera.isRecording)
+            .accessibilityHidden(camera.isRecording)
             BiteRecordButton(button: maker.button) { maker.startShot() } end: { Task { await maker.endShot() } }
                 .opacity(isWorking ? 1 : 0)
                 .accessibilityHidden(!isWorking)
@@ -320,9 +353,30 @@ private struct BiteCameraPreview: UIViewRepresentable {
 
 // MARK: - The finished clip
 
+/// A copy of the chosen video, for the app to keep or delete.
+private nonisolated struct BitePick: Transferable {
+    let file: URL
+
+    static var transferRepresentation: some TransferRepresentation {
+        FileRepresentation(importedContentType: .movie) { received in
+            // The one it's given is only there for now.
+            let copy = URL.temporaryDirectory.appendingPathComponent("bite-\(UUID().uuidString)").appendingPathExtension(received.file.pathExtension)
+            try FileManager.default.copyItem(at: received.file, to: copy)
+            return BitePick(file: copy)
+        }
+    }
+}
+
 private struct BitePreviewView: View {
     let maker: BiteMaker
+    let pubkey: String
+    let post: () -> Void
 
+    /// Post is where the record button was. A tap meant for the camera may not post anything.
+    @State private var isSettled = false
+    @State private var isWriting = false
+    @State private var isPicking = false
+    @FocusState private var isTyping: Bool
     @State private var loop: Loop?
     @State private var muted = false
     @Environment(\.scenePhase) private var phase
@@ -357,6 +411,10 @@ private struct BitePreviewView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .contentShape(Rectangle())
+        .onTapGesture { isTyping = false }
+        .ignoresSafeArea(.keyboard)
+        .overlay(alignment: .bottom) { if case .ready = maker.clip { details } }
         .overlay(alignment: .top) {
             HStack {
                 BiteButton(icon: "chevron.left", label: BitesText.back) { maker.back() }
@@ -373,7 +431,73 @@ private struct BitePreviewView: View {
         .onChange(of: muted) { loop?.player.isMuted = muted }
         .onChange(of: phase) { _, now in if now == .active { play() } else { loop?.player.pause() } }
         .task { await maker.camera?.stop(); play() }
+        .task(id: maker.clip) {
+            isSettled = false
+            guard case .ready = maker.clip, (try? await Task.sleep(for: .milliseconds(700))) != nil else { return }
+            isSettled = true
+        }
         .onDisappear { drop() }
+        .sheet(isPresented: $isPicking) { picker }
+    }
+
+    /// All of it is optional.
+    private var details: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            if isWriting || !maker.draft.caption.isEmpty {
+                TextField(BitesText.addCaption, text: Binding { maker.draft.caption } set: { maker.setCaption($0) }, axis: .vertical)
+                    .lineLimit(1...4)
+                    .focused($isTyping)
+                    .padding(12)
+                    .background(.black.opacity(0.75), in: RoundedRectangle(cornerRadius: 12))
+                    .accessibilityLabel(BitesText.caption)
+                    .onAppear {
+                        // It stays when the caption is made empty.
+                        isWriting = true
+                        if maker.draft.caption.isEmpty { isTyping = true }
+                    }
+            } else {
+                chip(BitesText.addCaption, "textformat") { isWriting = true }
+            }
+            if let recipe = maker.draft.recipe {
+                HStack(spacing: 0) {
+                    Label(recipe.title, systemImage: "fork.knife").lineLimit(1).padding(.leading, 14)
+                    Button { maker.setRecipe(nil) } label: { Image(systemName: "xmark").frame(width: 44, height: 44).contentShape(Rectangle()) }
+                        .accessibilityLabel(BitesText.removeRecipe)
+                }
+                .background(.black.opacity(0.75), in: Capsule())
+            } else {
+                chip(BitesText.linkRecipe, "fork.knife") { isPicking = true }
+            }
+            Button(action: post) { Text(BitesText.post).frame(maxWidth: .infinity) }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.large)
+                .tint(Color.wispPrimary)
+        }
+        .font(.subheadline.weight(.semibold))
+        .buttonStyle(.plain)
+        .disabled(!isSettled)
+        .padding(12)
+    }
+
+    private func chip(_ name: String, _ icon: String, _ act: @escaping () -> Void) -> some View {
+        Button(action: act) {
+            Label(name, systemImage: icon)
+                .padding(.horizontal, 14)
+                .frame(minHeight: 44)
+                .background(.black.opacity(0.75), in: Capsule())
+                .contentShape(Capsule())
+        }
+    }
+
+    private var picker: some View {
+        NavigationStack {
+            RecipePickerView(pubkey: pubkey, canPick: true, recipes: .shared, bookmarks: .shared, onPick: { recipe in
+                isPicking = false
+                // The only kind a Bite can link.
+                if recipe.address.hasPrefix("30023:") { maker.setRecipe(.init(address: recipe.address, title: recipe.title)) }
+            })
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button(BitesText.cancel) { isPicking = false } } }
+        }
     }
 
     private func show(_ clip: BiteMaker.Clip) {
@@ -415,7 +539,7 @@ extension BitesText {
     static let flip = "Flip camera"
     static let next = "Next"
     static let openSettings = "Open Settings"
-    static let cameraRefused = "Zap Cooking can't use your camera. Allow it in Settings."
+    static let cameraRefused = "Zap Cooking can't use your camera. Allow it in Settings, or choose a video."
     static let cameraTaken = "Another app is using your camera. Close it and try again."
     static let cameraMissing = "You can't record a Bite here."
     static let noSound = "No sound: the microphone is off."
@@ -428,5 +552,24 @@ extension BitesText {
     static let keepTitle = "Keep this Bite?"
     static let saveDraft = "Save draft"
     static let discard = "Discard"
+    static let choose = "Choose a video"
+    static let checking = "Checking your video..."
+    static let caption = "Caption"
+    static let addCaption = "Add a caption"
+    static let linkRecipe = "Link a recipe"
+    static let removeRecipe = "Remove recipe"
+    static let post = "Post"
+    static func text(_ problem: BiteUpload.Problem) -> String {
+        switch problem {
+        case .notTaken: "Your media server didn't accept the video. Your Bite is saved. Try again."
+        case .missing: "Your video isn't on this device anymore. Record or choose another one."
+        case .unopened: "We couldn't open that video. Try another one."
+        case .type: "Bites can be MP4 or MOV videos. Try another one."
+        case .size: "Bites can be up to 50 MB. Try a smaller video."
+        case .length: "Bites can be up to 60 seconds. Try a shorter video."
+        case .unreadable: "We couldn't read how long this video is. Try another one."
+        case .location: VideoLocationCleaner.Uncleanable.message
+        }
+    }
     static let notDiscarded = "We couldn't delete this Bite from your phone. Try again."
 }

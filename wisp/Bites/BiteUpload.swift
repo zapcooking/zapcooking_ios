@@ -6,9 +6,21 @@ import UIKit
 /// it doesn't report progress, gives up after two minutes however well it goes, and doesn't say
 /// whether the server changed the file.
 nonisolated enum BiteUpload {
-    /// Why a video can't be used. Another try with the same one gives the same answer.
-    enum Problem: Error, Equatable { case missing, type, size, length, unreadable, location }
-    enum Failure: Error { case notSigned, stalled, refused(Int), badAnswer, noServer }
+    /// Why a video can't be used. Another try with the same one gives the same answer, except
+    /// after `notTaken`: none of the creator's servers took it.
+    /// `missing`: it was here, and isn't anymore. `unopened`: the phone didn't hand it over.
+    enum Problem: Error, Equatable { case notTaken, missing, unopened, type, size, length, unreadable, location }
+    enum Failure: Error {
+        case notSigned, stalled, refused(Int), badAnswer, noServer
+
+        /// It answered, so the connection isn't the problem.
+        var isTheServers: Bool {
+            switch self {
+            case .refused, .badAnswer, .noServer: true
+            case .notSigned, .stalled: false
+            }
+        }
+    }
 
     /// A video without its location: the only kind that's uploaded.
     struct Ready: Sendable {
@@ -152,7 +164,11 @@ nonisolated enum BiteUpload {
         }
         // A signer app can take a minute.
         try Task.checkCancellation()
-        return try await upload(video, to: servers, authorization: authorization, onProgress: onProgress)
+        do {
+            return try await upload(video, to: servers, authorization: authorization, onProgress: onProgress)
+        } catch let failure as Failure where failure.isTheServers {
+            throw Problem.notTaken
+        }
     }
 
     /// A still from just after the start, on the same servers. A Bite is fine without one, so it's

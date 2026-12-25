@@ -102,6 +102,11 @@ final class BitePosting {
         if !isBusy { stop() }
     }
 
+    /// One that was sent before turned out to be live.
+    func showLive(_ event: NostrEvent, everywhere: Bool) {
+        if !isBusy { phase = .live(event, everywhere: everywhere) }
+    }
+
     /// Someone else's Bite is never sent on, or shown.
     func accountChanged(to pubkey: String?) {
         let owner: String? = if case .live(let event, _) = phase { event.pubkey } else { job?.keypair.pubkey }

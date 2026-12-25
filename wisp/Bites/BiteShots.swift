@@ -43,8 +43,28 @@ nonisolated struct BiteShots: Sendable {
     /// Whether something was recorded or written, and not posted. Doesn't open anything.
     static func isWaiting(in folder: URL) -> Bool {
         let found = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
-        return found.contains { number($0) != nil || $0.lastPathComponent == recording || $0.lastPathComponent == BiteDraft.name }
+        return found.contains { number($0) != nil || $0.lastPathComponent == recording || $0.lastPathComponent == BiteDraft.name || chosenNames.contains($0.lastPathComponent) }
     }
+
+    // MARK: - A chosen video, instead of shots
+
+    private static let chosenNames = ["chosen.mp4", "chosen.mov"]
+
+    static func chosen(in folder: URL) -> URL? {
+        chosenNames.map(folder.appendingPathComponent).first { FileManager.default.fileExists(atPath: $0.path) }
+    }
+
+    /// Moves it there, over the one before.
+    static func setChosen(_ file: URL, isQuickTime: Bool, in folder: URL) throws {
+        deleteChosen(in: folder)
+        try FileManager.default.moveItem(at: file, to: folder.appendingPathComponent(isQuickTime ? "chosen.mov" : "chosen.mp4"))
+    }
+
+    static func deleteChosen(in folder: URL) {
+        for name in chosenNames { try? FileManager.default.removeItem(at: folder.appendingPathComponent(name)) }
+    }
+
+    // MARK: - The folder
 
     /// In the folder that `AppDataWipe` empties.
     static func folder(for pubkey: String, in root: URL = .applicationSupportDirectory.appendingPathComponent("wisp", isDirectory: true)) -> URL {

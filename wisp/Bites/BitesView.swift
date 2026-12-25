@@ -30,6 +30,7 @@ struct BitesView: View {
     @State private var making = false
     /// Shots that weren't posted yet.
     @State private var waiting = false
+    @State private var isTooSoon = false
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var phase
 
@@ -89,16 +90,18 @@ struct BitesView: View {
         .background(Color.wispBackground)
         .toolbar(.hidden, for: .navigationBar)
         .fullScreenCover(isPresented: $making) {
-            waiting = BiteShots.isWaiting(in: BiteShots.folder(for: keypair.pubkey))
+            lookForDraft()
         } content: {
-            BiteMakerView(owner: keypair.pubkey)
+            BiteMakerView(keypair: keypair)
         }
+        .alert(BitesText.stillPosting, isPresented: $isTooSoon) { Button(BitesText.ok) {} }
+        .onChange(of: BitePosting.shared.isBusy) { lookForDraft() }
         .task { await connection.watch() }
         .task { await model.open() }
         .onAppear {
             isShowing = true
             sharing = false
-            waiting = BiteShots.isWaiting(in: BiteShots.folder(for: keypair.pubkey))
+            lookForDraft()
             // A video in its own small window would talk over this one.
             VideoPiPCoordinator.shared.activePlayer?.pause()
         }
@@ -130,13 +133,25 @@ struct BitesView: View {
             }
             Spacer(minLength: 0)
             if !keypair.isWatchOnly {
-                BiteButton(icon: "camera.fill", label: waiting ? BitesText.finish : BitesText.make) { making = true }
+                BiteButton(icon: "camera.fill", label: waiting ? BitesText.finish : BitesText.make, action: make)
                     .overlay(alignment: .topTrailing) {
                         if waiting { Circle().fill(Color.wispPrimary).frame(width: 14, height: 14).allowsHitTesting(false) }
                     }
             }
         }
         .padding(12)
+    }
+
+    private func make() {
+        guard !BitePosting.shared.isBusy else { return isTooSoon = true }
+        // From here on the draft is this screen's.
+        BitePosting.shared.release()
+        making = true
+    }
+
+    /// One that's being posted isn't waiting for anything.
+    private func lookForDraft() {
+        waiting = !BitePosting.shared.isBusy && BiteShots.isWaiting(in: BiteShots.folder(for: keypair.pubkey))
     }
 
     /// After the last clip.

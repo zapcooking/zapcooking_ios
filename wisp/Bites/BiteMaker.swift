@@ -1,9 +1,10 @@
 import AVFoundation
 import Observation
 
-/// Makes a Bite: the shots, then the finished clip. The screens only show what this says.
+/// Makes a Bite: the shots or a chosen video, then the finished clip with its caption and recipe.
+/// The screens only show what this says.
 ///
-/// Every shot is saved as it ends, so leaving at any point loses nothing.
+/// Every shot and change is saved at once, so leaving at any point loses nothing.
 @Observable
 @MainActor
 final class BiteMaker {
@@ -11,6 +12,12 @@ final class BiteMaker {
     enum Clip: Equatable { case making, ready(URL), failed }
 
     typealias Join = @Sendable ([URL], URL) async throws -> Void
+
+    /// Sent last time, and a relay turned out to have it.
+    struct Live {
+        let event: NostrEvent
+        let everywhere: Bool
+    }
 
     private(set) var screen = Screen.opening
     private(set) var clip = Clip.making
@@ -22,8 +29,20 @@ final class BiteMaker {
     private(set) var camera: BiteCamera?
     /// Saved shots were found that can't be read. The others are in here as well.
     private var found: BiteShots?
+    private(set) var draft = BiteDraft()
+    /// A chosen video is being looked at.
+    private(set) var isChecking = false
+    /// Why the video that was chosen last can't be used.
+    private(set) var problem: BiteUpload.Problem?
+    private(set) var isPosted = false
+    private(set) var live: Live?
 
+    @ObservationIgnored private let owner: String
     @ObservationIgnored private let folder: URL
+    /// Whether a video can be used, and what kind it is.
+    @ObservationIgnored private let check: (URL) async throws -> String
+    /// How many of the relays we publish to have the event.
+    @ObservationIgnored private let find: (NostrEvent) async -> Int
     @ObservationIgnored private let join: Join
     @ObservationIgnored private let length: (URL) async -> Double?
     @ObservationIgnored private let room: () -> Int64?
@@ -31,20 +50,27 @@ final class BiteMaker {
     @ObservationIgnored private let asksFor: Duration
     @ObservationIgnored private var work: Task<Void, Never>?
     @ObservationIgnored private var question: Task<Void, Never>?
+    @ObservationIgnored private var looking: Task<Void, Never>?
     @ObservationIgnored private var isClosed = false
 
     /// 15 seconds of shots and the finished clip come to about 30 MB. The phone needs some as well.
     static let roomNeeded: Int64 = 100_000_000
 
     init(
+        owner: String,
         folder: URL,
         slowAfter: Duration = .seconds(5),
         asksFor: Duration = .seconds(4),
         length: @escaping (URL) async -> Double? = { await BiteMaker.length(of: $0) },
         room: @escaping () -> Int64? = { BiteMaker.room() },
+        check: @escaping (URL) async throws -> String = { try await BiteUpload.prepare($0).mime },
+        find: @escaping (NostrEvent) async -> Int = { await BitePost.count(of: $0.id, PoolBiteRelays(retry: true).ask) },
         join: @escaping Join = { try await BiteJoin.join($0, to: $1) }
     ) {
+        self.owner = owner
         self.folder = folder
+        self.check = check
+        self.find = find
         self.slowAfter = slowAfter
         self.asksFor = asksFor
         self.length = length
@@ -53,8 +79,18 @@ final class BiteMaker {
     }
 
     var shots: [BiteShots.Shot] { camera?.shots.shots ?? [] }
-    var canGoOn: Bool { camera.map { !$0.isRecording && $0.shots.isLongEnough } ?? false }
-    var canRecord: Bool { !isPhoneFull && camera?.canRecord == true }
+    /// Without shots, a chosen or uploaded video will do.
+    var canGoOn: Bool {
+        guard let camera, !camera.isRecording, !isChecking else { return false }
+        return camera.shots.shots.isEmpty ? kept != nil : camera.shots.isLongEnough
+    }
+    var canRecord: Bool { !isPhoneFull && !isChecking && camera?.canRecord == true }
+    /// Shots are put away first, one by one, so that none is lost by accident.
+    var canChoose: Bool { camera?.isRecording == false && !isChecking && shots.isEmpty }
+    /// Worth asking about before it's closed.
+    var hasSomething: Bool { !shots.isEmpty || kept != nil || !draft.isBlank }
+    /// The video when there are no shots: chosen, or already uploaded.
+    private var kept: URL? { BiteShots.chosen(in: folder) ?? draft.video.flatMap { URL(string: $0.url) } }
     /// False when the whole folder can't be read: then there's nothing to choose from.
     var canDiscardUnread: Bool { found != nil }
     var button: BitePress.Button { BitePress.Button(canRecord: canRecord, isRecording: camera?.isRecording == true, isSaving: camera?.isSaving == true) }
@@ -83,6 +119,11 @@ final class BiteMaker {
             found = shots
             return false
         }
+        // What was uploaded had the discarded ones in it.
+        if !shots.shots.isEmpty, var draft = BiteDraft.load(from: folder), draft.video != nil {
+            draft.video = nil
+            try? draft.save(in: folder)
+        }
         use(shots)
         return true
     }
@@ -90,7 +131,72 @@ final class BiteMaker {
     private func use(_ shots: BiteShots) {
         found = nil
         camera = BiteCamera(shots: shots)
-        screen = .camera
+        draft = BiteDraft.load(from: folder) ?? BiteDraft()
+        // Ready to post: with a video that's only on this phone after its upload failed, or one
+        // that's uploaded already.
+        if shots.shots.isEmpty ? kept != nil : draft.video != nil { showClip() } else { screen = .camera }
+        lookForLive()
+    }
+
+    /// It may have been sent last time, with the answer lost or the app closed. If it was changed
+    /// since, the change still has to be posted over it.
+    private func lookForLive() {
+        guard let signed = draft.signed, BiteTemplate.isUpToDate(draft, by: owner) else { return }
+        looking = Task { [weak self, find] in
+            let count = await find(signed)
+            guard count > 0, !Task.isCancelled, let self, !isPosted, !isClosed,
+                  draft.signed?.id == signed.id, BiteTemplate.isUpToDate(draft, by: owner) else { return }
+            try? camera?.deleteAllShots()
+            live = Live(event: signed, everywhere: count == BiteDeletion.confirm.count)
+        }
+    }
+
+    // MARK: - What goes with it
+
+    func setCaption(_ text: String) {
+        draft.caption = String(text.prefix(BiteDraft.longestCaption))
+        save()
+    }
+
+    func setRecipe(_ recipe: BiteDraft.Recipe?) {
+        draft.recipe = recipe
+        save()
+    }
+
+    /// Nothing is written once it's posted: from there it's `BitePosting`'s.
+    private func save() {
+        guard !isPosted, !isClosed, live == nil else { return }
+        if draft.isBlank { BiteDraft.delete(from: folder) } else { try? draft.save(in: folder) }
+    }
+
+    /// The clip changed, so what was uploaded is out of date.
+    private func dropUpload() {
+        guard draft.video != nil else { return }
+        draft.video = nil
+        save()
+    }
+
+    // MARK: - Choosing a video
+
+    /// `load` gives a copy that may be deleted, or nil when nothing was chosen.
+    func choose(_ load: () async throws -> URL?) async {
+        guard canChoose else { return }
+        problem = nil
+        isChecking = true
+        defer { isChecking = false }
+        do {
+            guard let copy = try await load() else { return }
+            defer { try? FileManager.default.removeItem(at: copy) }
+            let mime = try await check(copy)
+            guard !isClosed else { return }
+            try BiteShots.setChosen(copy, isQuickTime: mime == "video/quicktime", in: folder)
+        } catch {
+            // What was there before still is.
+            problem = error as? BiteUpload.Problem ?? .unopened
+            return
+        }
+        dropUpload()
+        showClip()
     }
 
     // MARK: - Recording
@@ -104,7 +210,10 @@ final class BiteMaker {
     func startShot() {
         keepLastShot()
         lookForRoom()
-        if canRecord { camera?.startShot() }
+        problem = nil
+        guard canRecord else { return }
+        dropUpload()
+        camera?.startShot()
     }
 
     func endShot() async { await camera?.endShot() }
@@ -114,6 +223,7 @@ final class BiteMaker {
         question?.cancel()
         if isDeleting {
             isDeleting = false
+            dropUpload()
             try? camera?.deleteLastShot()
             lookForRoom()
         } else {
@@ -135,8 +245,20 @@ final class BiteMaker {
     func preview() {
         guard canGoOn, screen == .camera else { return }
         keepLastShot()
+        problem = nil
+        showClip()
+    }
+
+    private func showClip() {
         screen = .preview
-        make()
+        if shots.isEmpty, let kept {
+            work?.cancel()
+            clip = .ready(kept)
+        } else {
+            // The shots took its place.
+            BiteShots.deleteChosen(in: folder)
+            make()
+        }
     }
 
     /// Also for another try, after it failed.
@@ -172,6 +294,14 @@ final class BiteMaker {
         screen = .camera
     }
 
+    /// `start`: whether it's being posted now. Another tap does nothing.
+    func post(_ start: (BiteDraft, _ file: URL?) -> Bool) -> Bool {
+        guard screen == .preview, !isPosted, live == nil, case .ready(let video) = clip else { return false }
+        isPosted = start(draft, video.isFileURL ? video : nil)
+        if isPosted { looking?.cancel() }
+        return isPosted
+    }
+
     // MARK: - Leaving
 
     /// Turns the camera and the microphone off. The shots stay. False when it was closed before.
@@ -180,6 +310,7 @@ final class BiteMaker {
         guard !isClosed else { return false }
         isClosed = true
         question?.cancel()
+        looking?.cancel()
         work?.cancel()
         await camera?.stop()
         await camera?.clearLeftover(length)
@@ -193,6 +324,7 @@ final class BiteMaker {
         // It may be writing a file in the same folder.
         await work?.value
         do { try camera?.deleteAllShots() } catch { return false }
+        draft = BiteDraft()
         return true
     }
 
