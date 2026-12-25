@@ -21,6 +21,9 @@ final class SensitivePosts {
         BiteRules.clipKinds.contains(event.kind) && Self.reason(event) != nil && !shown.contains(event.id)
     }
 
+    /// The post's words for a line or two about it, where there's no room for the cover.
+    func preview(_ event: NostrEvent) -> String { isCovered(event) ? Self.label : event.content }
+
     /// Nil for a post that isn't marked, and empty when its author gave no reason.
     nonisolated static func reason(_ event: NostrEvent) -> String? {
         guard let tag = event.tags.first(where: { $0.first == "content-warning" }) else { return nil }

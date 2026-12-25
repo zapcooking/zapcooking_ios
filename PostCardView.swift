@@ -482,18 +482,22 @@ struct PostCardView: View {
                 // Polls and the top-zapper pill stay out of compact mode
                 // intentionally — those would crowd the slim ancestor row.
                 VStack(alignment: .leading, spacing: 8) {
-                    RichContentView(
-                        content: displayEvent.content,
-                        tags: displayEvent.tags,
-                        profiles: profiles,
-                        authorPubkey: displayEvent.pubkey,
-                        eventId: isPrivate ? nil : displayEvent.id,
-                        onProfileTap: onProfileTap,
-                        onNoteTap: onNoteTap,
-                        onHashtagTap: onHashtagTap,
-                        onPlainTextTap: { onNoteTap?(displayEvent.id) },
-                        linksEnabled: true
-                    )
+                    if SensitivePosts.shared.isCovered(displayEvent) {
+                        SensitiveCover(event: displayEvent)
+                    } else {
+                        RichContentView(
+                            content: displayEvent.content,
+                            tags: displayEvent.tags,
+                            profiles: profiles,
+                            authorPubkey: displayEvent.pubkey,
+                            eventId: isPrivate ? nil : displayEvent.id,
+                            onProfileTap: onProfileTap,
+                            onNoteTap: onNoteTap,
+                            onHashtagTap: onHashtagTap,
+                            onPlainTextTap: { onNoteTap?(displayEvent.id) },
+                            linksEnabled: true
+                        )
+                    }
 
                     if !activeUserIsWatchOnly { actionBar }
 

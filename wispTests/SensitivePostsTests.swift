@@ -25,6 +25,14 @@ struct SensitivePostsTests {
         #expect(!posts.isCovered(one) && posts.isCovered(two))
     }
 
+    @Test func aLineAboutACoveredClipHasNoneOfItsWords_untilShow() {
+        let posts = SensitivePosts()
+        let clip = NostrEvent(id: "1", pubkey: "a", kind: 22, createdAt: 1, tags: [["content-warning", ""]], content: "Lunch", sig: "")
+        #expect(posts.preview(clip) == "Sensitive content")
+        posts.show(clip)
+        #expect(posts.preview(clip) == "Lunch")
+    }
+
     @Test func bothKindsOfClipAreCovered_andNothingElseYet() {
         let posts = SensitivePosts()
         let marked = [["d", "x"], ["content-warning", ""]]

@@ -538,13 +538,13 @@ struct NotificationRowView: View {
         let raw: String?
         switch item.kind {
         case .reply:
-            raw = repo.event(forId: item.id)?.content
+            raw = repo.event(forId: item.id).map(SensitivePosts.shared.preview)
         case .mention:
-            raw = repo.event(forId: item.id)?.content
+            raw = repo.event(forId: item.id).map(SensitivePosts.shared.preview)
         case .quote:
-            raw = repo.event(forId: item.actorEventId ?? item.id)?.content
+            raw = repo.event(forId: item.actorEventId ?? item.id).map(SensitivePosts.shared.preview)
         case .pollVote, .pollEnded:
-            raw = repo.event(forId: item.referencedEventId)?.content
+            raw = repo.event(forId: item.referencedEventId).map(SensitivePosts.shared.preview)
         case .dm, .reaction, .repost, .zap:
             return nil
         }
