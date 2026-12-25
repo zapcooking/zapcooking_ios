@@ -189,7 +189,6 @@ struct BiteMakerTests {
         #expect(!BiteShots.isWaiting(in: folder))
     }
 
-
     @Test func aFinishedClipAloneIsNothingToComeBackTo() throws {
         defer { try? FileManager.default.removeItem(at: folder) }
         #expect(!BiteShots.isWaiting(in: folder))
@@ -210,29 +209,145 @@ struct BiteMakerTests {
         #expect(maker.screen == .camera)
     }
 
+    // MARK: - Shots that can't be read
+
+    private func put(_ words: String, _ name: String) throws { try Data(words.utf8).write(to: folder.appendingPathComponent(name)) }
+
+    @Test func aShotThatCantBeReadIsSaid_andDiscardingItKeepsTheOthers() async throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try saved([4, 3, 2])
+        try put("broken", "2.mov")
+        let maker = opened()
+        await maker.open()
+        #expect(maker.screen == .unread)
+        #expect(maker.canDiscardUnread)
+        #expect(files() == ["1.mov", "2.mov", "3.mov"])
+        // Trying again and leaving delete nothing.
+        await maker.open()
+        #expect(maker.screen == .unread)
+        #expect(files().count == 3)
+        #expect(maker.discardUnread())
+        #expect(maker.screen == .camera)
+        #expect(maker.shots.map(\.seconds) == [4, 2])
+        #expect(files() == ["1.mov", "3.mov"])
+    }
+
+    @Test func leavingWithoutAnAnswerKeepsTheUnreadableShot_andItMayBeReadableLater() async throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try saved([])
+        try put("broken", "1.mov")
+        let first = opened()
+        await first.open()
+        #expect(await first.close())
+        #expect(files() == ["1.mov"])
+        #expect(BiteShots.isWaiting(in: folder))
+        try put("4", "1.mov")
+        let second = opened()
+        await second.open()
+        #expect(second.screen == .camera)
+        #expect(second.shots.map(\.seconds) == [4])
+    }
+
+    /// The app was closed during or right after a shot.
+    @Test func aLeftoverRecordingAloneIsSomethingToComeBackTo() async throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try saved([])
+        try put("4", "recording.mov")
+        #expect(BiteShots.isWaiting(in: folder))
+        let whole = opened()
+        await whole.open()
+        #expect(whole.screen == .camera)
+        #expect(whole.shots.map(\.seconds) == [4])
+        #expect(await whole.discard())
+
+        try put("half", "recording.mov")
+        #expect(BiteShots.isWaiting(in: folder))
+        let half = opened()
+        await half.open()
+        #expect(half.screen == .unread)
+        #expect(files() == ["recording.mov"])
+        #expect(half.discardUnread())
+        #expect(half.screen == .camera)
+        #expect(!BiteShots.isWaiting(in: folder))
+    }
+
+    /// The cook was told that it didn't record, so it may not come back as a Bite that can't be opened.
+    @Test func aShotThatDidntRecordIsGoneAfterLeaving_andOneThatDidIsKept() async throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        for (words, left) in [("half", [String]()), ("4", ["1.mov"])] {
+            let maker = opened()
+            await maker.open()
+            try put(words, "recording.mov")
+            #expect(await maker.close())
+            #expect(files() == left)
+        }
+    }
+
+    // MARK: - Turning
+
+    @Test func theCameraStaysUpright_andTheRestTurnsAsBefore() {
+        #expect(ScreenTurn.allowed(isPad: false, staysUpright: true) == .portrait)
+        #expect(ScreenTurn.allowed(isPad: false, staysUpright: false) == .allButUpsideDown)
+        #expect(ScreenTurn.allowed(isPad: true, staysUpright: false) == .all)
+    }
+
     // MARK: - The record button
 
     private func after(_ seconds: Double) -> Date { Date(timeIntervalSince1970: 1000 + seconds) }
 
     @Test func holdingRecordsUntilLetGo() {
         var press = BitePress()
-        #expect(press.down(at: after(0), recording: false) == .start)
+        #expect(press.down(at: after(0), .ready) == .start)
         #expect(press.up(at: after(2)) == .end)
         #expect(press.lost() == nil)
     }
 
     @Test func aTapRecordsUntilTheNextTap() {
         var press = BitePress()
-        #expect(press.down(at: after(0), recording: false) == .start)
+        #expect(press.down(at: after(0), .ready) == .start)
         #expect(press.up(at: after(0.2)) == nil)
-        #expect(press.down(at: after(5), recording: true) == .end)
+        #expect(press.down(at: after(5), .recording) == .end)
         #expect(press.up(at: after(5.1)) == nil)
     }
 
     @Test func aTouchTheSystemTookEndsTheShot() {
         var press = BitePress()
-        #expect(press.down(at: after(0), recording: false) == .start)
+        #expect(press.down(at: after(0), .ready) == .start)
         #expect(press.lost() == .end)
         #expect(press.up(at: after(0.1)) == nil)
+    }
+
+    /// Held again while the last shot was still being saved.
+    @Test func aFingerThatIsStillDownStartsTheShotOnceTheButtonIsReady() {
+        var press = BitePress()
+        #expect(press.down(at: after(0), .waiting) == nil)
+        #expect(press.ready() == .start)
+        #expect(press.ready() == nil)
+        #expect(press.up(at: after(2)) == .end)
+    }
+
+    @Test func aFingerThatWasLiftedBeforeThatStartsNothing() {
+        var press = BitePress()
+        #expect(press.down(at: after(0), .waiting) == nil)
+        #expect(press.up(at: after(1)) == nil)
+        #expect(press.ready() == nil)
+        #expect(press.down(at: after(2), .waiting) == nil)
+        #expect(press.lost() == nil)
+        #expect(press.ready() == nil)
+    }
+
+    /// Its finger is still down when the shot has been saved.
+    @Test func theTapThatEndsAShotDoesntStartTheNext() {
+        var press = BitePress()
+        #expect(press.down(at: after(0), .recording) == .end)
+        #expect(press.ready() == nil)
+        #expect(press.up(at: after(1)) == nil)
+    }
+
+    @Test func theButtonIsntReadyWhileAShotIsSaved() {
+        #expect(BitePress.Button(canRecord: true, isRecording: false, isSaving: false) == .ready)
+        #expect(BitePress.Button(canRecord: false, isRecording: true, isSaving: false) == .recording)
+        #expect(BitePress.Button(canRecord: false, isRecording: true, isSaving: true) == .waiting)
+        #expect(BitePress.Button(canRecord: false, isRecording: false, isSaving: false) == .waiting)
     }
 }

@@ -21,7 +21,10 @@ final class BiteCamera {
     /// Without the microphone, shots have no sound.
     private(set) var hasSound = false
     private(set) var isBack = true
+    /// Until the shot is saved, which takes a moment after it was told to end.
     private(set) var isRecording = false
+    /// The shot was told to end and isn't saved yet.
+    private(set) var isSaving = false
     /// Since the shot began.
     private(set) var recorded = 0.0
     private(set) var shots: BiteShots
@@ -134,6 +137,7 @@ final class BiteCamera {
             }
             clock?.cancel()
             isRecording = false
+            isSaving = false
             recorded = 0
             do {
                 guard let seconds, seconds > 0 else { throw CocoaError(.fileReadCorruptFile) }
@@ -150,6 +154,7 @@ final class BiteCamera {
     /// Returns once the shot is kept.
     func endShot() async {
         guard isRecording else { return }
+        isSaving = true
         rig.end(shot)
         await work?.value
     }
@@ -162,6 +167,15 @@ final class BiteCamera {
     func deleteAllShots() throws {
         guard !isRecording else { return }
         try shots.deleteAll()
+    }
+
+    /// On leaving, for a shot that couldn't be kept: another try, as before the next shot. Otherwise
+    /// it would be there next time as a Bite that can't be opened.
+    func clearLeftover(_ length: (URL) async -> Double?) async {
+        guard !isRecording, shots.hasLeftover else { return }
+        let seconds = await length(shots.inProgress)
+        // The account and its folder may be gone by now.
+        if !isRecording, shots.hasLeftover { try? shots.clear(seconds) }
     }
 
     /// Calls, other apps, and the camera's own faults.

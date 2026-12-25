@@ -7,7 +7,7 @@ import Observation
 @Observable
 @MainActor
 final class BiteMaker {
-    enum Screen { case opening, unread, camera, preview }
+    enum Screen: Equatable { case opening, unread, camera, preview }
     enum Clip: Equatable { case making, ready(URL), failed }
 
     typealias Join = @Sendable ([URL], URL) async throws -> Void
@@ -20,6 +20,8 @@ final class BiteMaker {
     /// The first of two taps on "Delete last shot".
     private(set) var isDeleting = false
     private(set) var camera: BiteCamera?
+    /// Saved shots were found that can't be read. The others are in here as well.
+    private var found: BiteShots?
 
     @ObservationIgnored private let folder: URL
     @ObservationIgnored private let join: Join
@@ -53,19 +55,42 @@ final class BiteMaker {
     var shots: [BiteShots.Shot] { camera?.shots.shots ?? [] }
     var canGoOn: Bool { camera.map { !$0.isRecording && $0.shots.isLongEnough } ?? false }
     var canRecord: Bool { !isPhoneFull && camera?.canRecord == true }
+    /// False when the whole folder can't be read: then there's nothing to choose from.
+    var canDiscardUnread: Bool { found != nil }
+    var button: BitePress.Button { BitePress.Button(canRecord: canRecord, isRecording: camera?.isRecording == true, isSaving: camera?.isSaving == true) }
 
     /// Finds the shots of last time. The camera itself is turned on by the camera screen.
     func open() async {
         guard camera == nil else { return }
         screen = .opening
+        found = nil
         do {
             let shots = try await BiteShots(folder: folder, length: length)
             guard !isClosed, camera == nil else { return }
-            camera = BiteCamera(shots: shots)
-            screen = .camera
+            if shots.unreadable.isEmpty { use(shots) } else {
+                found = shots
+                screen = .unread
+            }
         } catch {
             if !isClosed { screen = .unread }
         }
+    }
+
+    /// Only the ones that can't be read go. False when the phone wouldn't delete them.
+    func discardUnread() -> Bool {
+        guard var shots = found, camera == nil else { return true }
+        do { try shots.deleteUnreadable() } catch {
+            found = shots
+            return false
+        }
+        use(shots)
+        return true
+    }
+
+    private func use(_ shots: BiteShots) {
+        found = nil
+        camera = BiteCamera(shots: shots)
+        screen = .camera
     }
 
     // MARK: - Recording
@@ -157,6 +182,7 @@ final class BiteMaker {
         question?.cancel()
         work?.cancel()
         await camera?.stop()
+        await camera?.clearLeftover(length)
         return true
     }
 
@@ -189,28 +215,46 @@ final class BiteMaker {
 /// and tap again to end it.
 struct BitePress {
     enum Act { case start, end }
+    enum Button: Equatable {
+        case ready, recording
+        /// Such as while the last shot is being saved.
+        case waiting
+
+        init(canRecord: Bool, isRecording: Bool, isSaving: Bool) {
+            self = isRecording && !isSaving ? .recording : canRecord ? .ready : .waiting
+        }
+    }
 
     /// Let go sooner than this, it was a tap.
     static let tap = 0.3
+    /// The finger is down since then, unless it only ended a shot.
     private var since: Date?
+    private var started = false
 
-    mutating func down(at now: Date, recording: Bool) -> Act? {
-        guard since == nil else { return nil }
-        if recording { return .end }
+    mutating func down(at now: Date, _ button: Button) -> Act? {
+        guard since == nil, button != .recording else { return since == nil ? .end : nil }
         since = now
+        started = button == .ready
+        return started ? .start : nil
+    }
+
+    /// The button can be used again. A finger that was waiting for that starts the shot.
+    mutating func ready() -> Act? {
+        guard since != nil, !started else { return nil }
+        started = true
         return .start
     }
 
     mutating func up(at now: Date) -> Act? {
         guard let since else { return nil }
         self.since = nil
-        return now.timeIntervalSince(since) < Self.tap ? nil : .end
+        return !started || now.timeIntervalSince(since) < Self.tap ? nil : .end
     }
 
     /// The system took the touch away, for a call or a swipe from the edge.
     mutating func lost() -> Act? {
         guard since != nil else { return nil }
         since = nil
-        return .end
+        return started ? .end : nil
     }
 }

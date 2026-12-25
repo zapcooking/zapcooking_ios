@@ -20,6 +20,9 @@ struct BiteMakerView: View {
             case .unread:
                 BiteNotice(BitesText.unread) {
                     Button(BitesText.tryAgain) { Task { await maker.open() } }.buttonStyle(.borderedProminent)
+                    if maker.canDiscardUnread {
+                        Button(BitesText.discard, role: .destructive) { isStuck = !maker.discardUnread() }.buttonStyle(.bordered).tint(.red)
+                    }
                     Button(BitesText.close) { dismiss() }.buttonStyle(.bordered)
                 }
             case .camera:
@@ -32,6 +35,8 @@ struct BiteMakerView: View {
         .environment(\.colorScheme, .dark)
         .statusBarHidden()
         .task { await maker.open() }
+        // The film is upright only, so turning the phone may not turn the picture.
+        .onAppear { ScreenTurn.keepUpright(true) }
         .alert(BitesText.keepTitle, isPresented: $isLeaving) {
             Button(BitesText.saveDraft) { Task { await leaveNow() } }
             Button(BitesText.discard, role: .destructive) {
@@ -41,7 +46,10 @@ struct BiteMakerView: View {
         }
         .alert(BitesText.notDiscarded, isPresented: $isStuck) { Button(BitesText.ok) {} }
         // Also when something else took it away, such as another account.
-        .onDisappear { Task { await turnOff() } }
+        .onDisappear {
+            ScreenTurn.keepUpright(false)
+            Task { await turnOff() }
+        }
     }
 
     /// The camera first: the clip behind this plays again as soon as this starts to go.
@@ -184,7 +192,7 @@ private struct BiteCameraView: View {
                 .opacity(camera.shots.shots.isEmpty || camera.isRecording ? 0 : 1)
                 .disabled(camera.shots.shots.isEmpty || camera.isRecording)
                 .accessibilityHidden(camera.shots.shots.isEmpty || camera.isRecording)
-            BiteRecordButton(isRecording: camera.isRecording, isOn: maker.canRecord) { maker.startShot() } end: { Task { await maker.endShot() } }
+            BiteRecordButton(button: maker.button) { maker.startShot() } end: { Task { await maker.endShot() } }
                 .opacity(isWorking ? 1 : 0)
                 .accessibilityHidden(!isWorking)
             VStack(spacing: 8) {
@@ -212,13 +220,13 @@ private struct BiteCameraView: View {
 }
 
 private struct BiteRecordButton: View {
-    let isRecording: Bool
-    let isOn: Bool
+    let button: BitePress.Button
     let start: () -> Void
     let end: () -> Void
 
     @State private var press = BitePress()
     @GestureState private var isDown = false
+    private var isRecording: Bool { button == .recording }
 
     var body: some View {
         ZStack {
@@ -226,19 +234,21 @@ private struct BiteRecordButton: View {
             RoundedRectangle(cornerRadius: isRecording ? 8 : 34).fill(.red).padding(isRecording ? 24 : 7)
         }
         .frame(width: 82, height: 82)
-        .opacity(isOn || isRecording ? 1 : 0.4)
+        .opacity(button == .waiting ? 0.4 : 1)
         .contentShape(Circle())
         .gesture(DragGesture(minimumDistance: 0)
             .updating($isDown) { _, isDown, _ in isDown = true }
             .onEnded { _ in act(press.up(at: .now)) })
         .onChange(of: isDown) { _, isDown in
             // Not up: taken away. After an ordinary end there's nothing left to do.
-            act(isDown ? (isOn || isRecording ? press.down(at: .now, recording: isRecording) : nil) : press.lost())
+            act(isDown ? press.down(at: .now, button) : press.lost())
         }
+        // The finger may have been down since before the last shot was saved.
+        .onChange(of: button) { _, button in if button == .ready { act(press.ready()) } }
         .accessibilityElement()
         .accessibilityLabel(isRecording ? BitesText.stopRecording : BitesText.record)
         .accessibilityAddTraits([.isButton, .startsMediaSession])
-        .accessibilityAction { if isRecording { end() } else if isOn { start() } }
+        .accessibilityAction { if isRecording { end() } else if button == .ready { start() } }
     }
 
     private func act(_ act: BitePress.Act?) {

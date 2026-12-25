@@ -16,15 +16,19 @@ struct BiteShotsTests {
 
     private func words(_ shots: BiteShots) throws -> [String] { try shots.shots.map { String(decoding: try Data(contentsOf: $0.file), as: UTF8.self) } }
 
-    @Test func finishedShotsAreThereNextTime_inOrder_andOneCutOffHalfwayIsnt() async throws {
+    @Test func finishedShotsAreThereNextTime_inOrder_andOneCutOffHalfwayWaitsForAnAnswer() async throws {
         defer { try? FileManager.default.removeItem(at: root) }
         var shots = try await open()
         for i in 1...11 { try record(&shots, "\(i)", seconds: 1) }
         try Data("half".utf8).write(to: shots.inProgress)
 
-        let again = try await open(unreadable: "recording.mov")
+        var again = try await open(unreadable: "recording.mov")
         #expect(try words(again) == (1...11).map(String.init))
-        #expect(!FileManager.default.fileExists(atPath: again.inProgress.path))
+        #expect(again.unreadable == [again.inProgress])
+        #expect(again.hasLeftover)
+        try again.deleteUnreadable()
+        #expect(again.unreadable.isEmpty && !again.hasLeftover)
+        #expect(try await open().shots.count == 11)
     }
 
     /// The phone was locked during a shot, and the app was closed before it could keep it.
@@ -91,8 +95,11 @@ struct BiteShotsTests {
         try record(&shots, "1"); try record(&shots, "2")
         var later = try await open(unreadable: "2.mov")
         #expect(try words(later) == ["1"])
+        #expect(later.unreadable.map(\.lastPathComponent) == ["2.mov"])
         try record(&later, "3")
-        #expect(try words(try await open()) == ["1", "2", "3"])
+        let all = try await open()
+        #expect(try words(all) == ["1", "2", "3"])
+        #expect(all.unreadable.isEmpty)
     }
 
     @Test func atLeastOneSecond_atMostFifteen() async throws {
