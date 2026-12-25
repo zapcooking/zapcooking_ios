@@ -164,7 +164,8 @@ nonisolated final class BiteDownload: NSObject, @unchecked Sendable {
 
     /// Where the next part of the file begins, while looking for the index.
     private var nextPart: Int? = 0
-    /// Where the end that has the index begins. Nil until found, and when the index comes first.
+    /// Where the end that has the index begins: a little before the index itself, see `block`.
+    /// Nil until found, and when the index comes first.
     private var endStart: Int?
     /// Everything from `endStart`, once it's all there.
     private var endOfFile: Data?
@@ -177,6 +178,9 @@ nonisolated final class BiteDownload: NSObject, @unchecked Sendable {
     /// Players only ask us, and not the network, for an address they don't know.
     private static let scheme = "zapbite"
     private static let chunk = 256 << 10
+    /// The player asks for the index from the start of the 16 KB block it's in, which is still in
+    /// the pictures before it. A multiple of that, in case it ever asks in larger blocks.
+    private static let block = 64 << 10
     /// An index is far smaller. A longer end than this comes with the rest.
     private static let longestEnd = 4 << 20
 
@@ -259,7 +263,7 @@ nonisolated final class BiteDownload: NSObject, @unchecked Sendable {
                   name != "moov", size >= 8, size < UInt64(length - at) else { return nextPart = nil }
             nextPart = at + Int(size)
             if name == "mdat" {
-                endStart = nextPart
+                endStart = nextPart.map { $0 / Self.block * Self.block }
                 nextPart = nil
                 askForEnd()
             }

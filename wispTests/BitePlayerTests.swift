@@ -165,7 +165,7 @@ struct BitePlayerTests {
         #expect(try await clip.asset.load(.isPlayable))
         #expect(await eventually { files.first?.hasSuffix(".mp4") == true })
         #expect(try Data(contentsOf: store.file(for: variant())) == video)
-        #expect(VideoServer.requests(address("a")) == [nil, indexRange, "bytes=1000-"])
+        #expect(VideoServer.requests(address("a")) == [nil, "bytes=1000-"])
     }
 
     // MARK: - Where the index is
@@ -180,15 +180,32 @@ struct BitePlayerTests {
     }
 
     private let indexStart = 1264
-    private var indexRange: String { "bytes=\(indexStart)-" }
+
+    /// The same video with more after the pictures, so its index is far from the beginning, and
+    /// not at the start of a block.
+    private var large: Data {
+        let more = 200_000
+        var all = Data(video[..<28])
+        all += withUnsafeBytes(of: UInt32(indexStart - 28 + more).bigEndian) { Data($0) }
+        all += video[32..<indexStart]
+        all += Data(count: more)
+        all += video[indexStart...]
+        return all
+    }
+    /// From the start of the 64 KB block that has the index.
+    private let indexRange = "bytes=196608-"
 
     @Test func anIndexAtTheEndIsFetchedFirst() async throws {
-        VideoServer.change { $0.holdAfter = 600 }
+        let video = large
+        VideoServer.change {
+            $0.video = video
+            $0.holdAfter = 600
+        }
         let store = store()
         let clip = try #require(store.clip(variant()))
         #expect(try await clip.asset.load(.isPlayable))
         #expect(clip.index == .here)
-        // That was with less than half of the file.
+        // That was with only the beginning of the file, and its end.
         #expect(files.first?.hasSuffix(".part") == true)
         VideoServer.letGo()
         #expect(await eventually { files.first?.hasSuffix(".mp4") == true })
@@ -213,7 +230,9 @@ struct BitePlayerTests {
     }
 
     @Test func aServerWithoutPartsSendsTheIndexLast() async throws {
+        let video = large
         VideoServer.change {
+            $0.video = video
             $0.holdAfter = 600
             $0.ranges = false
         }
@@ -231,8 +250,10 @@ struct BitePlayerTests {
     }
 
     @Test(arguments: [true, false]) func theEndOfAnotherFileIsntUsed(_ sameLength: Bool) async throws {
+        let video = large
         let changed = sameLength ? video : video + [0]
         VideoServer.change {
+            $0.video = video
             $0.holdAfter = 600
             $0.videoForParts = changed
             if sameLength { $0.tagForParts = "\"two\"" }
@@ -249,9 +270,11 @@ struct BitePlayerTests {
     }
 
     @Test func aChangeTheServerDidntTellIsFound_andNothingIsKept() async throws {
+        let video = large
         var changed = video
         changed[video.count - 1] ^= 1
         VideoServer.change {
+            $0.video = video
             $0.holdAfter = 600
             $0.tag = nil
             $0.videoForParts = changed
