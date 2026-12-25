@@ -560,7 +560,7 @@ struct ComposeView: View {
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.secondary)
                 }
-                Text(previewContent(parent.content, max: 140))
+                Text(previewContent(SensitivePosts.shared.preview(parent), max: 140))
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .lineLimit(2)
@@ -598,7 +598,7 @@ struct ComposeView: View {
         if RecipeParser.isRecipe(quoted), let title = RecipeParser.parse(quoted).title, !title.isEmpty {
             return title
         }
-        return previewContent(quoted.content, max: 200)
+        return previewContent(SensitivePosts.shared.preview(quoted), max: 200)
     }
 
     /// Render-friendly preview of an event's `.content`. When the content is

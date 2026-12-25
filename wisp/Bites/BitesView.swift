@@ -3,9 +3,16 @@ import SwiftUI
 
 struct BitesRoute: Hashable {}
 
+extension View {
+    /// `inFront`: whether the tab with this stack is what the cook sees.
+    func bitesNavigation(keypair: Keypair, inFront: Bool, path: Binding<NavigationPath>) -> some View {
+        navigationDestination(for: BitesRoute.self) { _ in BitesView(keypair: keypair, inFront: inFront, path: path) }
+    }
+}
+
 /// Short cooking videos, one at a time. Swipe up for the next one.
 ///
-/// Off until `FeatureFlags.bitesEnabled`. It's pushed on the feed's stack, so profiles, recipes
+/// Off until `FeatureFlags.bitesEnabled`. It's pushed on a tab's stack, so profiles, recipes
 /// and the report sheet open as they do from the feed.
 struct BitesView: View {
     let keypair: Keypair
@@ -40,7 +47,7 @@ struct BitesView: View {
     }
 
     private var onScreen: Bool {
-        isShowing && inFront && !sharing && phase == .active && ReportPresenter.shared.target == nil
+        isShowing && inFront && !sharing && !BiteDelete.shared.isOpen && phase == .active && ReportPresenter.shared.target == nil
     }
 
     var body: some View {
@@ -98,6 +105,7 @@ struct BitesView: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: .contentHidden)) { _ in model.refresh() }
         .onReceive(NotificationCenter.default.publisher(for: .safetyFilterChanged)) { _ in model.refresh() }
+        .onReceive(NotificationCenter.default.publisher(for: .eventDeletionRecorded)) { _ in model.refresh() }
     }
 
     private var topBar: some View {
@@ -232,7 +240,16 @@ private struct BiteCard: View {
                 sharing = ShareSheetPresenter.present(url: url.absoluteString, message: title) { sharing = false }
             }
         }
-        if event.pubkey != keypair.pubkey {
+        if event.pubkey == keypair.pubkey {
+            if BiteDelete.isOffered(event, to: keypair) {
+                Menu {
+                    Button(role: .destructive) { BiteDelete.shared.open(event, seenOn: bite.relays, by: keypair) } label: {
+                        Label(BitesText.delete, systemImage: "trash")
+                    }
+                } label: { BiteIcon(name: "ellipsis") }
+                .accessibilityLabel(BitesText.options)
+            }
+        } else {
             Menu {
                 Button { ReportPresenter.shared.present(BitesList.report(event)) } label: {
                     Label("Report", systemImage: "flag")

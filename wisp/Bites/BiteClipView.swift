@@ -160,4 +160,23 @@ enum BitesText {
     static let loading = "Loading"
     static let play = "Plays the video"
     static let pause = "Pauses the video"
+    static let delete = "Delete"
+    static let deleteTitle = "Delete this Bite?"
+    static func deleteBody(others: Int) -> String {
+        let body = "It will be removed from Bites. Copies may still show in other apps, and the video file stays on the server it was uploaded to."
+        if others == 0 { return body }
+        return "\(body) This also deletes \(others) other \(others == 1 ? "post" : "posts") of the same video."
+    }
+    static let deleting = "Deleting..."
+    static let deleted = "Bite deleted."
+    /// Under "Bite deleted."
+    static let deletedPartly = "Some servers haven't confirmed, so it may still show in other apps."
+    static let deleteUnconfirmed = "We couldn't confirm that your Bite was deleted. It may still be up. Try again."
+    static let notDeleted = "Your Bite wasn't deleted."
+    /// On a clip's own page.
+    static let deletedPage = "This Bite was deleted."
+    static let deletedByCreator = "This Bite was deleted by its creator."
+    static let moreBites = "More Bites"
+    static let cancel = "Cancel"
+    static let ok = "OK"
 }

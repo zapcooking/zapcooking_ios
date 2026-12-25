@@ -149,7 +149,7 @@ struct NotificationRowView: View {
         // back to the most-recent voter's choice when the poll event (the label
         // source) isn't cached yet.
         if item.kind == .pollVote {
-            if let pollEvent = repo.event(forId: item.referencedEventId) {
+            if let pollEvent = repo.event(forId: item.referencedEventId), !SensitivePosts.shared.isCovered(pollEvent) {
                 let options = Nip88.parsePollOptions(pollEvent)
                 let counts = item.pollVoteCounts
                 let parts = options.compactMap { opt -> String? in
@@ -176,7 +176,7 @@ struct NotificationRowView: View {
         }
         // Kind-6969 zap polls: show selected option label.
         if item.kind == .zap, let idx = item.zapPollOptionIndex,
-           let pollEvent = repo.event(forId: item.referencedEventId) {
+           let pollEvent = repo.event(forId: item.referencedEventId), !SensitivePosts.shared.isCovered(pollEvent) {
             let opts = Nip69.parseZapPollOptions(pollEvent)
             if let label = opts.first(where: { $0.index == idx })?.label {
                 Text("voted: \(label)")
@@ -538,13 +538,13 @@ struct NotificationRowView: View {
         let raw: String?
         switch item.kind {
         case .reply:
-            raw = repo.event(forId: item.id)?.content
+            raw = repo.event(forId: item.id).map(SensitivePosts.shared.preview)
         case .mention:
-            raw = repo.event(forId: item.id)?.content
+            raw = repo.event(forId: item.id).map(SensitivePosts.shared.preview)
         case .quote:
-            raw = repo.event(forId: item.actorEventId ?? item.id)?.content
+            raw = repo.event(forId: item.actorEventId ?? item.id).map(SensitivePosts.shared.preview)
         case .pollVote, .pollEnded:
-            raw = repo.event(forId: item.referencedEventId)?.content
+            raw = repo.event(forId: item.referencedEventId).map(SensitivePosts.shared.preview)
         case .dm, .reaction, .repost, .zap:
             return nil
         }
