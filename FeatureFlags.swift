@@ -157,4 +157,8 @@ enum FeatureFlags {
     /// §4.3). This flag exists so any future port can be gated from one place
     /// rather than threaded through every call site.
     static let noteReviewCreditPurchaseEnabled: Bool = false
+
+    /// Bites, the short cooking videos. Off: no drawer row, so nothing opens the screen, and
+    /// nothing is asked of a relay or the website for it. Turning it on needs Seth's yes.
+    nonisolated static let bitesEnabled: Bool = false
 }
