@@ -65,13 +65,18 @@ struct BitesModelTests {
         #expect(place("abc", "", 1) == 0, "all left")
     }
 
+    @Test func theClipOnScreenAndTheNextLoad_andNothingBehindAnotherPage() {
+        #expect((0..<5).filter { BitesList.loads($0, page: 1, showing: true) } == [1, 2])
+        #expect((0..<5).filter { BitesList.loads($0, page: 1, showing: false) } == [])
+    }
+
     // MARK: - The model
 
     private final class World {
         var hidden = HiddenBites.none
         var newHidden = HiddenBites.none
         var gone = Set<String>()
-        var recipe = false
+        var article: NostrEvent?
         var recipeAsks = 0
         var retries: [Bool] = []
     }
@@ -103,9 +108,9 @@ struct BitesModelTests {
             hidden: { world.hidden },
             refreshHidden: { world.hidden = world.newHidden },
             hides: { world.gone.contains($0.event.id) },
-            hasRecipe: { _ in
+            article: { _ in
                 world.recipeAsks += 1
-                return world.recipe
+                return world.article
             }
         ))
     }
@@ -171,14 +176,26 @@ struct BitesModelTests {
         #expect(world.retries == [false, true])
     }
 
+    private let soup = "## Ingredients\n\n- water\n- leek\n\n## Directions\n\n1. Chop.\n2. Boil."
+
+    private func article(tagged tag: String, _ text: String) -> NostrEvent {
+        NostrEvent(
+            id: "", pubkey: ana, kind: 30023, createdAt: Self.now, tags: [["d", "soup"], ["title", "Soup"], ["t", tag]], content: text, sig: ""
+        )
+    }
+
     @Test func aRecipeIsShownOnceItsFound_andNotAskedForAgain() async {
         let model = model([])
         let event = clip(0, [["a", "30023:\(ana):soup"]])
         #expect(await model.recipe(of: event) == nil)
-        world.recipe = true
+        world.article = article(tagged: "zapcooking", "Some thoughts on soup.")
+        #expect(await model.recipe(of: event) == nil, "an article about food isn't a recipe")
+        world.article = article(tagged: "foodstr", soup)
+        #expect(await model.recipe(of: event) == nil, "not one the app shows")
+        world.article = article(tagged: "zapcooking", soup)
         #expect(await model.recipe(of: event) == BiteRecipe(author: ana, dTag: "soup"))
         #expect(await model.recipe(of: event) != nil)
-        #expect(world.recipeAsks == 2)
+        #expect(world.recipeAsks == 4)
         #expect(await model.recipe(of: clip(1)) == nil)
     }
 

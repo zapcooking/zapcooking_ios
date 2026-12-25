@@ -18,6 +18,8 @@ struct BitesView: View {
     /// The clip on screen by its id, or `end`. The list can change around it.
     @State private var at: String?
     @State private var isShowing = false
+    /// The share sheet is up. It opens inside the app, so nothing else here says so.
+    @State private var sharing = false
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var phase
 
@@ -38,7 +40,7 @@ struct BitesView: View {
     }
 
     private var onScreen: Bool {
-        isShowing && inFront && phase == .active && ReportPresenter.shared.target == nil
+        isShowing && inFront && !sharing && phase == .active && ReportPresenter.shared.target == nil
     }
 
     var body: some View {
@@ -50,12 +52,12 @@ struct BitesView: View {
                     BiteCard(
                         bite: bite,
                         keypair: keypair,
-                        // One ahead, so a swipe doesn't start with a wait.
-                        load: index == page || index == page + 1,
+                        load: BitesList.loads(index, page: page, showing: isShowing),
                         active: index == page && onScreen,
                         online: connection.online,
                         model: model,
-                        path: $path
+                        path: $path,
+                        sharing: $sharing
                     )
                     .containerRelativeFrame([.horizontal, .vertical])
                     .id(bite.id)
@@ -77,6 +79,7 @@ struct BitesView: View {
         .task { await model.open() }
         .onAppear {
             isShowing = true
+            sharing = false
             // A video in its own small window would talk over this one.
             VideoPiPCoordinator.shared.activePlayer?.pause()
         }
@@ -139,6 +142,7 @@ private struct BiteCard: View {
     let online: Bool
     let model: BitesModel
     @Binding var path: NavigationPath
+    @Binding var sharing: Bool
 
     @State private var recipe: BiteRecipe?
     @State private var profile: ProfileData?
@@ -221,8 +225,9 @@ private struct BiteCard: View {
             label: sound.muted ? BitesText.soundOn : BitesText.soundOff
         ) { sound.muted.toggle() }
         if let url = BitesList.shareUrl(bite) {
-            ShareLink(item: url, message: title.isEmpty ? nil : Text(title)) { BiteIcon(name: "square.and.arrow.up") }
-                .accessibilityLabel(BitesText.share)
+            BiteButton(icon: "square.and.arrow.up", label: BitesText.share) {
+                sharing = ShareSheetPresenter.present(url: url.absoluteString, message: title) { sharing = false }
+            }
         }
         if event.pubkey != keypair.pubkey {
             Menu {

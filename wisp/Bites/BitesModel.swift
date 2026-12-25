@@ -15,7 +15,8 @@ final class BitesModel {
         var refreshHidden: () async -> Void
         /// Whether the cook's own mutes, blocks or reports hide this clip.
         var hides: (Bite) -> Bool
-        var hasRecipe: (BiteRecipe) async -> Bool
+        /// The article at the address, whatever it is.
+        var article: (BiteRecipe) async -> NostrEvent?
     }
 
     private(set) var bites: [Bite] = []
@@ -92,7 +93,8 @@ final class BitesModel {
     func recipe(of event: NostrEvent) async -> BiteRecipe? {
         guard let recipe = BiteRules.linkedRecipe(event) else { return nil }
         if recipes.contains(recipe) { return recipe }
-        guard await sources.hasRecipe(recipe) else { return nil }
+        // Any article can have such an address.
+        guard let article = await sources.article(recipe), RecipeParser.isRecipe(article) else { return nil }
         recipes.insert(recipe)
         return recipe
     }
@@ -131,13 +133,19 @@ extension BitesModel.Sources {
                     || ReportedContent.shared.isHidden(coordinate: bite.id)
                     || BitesList.isMuted(bite.event, by: MuteRepository.shared)
             },
-            hasRecipe: { await RecipeRepository.shared.requestRecipe(author: $0.author, dTag: $0.dTag) != nil }
+            article: { await RecipeRepository.shared.requestRecipe(author: $0.author, dTag: $0.dTag) }
         )
     }
 }
 
 /// What the Bites screen works out about its list.
 enum BitesList {
+    /// Whether the clip at `index` loads: the one on screen, and one ahead so a swipe doesn't
+    /// start with a wait. Nothing loads behind another page.
+    static func loads(_ index: Int, page: Int, showing: Bool) -> Bool {
+        showing && (index == page || index == page + 1)
+    }
+
     /// The website's address for a clip, with up to three relays to find it on.
     static func shareUrl(_ bite: Bite) -> URL? {
         let event = bite.event
