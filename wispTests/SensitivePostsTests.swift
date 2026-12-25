@@ -81,4 +81,12 @@ struct SensitivePostsTests {
         #expect(Nip18.repostedEvent(in: marked)?.kind == 22)
         #expect(MediaLookaheadPrefetcher.shared.mediaUrls(for: marked).isEmpty)
     }
+
+    @Test func theWelcomeScreenUsesNoMarkedPhoto() {
+        func photos(_ tags: [[String]]) -> [String] {
+            FoodPhotoCache.extractImageUrls(from: ["pubkey": "a", "tags": tags, "content": "Lunch https://example.com/a.jpg"])
+        }
+        #expect(photos([["t", "food"]]).count == 1)
+        #expect(photos([["content-warning"]]).isEmpty && photos([["content-warning", "Butchering"]]).isEmpty)
+    }
 }
