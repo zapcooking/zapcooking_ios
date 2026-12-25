@@ -45,15 +45,8 @@ nonisolated struct BiteShots: Sendable {
     /// `length` reads how long a file is, and gives nil for one that can't be played.
     init(folder: URL, length: (URL) async -> Double?) async throws {
         self.folder = folder
+        try makeFolder()
         let files = FileManager.default
-        // Readable while the phone is locked: a call or the lock button ends a shot, and it's saved after that.
-        try files.createDirectory(at: folder, withIntermediateDirectories: true,
-                                  attributes: [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication])
-        var place = folder
-        var values = URLResourceValues()
-        values.isExcludedFromBackup = true
-        try place.setResourceValues(values)
-
         let found = try files.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
         for file in found.sorted(by: { (Self.number($0) ?? 0) < (Self.number($1) ?? 0) }) where Self.number(file) != nil {
             // One that can't be read now may be readable later, so it isn't deleted.
@@ -66,10 +59,20 @@ nonisolated struct BiteShots: Sendable {
     /// Before a shot, `inProgress` has to be free. What's left there becomes a shot, and only goes
     /// when it has no length, because it was cut off halfway. Throws if it can't be kept.
     mutating func clear(_ length: Double?) throws {
+        try makeFolder()
         let files = FileManager.default
-        try files.createDirectory(at: folder, withIntermediateDirectories: true)
         guard files.fileExists(atPath: inProgress.path) else { return }
         if let length, length > 0 { try keep(seconds: length) } else { try files.removeItem(at: inProgress) }
+    }
+
+    private func makeFolder() throws {
+        // Readable while the phone is locked: a call or the lock button ends a shot, and it's saved after that.
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true,
+                                                attributes: [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication])
+        var place = folder
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try place.setResourceValues(values)
     }
 
     private static func number(_ file: URL) -> Int? {

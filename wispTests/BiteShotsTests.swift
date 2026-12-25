@@ -110,7 +110,12 @@ struct BiteShotsTests {
 
     @Test func shotsStayOutOfBackups() async throws {
         defer { try? FileManager.default.removeItem(at: root) }
-        _ = try await open()
+        var shots = try await open()
+        let folder = BiteShots.folder(for: "a", in: root)
+        #expect(try folder.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup == true)
+        // Also when the folder went missing in the meantime.
+        try FileManager.default.removeItem(at: folder)
+        try shots.clear(nil)
         #expect(try BiteShots.folder(for: "a", in: root).resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup == true)
     }
 }
