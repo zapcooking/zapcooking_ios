@@ -23,6 +23,12 @@ struct BitePlayerTests {
             var statesLength = true
             var silent = false
             var ranges = true
+            var tag: String? = "\"one\""
+            /// Sends this much of a whole file, and the rest after `letGo`.
+            var holdAfter: Int?
+            /// The file changed: this is what a request for a part gets.
+            var videoForParts: Data?
+            var tagForParts: String?
             /// What each request's `Range` header said, by address.
             var asked: [String: [String?]] = [:]
         }
@@ -30,8 +36,22 @@ struct BitePlayerTests {
         private static let lock = NSLock()
         nonisolated(unsafe) private static var setup = Setup()
 
-        static func reset(_ new: Setup) { lock.withLock { setup = new } }
+        static func reset(_ new: Setup) {
+            lock.withLock {
+                setup = new
+                held = []
+            }
+        }
         static func change(_ change: (inout Setup) -> Void) { lock.withLock { change(&setup) } }
+        nonisolated(unsafe) private static var held: [() -> Void] = []
+        static func letGo() {
+            let all = lock.withLock {
+                setup.holdAfter = nil
+                defer { held = [] }
+                return held
+            }
+            all.forEach { $0() }
+        }
         static func requests(_ url: String) -> [String?] { lock.withLock { setup.asked[url] ?? [] } }
 
         static var configuration: URLSessionConfiguration {
@@ -55,10 +75,12 @@ struct BitePlayerTests {
             }
             if setup.silent { return }
             let from = setup.ranges ? range.flatMap { Int($0.dropFirst("bytes=".count).dropLast()) } ?? 0 : 0
-            let body = setup.video.dropFirst(from)
-            var headers = ["Content-Type": "video/mp4", "ETag": "\"one\""]
+            let video = from > 0 ? setup.videoForParts ?? setup.video : setup.video
+            let body = video.dropFirst(from)
+            var headers = ["Content-Type": "video/mp4"]
+            headers["ETag"] = from > 0 ? setup.tagForParts ?? setup.tag : setup.tag
             if setup.statesLength { headers["Content-Length"] = "\(body.count)" }
-            if from > 0 { headers["Content-Range"] = "bytes \(from)-\(setup.video.count - 1)/\(setup.video.count)" }
+            if from > 0 { headers["Content-Range"] = "bytes \(from)-\(video.count - 1)/\(video.count)" }
             let known = setup.missing.contains(request.url!.absoluteString) ? 404 : setup.status
             let status = known == 200 && from > 0 ? 206 : known
             let answer = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: headers)!
@@ -68,6 +90,15 @@ struct BitePlayerTests {
                 // Said at once, the part before it would be thrown away.
                 DispatchQueue.global().asyncAfter(deadline: .now() + 0.1) { [self] in
                     client?.urlProtocol(self, didFailWithError: URLError(.networkConnectionLost))
+                }
+            } else if let hold = setup.holdAfter, from == 0 {
+                client?.urlProtocol(self, didLoad: Data(body.prefix(hold)))
+                let rest = Data(body.dropFirst(hold))
+                Self.lock.withLock {
+                    Self.held.append { [self] in
+                        client?.urlProtocol(self, didLoad: rest)
+                        client?.urlProtocolDidFinishLoading(self)
+                    }
                 }
             } else {
                 client?.urlProtocol(self, didLoad: Data(body))
@@ -137,6 +168,124 @@ struct BitePlayerTests {
         #expect(VideoServer.requests(address("a")) == [nil, "bytes=1000-"])
     }
 
+    // MARK: - Where the index is
+
+    /// The test video has its index at the end. Here it is with the index in front.
+    private var indexFirst: Data {
+        let index = video[indexStart...], media = video[28..<indexStart]
+        // The one place in it that says where the pictures begin: 44 bytes in.
+        let place = index.range(of: Data("stco".utf8))!.upperBound + 8
+        let moved = withUnsafeBytes(of: UInt32(44 + index.count).bigEndian) { Data($0) }
+        return video[..<28] + index[..<place] + moved + index[(place + 4)...] + media
+    }
+
+    private let indexStart = 1264
+
+    /// The same video with more after the pictures, so its index is far from the beginning, and
+    /// not at the start of a block.
+    private var large: Data {
+        let more = 200_000
+        var all = Data(video[..<28])
+        all += withUnsafeBytes(of: UInt32(indexStart - 28 + more).bigEndian) { Data($0) }
+        all += video[32..<indexStart]
+        all += Data(count: more)
+        all += video[indexStart...]
+        return all
+    }
+    /// From the start of the 64 KB block that has the index.
+    private let indexRange = "bytes=196608-"
+
+    @Test func anIndexAtTheEndIsFetchedFirst() async throws {
+        let video = large
+        VideoServer.change {
+            $0.video = video
+            $0.holdAfter = 600
+        }
+        let store = store()
+        let clip = try #require(store.clip(variant()))
+        #expect(try await clip.asset.load(.isPlayable))
+        #expect(clip.index == .here)
+        // That was with only the beginning of the file, and its end.
+        #expect(files.first?.hasSuffix(".part") == true)
+        VideoServer.letGo()
+        #expect(await eventually { files.first?.hasSuffix(".mp4") == true })
+        #expect(try Data(contentsOf: store.file(for: variant())) == video)
+        #expect(VideoServer.requests(address("a")) == [nil, indexRange])
+    }
+
+    @Test func anIndexInFrontNeedsNoSecondRequest() async throws {
+        let front = indexFirst
+        VideoServer.change {
+            $0.video = front
+            $0.holdAfter = front.count - 100
+        }
+        let store = store()
+        let clip = try #require(store.clip(variant()))
+        #expect(try await clip.asset.load(.isPlayable))
+        #expect(clip.index == .here)
+        VideoServer.letGo()
+        #expect(await eventually { files.first?.hasSuffix(".mp4") == true })
+        #expect(try Data(contentsOf: store.file(for: variant())) == front)
+        #expect(VideoServer.requests(address("a")) == [nil])
+    }
+
+    @Test func aServerWithoutPartsSendsTheIndexLast() async throws {
+        let video = large
+        VideoServer.change {
+            $0.video = video
+            $0.holdAfter = 600
+            $0.ranges = false
+        }
+        let store = store()
+        let clip = try #require(store.clip(variant()))
+        #expect(await eventually { VideoServer.requests(address("a")).count == 2 })
+        // Long enough for another try, if there were one.
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(clip.index == .coming)
+        VideoServer.letGo()
+        #expect(await eventually { clip.index == .here })
+        #expect(try await clip.asset.load(.isPlayable))
+        #expect(try Data(contentsOf: store.file(for: variant())) == video)
+        #expect(VideoServer.requests(address("a")) == [nil, indexRange])
+    }
+
+    @Test(arguments: [true, false]) func theEndOfAnotherFileIsntUsed(_ sameLength: Bool) async throws {
+        let video = large
+        let changed = sameLength ? video : video + [0]
+        VideoServer.change {
+            $0.video = video
+            $0.holdAfter = 600
+            $0.videoForParts = changed
+            if sameLength { $0.tagForParts = "\"two\"" }
+        }
+        let store = store()
+        let clip = try #require(store.clip(variant()))
+        #expect(await eventually { VideoServer.requests(address("a")).count == 2 })
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(clip.index == .coming)
+        VideoServer.letGo()
+        #expect(await eventually { clip.index == .here })
+        #expect(try Data(contentsOf: store.file(for: variant())) == video)
+        #expect(VideoServer.requests(address("a")).count == 2)
+    }
+
+    @Test func aChangeTheServerDidntTellIsFound_andNothingIsKept() async throws {
+        let video = large
+        var changed = video
+        changed[video.count - 1] ^= 1
+        VideoServer.change {
+            $0.video = video
+            $0.holdAfter = 600
+            $0.tag = nil
+            $0.videoForParts = changed
+        }
+        let clip = try #require(store().clip(variant()))
+        #expect(await eventually { clip.index == .here })
+        VideoServer.letGo()
+        #expect(await eventually { clip.index == .never })
+        #expect(await eventually { files.isEmpty })
+    }
+
     @Test func aServerThatStartsOverIsFollowed_unlessTheVideoChanged() async throws {
         VideoServer.change {
             $0.cutAfter = 1000
@@ -154,7 +303,7 @@ struct BitePlayerTests {
             $0.videoAfterCut = changed
         }
         let other = try #require(store.clip(variant("b")))
-        #expect(await eventually { files.count == 1 && VideoServer.requests(address("b")).count == 2 })
+        #expect(await eventually { files.count == 1 && VideoServer.requests(address("b")).count == 3 })
         #expect((try? await other.asset.load(.isPlayable)) != true)
     }
 
@@ -379,6 +528,36 @@ struct BitePlayerTests {
         NotificationCenter.default.post(name: AVPlayerItem.failedToPlayToEndTimeNotification, object: item)
         #expect(await eventually { player.isPlaying && player.player.currentItem.map { $0 !== item } == true })
         #expect(skips.count == 0)
+    }
+
+    @Test(arguments: [true, false]) func aClipThatsStillComingIsntSkipped_whenTheSystemStopsWaiting(_ comes: Bool) async throws {
+        VideoServer.change {
+            $0.holdAfter = 600
+            $0.ranges = false
+        }
+        let skips = Skips()
+        let player = BitePlayer(
+            try clip("url \(address("a"))"), store: store(), timing: .init(giveUp: comes ? 60 : 0.6, offlineNotice: 0.1, look: 0.02)
+        ) { skips.count += 1 }
+        defer { player.close() }
+        player.update(watching)
+        #expect(await eventually { VideoServer.requests(address("a")).count == 2 })
+        let item = try #require(player.player.currentItem)
+        // The system says this after about 18 seconds without the index.
+        NotificationCenter.default.post(name: AVPlayerItem.failedToPlayToEndTimeNotification, object: item)
+        #expect(player.player.currentItem == nil)
+        #expect(await eventually { player.isStalled })
+        guard comes else {
+            #expect(await eventually { skips.count == 1 })
+            return
+        }
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(skips.count == 0)
+        VideoServer.letGo()
+        #expect(await eventually { player.isPlaying })
+        #expect(skips.count == 0)
+        // It's still the first download.
+        #expect(VideoServer.requests(address("a")) == [nil, indexRange])
     }
 
     @Test func aFileThatIsntAVideoIsSkipped() async throws {

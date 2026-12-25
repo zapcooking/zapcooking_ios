@@ -25,6 +25,8 @@ final class BitePlayer {
         var retry: TimeInterval = 3
         /// A shorter wait than this isn't worth a loading sign.
         var stall: TimeInterval = 0.5
+        /// Between looks whether a clip can be opened again.
+        var look: TimeInterval = 0.25
     }
 
     let player = AVPlayer()
@@ -45,6 +47,8 @@ final class BitePlayer {
     /// Which of the video's addresses is being tried.
     @ObservationIgnored private var address = 0
     @ObservationIgnored private var isReady = false
+    /// The clip's index was there when it was opened.
+    @ObservationIgnored private var hadIndex = false
     /// Every address failed, or nothing arrived.
     @ObservationIgnored private var failed = false
     @ObservationIgnored private var failedOffline = false
@@ -58,6 +62,7 @@ final class BitePlayer {
 
     @ObservationIgnored private var next: Task<Void, Never>?
     @ObservationIgnored private var stalling: Task<Void, Never>?
+    @ObservationIgnored private var reopening: Task<Void, Never>?
     @ObservationIgnored private var playerWatch: NSKeyValueObservation?
     @ObservationIgnored private var itemWatches: [NSKeyValueObservation] = []
     @ObservationIgnored private var notices: [any NSObjectProtocol] = []
@@ -82,7 +87,7 @@ final class BitePlayer {
         guard new != wish else { return }
         wish = new
         if player.isMuted != new.muted { player.isMuted = new.muted }
-        if new.load, item == nil, !failed, !tooLong {
+        if new.load, clip == nil, !failed, !tooLong {
             open()
         } else if !new.load {
             drop()
@@ -118,6 +123,7 @@ final class BitePlayer {
         let item = AVPlayerItem(asset: clip.asset)
         self.clip = clip
         self.item = item
+        hadIndex = clip.index == .here
         itemWatches = [
             item.observe(\.status) { [weak self] item, _ in
                 Task { @MainActor [weak self] in self?.itemChanged(item) }
@@ -150,12 +156,19 @@ final class BitePlayer {
     }
 
     private func drop() {
+        dropItem()
+        clip?.cancel()
+        clip = nil
+    }
+
+    /// The download goes on.
+    private func dropItem() {
+        reopening?.cancel()
+        reopening = nil
         itemWatches = []
         notices.forEach(NotificationCenter.default.removeObserver)
         notices = []
         ScreenKeepAwake.untrack(player)
-        clip?.cancel()
-        clip = nil
         item = nil
         isReady = false
         if player.currentItem != nil { player.replaceCurrentItem(with: nil) }
@@ -186,6 +199,7 @@ final class BitePlayer {
     /// This address can't be played, or can't go on.
     private func lost(_ broken: AVPlayerItem) {
         guard broken === item else { return }
+        if let clip, !isReady, !hadIndex, clip.index != .never { return openWhenTheIndexIsHere(clip) }
         if address < video.variants.count { store.discard(video.variants[address]) }
         let at = player.currentTime()
         if at.isNumeric, at > resumeAt { resumeAt = at }
@@ -199,6 +213,25 @@ final class BitePlayer {
             open()
         } else {
             failed = true
+        }
+        playOrPause()
+        decide()
+    }
+
+    /// The system waits about 18 seconds for the index and then calls the clip broken, also while
+    /// the download goes well. So the clip is opened once more, when its index has come.
+    private func openWhenTheIndexIsHere(_ clip: BiteClip) {
+        dropItem()
+        reopening = Task { [weak self, timing] in
+            while clip.index == .coming {
+                try? await Task.sleep(for: .seconds(timing.look))
+                if Task.isCancelled { return }
+            }
+            guard let self, self.clip === clip else { return }
+            clip.renew()
+            start(clip)
+            playOrPause()
+            decide()
         }
         playOrPause()
         decide()
