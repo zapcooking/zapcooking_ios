@@ -1,0 +1,83 @@
+import AVFoundation
+import Testing
+@testable import wisp
+
+struct BiteShotsTests {
+    private let root = URL.temporaryDirectory.appendingPathComponent("bite-shots-\(UUID().uuidString)")
+
+    private func open(_ account: String = "a", unreadable: String? = nil) async throws -> BiteShots {
+        try await BiteShots(folder: BiteShots.folder(for: account, in: root)) { $0.lastPathComponent == unreadable ? nil : 4 }
+    }
+
+    private func record(_ shots: inout BiteShots, _ words: String, seconds: Double = 4) throws {
+        try Data(words.utf8).write(to: shots.inProgress)
+        try shots.keep(seconds: seconds)
+    }
+
+    private func words(_ shots: BiteShots) throws -> [String] { try shots.shots.map { String(decoding: try Data(contentsOf: $0.file), as: UTF8.self) } }
+
+    @Test func finishedShotsAreThereNextTime_inOrder_andAnUnfinishedOneIsnt() async throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        var shots = try await open()
+        for i in 1...11 { try record(&shots, "\(i)", seconds: 1) }
+        try Data("half".utf8).write(to: shots.inProgress)
+
+        let again = try await open()
+        #expect(try words(again) == (1...11).map(String.init))
+        #expect(!FileManager.default.fileExists(atPath: again.inProgress.path))
+    }
+
+    @Test func anotherAccountSeesNothing_andDeletesNothing() async throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        var mine = try await open()
+        try record(&mine, "mine")
+        var theirs = try await open("b")
+        #expect(theirs.shots.isEmpty)
+        try theirs.deleteAll()
+        #expect(try await open().shots.count == 1)
+    }
+
+    @Test func theLastShotGoes_downToNone_andThenAllOfThem() async throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        var shots = try await open()
+        try record(&shots, "1"); try record(&shots, "2")
+        try shots.deleteLast()
+        #expect(try words(shots) == ["1"])
+        try shots.deleteLast()
+        try shots.deleteLast()
+        #expect(shots.shots.isEmpty)
+        #expect(try await open().shots.isEmpty)
+        try record(&shots, "3")
+        try shots.deleteAll()
+        #expect(!FileManager.default.fileExists(atPath: BiteShots.folder(for: "a", in: root).path))
+    }
+
+    @Test func aShotThatCantBeReadIsLeftOut_butNeitherDeletedNorWrittenOver() async throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        var shots = try await open()
+        try record(&shots, "1"); try record(&shots, "2")
+        var later = try await open(unreadable: "2.mov")
+        #expect(try words(later) == ["1"])
+        try record(&later, "3")
+        #expect(try words(try await open()) == ["1", "2", "3"])
+    }
+
+    @Test func atLeastOneSecond_atMostFifteen() async throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        var shots = try await open()
+        #expect(!shots.isLongEnough && shots.left == 15)
+        try record(&shots, "1", seconds: 0.9)
+        #expect(!shots.isLongEnough)
+        try record(&shots, "2", seconds: 6.6)
+        #expect(shots.isLongEnough && !shots.isFull && shots.left == 7.5)
+        #expect(shots.ends.map { ($0 * 100).rounded() } == [6, 50])
+        try record(&shots, "3", seconds: 7.52)
+        #expect(shots.isFull && shots.left == 0 && shots.ends.last == 1)
+    }
+
+    @Test func shotsStayOutOfBackups() async throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        _ = try await open()
+        #expect(try BiteShots.folder(for: "a", in: root).resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup == true)
+    }
+}
