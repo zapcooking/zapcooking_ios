@@ -31,4 +31,32 @@ struct SensitivePostsTests {
         #expect([22, 34236].allSatisfy { posts.isCovered(post(marked, kind: $0)) })
         #expect(![1, 20, 21, 30023, 34235].contains { posts.isCovered(post(marked, kind: $0)) })
     }
+
+    /// Lists load pictures for the posts just off screen. The ids are new ones, because what was
+    /// shown and planned is kept for the whole app.
+    @Test func nothingLoadsAheadForACoveredClip_untilShow() throws {
+        let still = "https://example.com/still.jpg"
+        let imeta = ["imeta", "url https://example.com/clip.mp4", "m video/mp4", "image \(still)"]
+        let ahead = MediaLookaheadPrefetcher.shared
+        let plain = post([imeta], id: "plain-\(UUID().uuidString)")
+        let marked = post([imeta, ["content-warning", ""]], id: "marked-\(UUID().uuidString)")
+        #expect(ahead.mediaUrls(for: plain) == [still])
+        #expect(ahead.mediaUrls(for: marked).isEmpty)
+        SensitivePosts.shared.show(marked)
+        #expect(ahead.mediaUrls(for: marked) == [still])
+    }
+
+    @Test func nothingLoadsAheadForARepostOfACoveredClip() throws {
+        func repost(_ tags: [[String]]) throws -> NostrEvent {
+            let inner: [String: Any] = ["id": UUID().uuidString, "pubkey": "a", "kind": 22, "created_at": 1,
+                                        "tags": tags, "content": "https://example.com/still.jpg Lunch", "sig": ""]
+            let content = try JSONSerialization.data(withJSONObject: inner, options: .withoutEscapingSlashes)
+            return NostrEvent(id: UUID().uuidString, pubkey: "b", kind: 6, createdAt: 2, tags: [],
+                              content: String(decoding: content, as: UTF8.self), sig: "")
+        }
+        #expect(try MediaLookaheadPrefetcher.shared.mediaUrls(for: repost([])) == ["https://example.com/still.jpg"])
+        let marked = try repost([["content-warning", ""]])
+        #expect(Nip18.repostedEvent(in: marked)?.kind == 22)
+        #expect(MediaLookaheadPrefetcher.shared.mediaUrls(for: marked).isEmpty)
+    }
 }

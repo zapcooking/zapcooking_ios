@@ -77,7 +77,9 @@ final class MediaLookaheadPrefetcher {
 
     private final class PlanBox {
         let items: [PlanItem]
-        init(_ items: [PlanItem]) { self.items = items }
+        /// The post the row shows: for a repost, the one inside it.
+        let post: NostrEvent
+        init(_ items: [PlanItem], post: NostrEvent) { self.items = items; self.post = post }
     }
 
     /// Event id → media plan. Parse once per event, ever.
@@ -176,7 +178,15 @@ final class MediaLookaheadPrefetcher {
     /// runs on the main actor (it's cheap relative to network I/O and this
     /// fires once per event, usually before the row mounts).
     private func plan(for event: NostrEvent) -> [PlanItem] {
-        if let box = planCache.object(forKey: event.id as NSString) { return box.items }
+        let box = planCache.object(forKey: event.id as NSString) ?? makePlan(for: event)
+        // Nothing behind a cover loads. Asked every time, so Show takes effect.
+        return SensitivePosts.shared.isCovered(box.post) ? [] : box.items
+    }
+
+    /// What would be loaded ahead for this row, for the tests.
+    func mediaUrls(for event: NostrEvent) -> [String] { plan(for: event).map(\.url.absoluteString) }
+
+    private func makePlan(for event: NostrEvent) -> PlanBox {
         var items: [PlanItem] = []
         for segment in ContentParser.parse(content: event.content, tags: event.tags) {
             switch segment {
@@ -206,8 +216,9 @@ final class MediaLookaheadPrefetcher {
                 break
             }
         }
-        planCache.setObject(PlanBox(items), forKey: event.id as NSString)
-        return items
+        let box = PlanBox(items, post: Nip18.repostedEvent(in: event) ?? event)
+        planCache.setObject(box, forKey: event.id as NSString)
+        return box
     }
 
     private func dropStale() {
