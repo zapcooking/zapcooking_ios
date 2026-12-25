@@ -1,3 +1,4 @@
+import AVFoundation
 import SwiftUI
 
 struct BitesRoute: Hashable {}
@@ -22,11 +23,11 @@ struct BitesView: View {
 
     private static let end = "end"
 
-    init(keypair: Keypair, inFront: Bool, path: Binding<NavigationPath>, model: @autoclosure @escaping () -> BitesModel = BitesModel()) {
+    init(keypair: Keypair, inFront: Bool, path: Binding<NavigationPath>, model: BitesModel? = nil) {
         self.keypair = keypair
         self.inFront = inFront
         _path = path
-        _model = State(wrappedValue: model())
+        _model = State(wrappedValue: model ?? BitesModel())
     }
 
     private var page: Int { page(in: model.bites.map(\.id)) }
