@@ -20,7 +20,11 @@ final class MemberBadgeScreenshotsUITests: XCTestCase {
     ) -> XCUIApplication {
         XCUIDevice.shared.appearance = appearance
         let app = XCUIApplication()
-        app.launchArguments = ["-ProfileRecipesHarness", scenario]
+        // The app has its own light and dark setting, and starts dark.
+        app.launchArguments = [
+            "-ProfileRecipesHarness", scenario,
+            "-wisp_settings_color_scheme", appearance == .dark ? "dark" : "light",
+        ]
         if largestText {
             app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
         }
@@ -47,6 +51,13 @@ final class MemberBadgeScreenshotsUITests: XCTestCase {
                 XCTAssertTrue(follows.waitForExistence(timeout: 5), "no \"Follows you\"")
                 XCTAssertTrue(app.windows.firstMatch.frame.contains(follows.frame), "\"Follows you\" is cut off")
                 XCTAssertFalse(follows.frame.intersects(badge.frame), "the badge covers \"Follows you\"")
+            }
+            if largestText {
+                // The name in the header, not the one in the bar above it.
+                let names = app.staticTexts.matching(NSPredicate(format: "label == 'Nonna'")).allElementsBoundByIndex
+                let name = names.map(\.frame).max { $0.minY < $1.minY } ?? .zero
+                XCTAssertGreaterThan(name.width, name.height, "the name is squeezed: \(name)")
+                XCTAssertGreaterThanOrEqual(badge.frame.minY, name.maxY, "the badge isn't under the name")
             }
             let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
             shot.name = "member-badge-\(scenario)\(largestText ? "-largest-text" : "")-\(name)"

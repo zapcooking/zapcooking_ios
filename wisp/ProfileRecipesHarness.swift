@@ -60,6 +60,8 @@ struct ProfileRecipesHarness: View {
     private let pubkey: String
     private let showsCountryButtons: Bool
     @State private var session: RecipeAuthorSession
+    @Environment(\.colorScheme) private var systemColorScheme
+    @Environment(\.colorSchemeContrast) private var contrast
 
     init(scenario: Scenario) {
         let own = [.own, .ownEmpty, .founder].contains(scenario)
@@ -104,7 +106,10 @@ struct ProfileRecipesHarness: View {
     }
 
     var body: some View {
-        NavigationStack {
+        // Light and dark, as `RootContainer` sets them in the app.
+        let resolved = AppSettings.shared.resolveTheme(systemColorScheme: systemColorScheme, contrast: contrast)
+        ResolvedThemeProxy.update(resolved)
+        return NavigationStack {
             ProfileView(pubkey: pubkey, activeUserPubkey: Self.me)
                 .navigationDestination(for: RecipeRoute.self) { route in
                     Text("Opened recipe reader: \(route.dTag)")
@@ -124,6 +129,8 @@ struct ProfileRecipesHarness: View {
                 .padding(.bottom, 40)
             }
         }
+        .environment(\.theme, resolved)
+        .id(systemColorScheme)
     }
 
     private static func recipes(author: String) -> [NostrEvent] {
