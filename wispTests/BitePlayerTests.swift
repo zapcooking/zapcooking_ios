@@ -194,10 +194,15 @@ struct BitePlayerTests {
     }
 
     @Test(arguments: [true, false]) func aVideoThatIsTooLargeIsntKept(_ statesLength: Bool) async throws {
-        VideoServer.change { $0.statesLength = statesLength }
+        VideoServer.change {
+            $0.statesLength = statesLength
+            // A stated size is enough: it isn't downloaded first.
+            if statesLength { $0.cutAfter = 10 }
+        }
         let clip = try #require(store(.init(total: 1 << 20, clip: video.count - 1)).clip(variant()))
         #expect((try? await clip.asset.load(.isPlayable)) != true)
         #expect(await eventually { files.isEmpty })
+        #expect(VideoServer.requests(address("a")).count == 1)
     }
 
     @Test func onlySecureAddressesAreOpened() {
@@ -284,6 +289,9 @@ struct BitePlayerTests {
         #expect(skips.count == 0)
         player.update(watching)
         #expect(await eventually { skips.count == 1 })
+        var loud = watching
+        loud.muted = false
+        player.update(loud)
         try await Task.sleep(for: .milliseconds(500))
         #expect(skips.count == 1)
     }
@@ -313,6 +321,18 @@ struct BitePlayerTests {
         VideoServer.change { $0.status = 200 }
         player.update(watching)
         #expect(await eventually { player.isPlaying })
+        #expect(skips.count == 0)
+    }
+
+    @Test func aClipThatHasPlayedIsTriedAgain_notSkipped() async throws {
+        let skips = Skips()
+        let player = player(try clip("url \(address("a"))"), skips)
+        defer { player.close() }
+        player.update(watching)
+        #expect(await eventually { player.isPlaying })
+        let item = try #require(player.player.currentItem)
+        NotificationCenter.default.post(name: AVPlayerItem.failedToPlayToEndTimeNotification, object: item)
+        #expect(await eventually { player.isPlaying && player.player.currentItem.map { $0 !== item } == true })
         #expect(skips.count == 0)
     }
 

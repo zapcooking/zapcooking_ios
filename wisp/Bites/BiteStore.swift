@@ -231,7 +231,7 @@ nonisolated final class BiteDownload: NSObject, @unchecked Sendable {
     }
 }
 
-extension BiteDownload: AVAssetResourceLoaderDelegate {
+nonisolated extension BiteDownload: AVAssetResourceLoaderDelegate {
     func resourceLoader(
         _ resourceLoader: AVAssetResourceLoader, shouldWaitForLoadingOfRequestedResource loadingRequest: AVAssetResourceLoadingRequest
     ) -> Bool {
@@ -245,7 +245,7 @@ extension BiteDownload: AVAssetResourceLoaderDelegate {
     }
 }
 
-extension BiteDownload: URLSessionDataDelegate {
+nonisolated extension BiteDownload: URLSessionDataDelegate {
     func urlSession(
         _ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
         completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
