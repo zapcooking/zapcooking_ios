@@ -39,7 +39,7 @@ struct BiteUploadTests {
         try (Data([0, 0, 0, 16]) + Data("ftypisom".utf8) + Data(count: 4)).write(to: file)
         await #expect(throws: BiteUpload.Problem.unreadable) { try await BiteUpload.prepare(file) }
 
-        // Takes no room: only its end is written.
+        // Read before, by the same URL. Takes no room: only its end is written.
         let large = try FileHandle(forWritingTo: file)
         try large.truncate(atOffset: UInt64(BiteUpload.mostBytes) + 1)
         try large.close()

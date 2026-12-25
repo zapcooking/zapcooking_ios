@@ -79,9 +79,12 @@ struct BitePost {
             var took = answers.filter { $0 == .took }.count
             if took == 0 {
                 let ask = self.ask
-                took = await BiteDeletion.count { url in
-                    await ask(url, [NostrFilter(ids: [event.id])], 5).events.contains { $0.id == event.id }
-                }
+                // Its own task: it's asked also when this one was cancelled. The event may be out.
+                took = await Task {
+                    await BiteDeletion.count { url in
+                        await ask(url, [NostrFilter(ids: [event.id])], 5).events.contains { $0.id == event.id }
+                    }
+                }.value
             }
             if took > 0 { return .live(event, everywhere: took == BiteDeletion.confirm.count) }
             guard !isStopped else { return .stopped }
