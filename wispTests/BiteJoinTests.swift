@@ -202,4 +202,24 @@ struct BiteJoinTests {
             #expect(!(error is BiteJoin.Failure), "only says that it failed: \(error)")
         }
     }
+
+    /// Halfway through a full phone. Needs a tiny disk of its own, so it only runs when it's given
+    /// one: `TEST_RUNNER_BITE_FULL_DISK=<folder on it>`, with about 100 KB free.
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["BITE_FULL_DISK"] != nil))
+    func aFullPhoneSaysSo_andLeavesNoFile() async throws {
+        let disk = try #require(ProcessInfo.processInfo.environment["BITE_FULL_DISK"])
+        let good = try await shot(.dark, seconds: 14)
+        let file = URL(fileURLWithPath: disk).appendingPathComponent("bite.mp4")
+        do {
+            try await BiteJoin.join([good], to: file)
+            Issue.record("it fitted")
+        } catch {
+            #expect(!(error is BiteJoin.Failure) && !(error is CancellationError), "\(error)")
+            var all = [error as NSError]
+            while let next = all.last?.userInfo[NSUnderlyingErrorKey] as? NSError { all.append(next) }
+            #expect(all.contains { $0.code == AVError.diskFull.rawValue || $0.code == Int(ENOSPC) || $0.code == NSFileWriteOutOfSpaceError }, "\(all)")
+        }
+        #expect(!FileManager.default.fileExists(atPath: file.path))
+        #expect(FileManager.default.fileExists(atPath: good.path))
+    }
 }
