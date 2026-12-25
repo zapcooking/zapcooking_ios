@@ -292,8 +292,9 @@ struct BitesFeedTests {
         let clip = clip()
         let feed = feed([(a, { _ in BiteAnswer(events: [clip], count: 1, oldest: clip.createdAt) })])
         await feed.more(5)
-        #expect(await ids(feed) == [clip.id])
-        #expect(await feed.state.done && !feed.state.answered)
+        let state = await feed.state
+        #expect(state.bites.map(\.event.id) == [clip.id])
+        #expect(state.done && !state.answered)
         var hidden = HiddenBites.none
         hidden.ids = [clip.id]
         await feed.hide(hidden)
