@@ -28,21 +28,37 @@ struct ProfileRecipesHarness: View {
         case member
         /// The same, with a long name.
         case memberLongName
+        /// A member who follows you.
+        case memberFollowsYou
+        /// A long name with a custom emoji, and "Follows you".
+        case memberEmojiName
         /// My own profile, a Founder.
         case founder
         /// Someone else's profile, on the purple tier.
         case proKitchen
+        /// A member's profile outside the US: no hat.
+        case memberAbroad
+        /// A member's profile before the country is known, with buttons to
+        /// change it.
+        case memberCountryChanges
     }
 
     static let me = String(repeating: "5e", count: 32)
     static let chef = String(repeating: "c4", count: 32)
+
+    private static let breadURL = "https://harness.invalid/bread.png"
 
     static let titles = [
         "Weeknight Sourdough", "Tuscan Peposo", "Shakshuka", "Charred Corn Salad",
         "Miso Butter Noodles", "Lemon Olive Oil Cake",
     ]
 
+    /// The storefront, fed by hand. Replaces the App Store's answer.
+    private static let countries = AsyncStream<String?>.makeStream()
+    private static var watchesCountry = false
+
     private let pubkey: String
+    private let showsCountryButtons: Bool
     @State private var session: RecipeAuthorSession
 
     init(scenario: Scenario) {
@@ -50,19 +66,35 @@ struct ProfileRecipesHarness: View {
         let pubkey = own ? Self.me : Self.chef
         self.pubkey = pubkey
 
-        let chefName = scenario == .memberLongName
-            ? "Nonna Giuseppina of the Sunday Sauce and the Sourdough Bread" : "Nonna"
+        let chefName = switch scenario {
+        case .memberLongName: "Nonna Giuseppina of the Sunday Sauce and the Sourdough Bread"
+        case .memberEmojiName: "Nonna :bread: Giuseppina of the Sunday Sauce and the Sourdough Bread"
+        default: "Nonna"
+        }
+        EmojiImageCache.shared.seed(Self.poster(.systemBrown), for: Self.breadURL)
+        ProfileViewModel.harnessFollowsYou = [.memberFollowsYou, .memberEmojiName].contains(scenario)
         Self.seedProfile(pubkey: Self.me, json: #"{"name":"seth","display_name":"Seth","about":"Cooking, mostly on weeknights."}"#)
         Self.seedProfile(pubkey: Self.chef, json: #"{"name":"nonna","display_name":"\#(chefName)","about":"Sunday sauce and the bread to go with it."}"#)
 
-        // Every scenario seeds an answer, so none asks the server.
+        showsCountryButtons = scenario == .memberCountryChanges
+        if !Self.watchesCountry {
+            Self.watchesCountry = true
+            let country: String? = switch scenario {
+            case .memberAbroad: "GBR"
+            case .memberCountryChanges: nil
+            default: CookPlusRegion.usCountryCode
+            }
+            CookPlusRegion.shared.watch(current: { country }, updates: Self.countries.stream)
+        }
+
+        // The lookup runs as in the app, but no scenario asks the server.
         let tier: String? = switch scenario {
-        case .member, .memberLongName: "standard"
+        case .member, .memberLongName, .memberFollowsYou, .memberEmojiName, .memberAbroad, .memberCountryChanges: "standard"
         case .founder: "founders"
         case .proKitchen: "pro_kitchen"
         case .own, .other, .ownEmpty, .otherEmpty: nil
         }
-        MemberBadges.shared.seed(MemberBadgeAnswer(active: tier != nil, tier: tier), for: pubkey)
+        MemberBadges.shared.useHarnessAnswer(MemberBadgeAnswer(active: tier != nil, tier: tier))
 
         let session = RecipeRepository.shared.profileSession(for: pubkey)
         if scenario == .own || scenario == .other {
@@ -81,6 +113,16 @@ struct ProfileRecipesHarness: View {
                         .background(Color.wispBackground)
                         .accessibilityIdentifier("opened-route")
                 }
+        }
+        .overlay(alignment: .bottom) {
+            if showsCountryButtons {
+                HStack {
+                    Button("Country: USA") { Self.countries.continuation.yield(CookPlusRegion.usCountryCode) }
+                    Button("Country: GBR") { Self.countries.continuation.yield("GBR") }
+                }
+                .buttonStyle(.borderedProminent)
+                .padding(.bottom, 40)
+            }
         }
     }
 
@@ -126,7 +168,8 @@ struct ProfileRecipesHarness: View {
     private static func seedProfile(pubkey: String, json: String) {
         ProfileRepository.shared.updateFromEvent(NostrEvent(
             id: "harness-profile-recipes-kind0-\(pubkey.prefix(8))", pubkey: pubkey, kind: 0,
-            createdAt: Int(Date().timeIntervalSince1970), tags: [], content: json, sig: ""
+            createdAt: Int(Date().timeIntervalSince1970), tags: [["emoji", "bread", breadURL]],
+            content: json, sig: ""
         ))
     }
 }

@@ -139,7 +139,9 @@ struct ProfileView: View {
             }
         }
         .task { await viewModel.start() }
-        .task { MemberBadges.shared.look(pubkey) }
+        // Again when the storefront answer arrives, which can be after the
+        // profile has opened.
+        .task(id: CookPlusRegion.shared.isUSStorefront) { MemberBadges.shared.look(pubkey) }
         .task(id: selectedTab) {
             await viewModel.loadTab(selectedTab)
         }

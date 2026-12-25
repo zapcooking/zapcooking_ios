@@ -19,11 +19,10 @@ nonisolated enum MemberBadge: Equatable, Sendable {
         }
     }
 
-    /// Read out by VoiceOver. "Pro Kitchen" is never named in the app, and
-    /// "Cook+" only on the US storefront (build spec §4.3).
-    func label(isUSStorefront: Bool) -> String {
-        if self == .founder { return "Founders Club" }
-        return isUSStorefront ? "Cook+" : "Member"
+    /// Read out by VoiceOver. "Pro Kitchen" is never named in the app (build
+    /// spec §4.3).
+    var label: String {
+        self == .founder ? "Founders Club" : "Cook+"
     }
 
     var hat: Color {
@@ -47,7 +46,10 @@ nonisolated struct MemberBadgeAnswer: Decodable, Equatable, Sendable {
     var tier: String?
 }
 
-/// Who gets a badge. Answers are kept by public key, so a late answer can only
+/// Who gets a badge, on the US storefront only (build spec §4.3): anywhere
+/// else, or while the country isn't known, there is no badge and no lookup.
+///
+/// Answers are kept by public key, so a late answer can only
 /// ever show on the person it is about. They live in memory only.
 ///
 /// "Left out of the answer" and "the lookup failed" are never taken as "not a
@@ -68,22 +70,25 @@ final class MemberBadges {
 
     @ObservationIgnored private var asking: Set<String> = []
     @ObservationIgnored private var askAgainAt: [String: ContinuousClock.Instant] = [:]
+    @ObservationIgnored private let isUS: @MainActor () -> Bool
     @ObservationIgnored private let now: () -> ContinuousClock.Instant
     /// The answer for one lowercase public key, or nil if it was left out.
-    @ObservationIgnored private let ask: (String) async throws -> MemberBadgeAnswer?
+    @ObservationIgnored private var ask: (String) async throws -> MemberBadgeAnswer?
 
     init(
+        isUS: @escaping @MainActor () -> Bool = { CookPlusRegion.shared.isUSStorefront },
         now: @escaping () -> ContinuousClock.Instant = { ContinuousClock.now },
         ask: @escaping (String) async throws -> MemberBadgeAnswer? = {
             try await ZapCookingApi.getMemberBadgeAnswer(pubkeyHex: $0)
         }
     ) {
+        self.isUS = isUS
         self.now = now
         self.ask = ask
     }
 
     func badge(for pubkey: String) -> MemberBadge? {
-        badges[pubkey.lowercased()]
+        isUS() ? badges[pubkey.lowercased()] : nil
     }
 
     /// Ask about `pubkey`, unless that is already under way or was answered a
@@ -91,6 +96,7 @@ final class MemberBadges {
     /// doesn't throw its answer away.
     @discardableResult
     func look(_ pubkey: String) -> Task<Void, Never>? {
+        guard isUS() else { return nil }
         let key = pubkey.lowercased()
         guard key.utf8.count == 64, Hex.decode(key) != nil, !asking.contains(key) else { return nil }
         if let next = askAgainAt[key], now() < next { return nil }
@@ -118,9 +124,9 @@ final class MemberBadges {
     }
 
     #if DEBUG
-    /// For the screenshot screens: an answer without asking the server.
-    func seed(_ answer: MemberBadgeAnswer, for pubkey: String) {
-        record(answer, for: pubkey.lowercased())
+    /// For the screenshot screens: this answer for everyone, and no server.
+    func useHarnessAnswer(_ answer: MemberBadgeAnswer) {
+        ask = { _ in answer }
     }
     #endif
 }
@@ -141,7 +147,7 @@ struct MemberBadgeIcon: View {
         }
         .frame(width: size, height: size)
         .accessibilityElement()
-        .accessibilityLabel(badge.label(isUSStorefront: CookPlusRegion.shared.isUSStorefront))
+        .accessibilityLabel(badge.label)
         .accessibilityAddTraits(.isImage)
         .accessibilityIdentifier("member-badge")
     }

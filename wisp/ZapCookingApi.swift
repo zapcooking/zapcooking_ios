@@ -40,7 +40,7 @@ nonisolated enum ZapCookingApi {
     /// read-only accounts (which cannot sign).
     static func getPublicMembership(pubkeyHex: String) async throws -> MembershipStatus {
         let lookupKey = pubkeyHex.lowercased()
-        let data = try await publicMembershipData(lookupKey: lookupKey)
+        let data = try await publicMembershipData(lookupKey: lookupKey, client: HttpClientFactory.generalClient)
         let batch = try decode(data, as: [String: PublicMembershipEntry].self)
         return MembershipStatus(batchEntry: batch[lookupKey])
     }
@@ -48,13 +48,23 @@ nonisolated enum ZapCookingApi {
     /// The same public read, for the member badge: nil when the server left
     /// the pubkey out of its answer, which it does when it couldn't find out.
     /// `getPublicMembership` reports that as inactive.
-    static func getMemberBadgeAnswer(pubkeyHex: String) async throws -> MemberBadgeAnswer? {
+    static func getMemberBadgeAnswer(
+        pubkeyHex: String,
+        client: URLSession = memberBadgeClient
+    ) async throws -> MemberBadgeAnswer? {
         let lookupKey = pubkeyHex.lowercased()
-        let data = try await publicMembershipData(lookupKey: lookupKey)
+        let data = try await publicMembershipData(lookupKey: lookupKey, client: client)
         return try decode(data, as: [String: MemberBadgeAnswer].self)[lookupKey]
     }
 
-    private static func publicMembershipData(lookupKey: String) async throws -> Data {
+    /// The address holds the pubkey, and the server lets its answer be cached.
+    /// A cached one would leave a list of opened profiles on the phone.
+    static let memberBadgeClient = HttpClientFactory.untracedClient
+
+    private static func publicMembershipData(
+        lookupKey: String,
+        client: URLSession
+    ) async throws -> Data {
         guard var components = URLComponents(
             url: baseURL.appendingPathComponent("api/membership"),
             resolvingAgainstBaseURL: false
@@ -65,7 +75,7 @@ nonisolated enum ZapCookingApi {
         guard let url = components.url else {
             throw ZapCookingApiError.badRequest("invalid membership URL")
         }
-        let (status, data) = try await get(url: url, client: HttpClientFactory.generalClient)
+        let (status, data) = try await get(url: url, client: client)
         try throwErrorIfNeeded(status: status.statusCode, body: data)
         return data
     }
