@@ -1,4 +1,6 @@
 import Foundation
+import Observation
+import SwiftUI
 
 /// Publishes a NIP-09 kind-5 deletion request for an event the active user authored.
 ///
@@ -14,6 +16,7 @@ extension Notification.Name {
 }
 
 @MainActor
+@Observable
 final class DeletionSender {
     private static func announce(_ deletion: NostrEvent) {
         let ids = deletion.tags.filter { $0.count >= 2 && $0[0] == "e" }.map { $0[1] }
@@ -73,8 +76,13 @@ final class DeletionSender {
 
     /// Publish a kind-5 referencing `targetEvent.id`. The caller MUST verify `targetEvent.pubkey
     /// == keypair.pubkey` at the UI layer; this method also enforces it defensively.
-    func delete(_ targetEvent: NostrEvent, keypair: Keypair, reason: String = "") async throws {
+    ///
+    /// False when this one is being deleted already. Then this does nothing.
+    @discardableResult
+    func delete(_ targetEvent: NostrEvent, keypair: Keypair, reason: String = "") async throws -> Bool {
         guard targetEvent.pubkey == keypair.pubkey else { throw SendError.notAuthor }
+        guard begin(targetEvent) else { return false }
+        defer { end(targetEvent) }
 
         // Older versions of an edited article would come back when only the newest is named.
         let versions = await Self.versions(of: targetEvent)
@@ -102,7 +110,20 @@ final class DeletionSender {
         DeletionTracker.shared.ingest(event)
         await EventPersistQueue.shared.enqueue(event)
         Self.announce(event)
+        return true
     }
+
+    // MARK: - While it goes
+
+    /// By address, so that every card of an edited article counts.
+    private var underWay: Set<String> = []
+
+    func isDeleting(_ event: NostrEvent) -> Bool { underWay.contains(Self.key(event)) }
+    /// False when it has begun already.
+    func begin(_ event: NostrEvent) -> Bool { underWay.insert(Self.key(event)).inserted }
+    func end(_ event: NostrEvent) { underWay.remove(Self.key(event)) }
+
+    private static func key(_ event: NostrEvent) -> String { Nip09.address(event) ?? event.id }
 
     /// The other versions this phone has, and those the relays still have. Empty for an event
     /// that can't be edited.
@@ -128,5 +149,21 @@ final class DeletionSender {
             for entry in board.scoredRelays.prefix(3) { set.insert(entry.url) }
         }
         return set.isEmpty ? ["wss://relay.primal.net", "wss://nos.lol"] : Array(set)
+    }
+}
+
+/// Over a card while its post is being deleted: nothing on it can be tapped.
+struct DeletingCover: ViewModifier {
+    let event: NostrEvent
+
+    func body(content: Content) -> some View {
+        let isDeleting = DeletionSender.shared.isDeleting(event)
+        content
+            .opacity(isDeleting ? 0.4 : 1)
+            .allowsHitTesting(!isDeleting)
+            .accessibilityHidden(isDeleting)
+            .overlay {
+                if isDeleting { ProgressView("Deleting\u{2026}").controlSize(.large) }
+            }
     }
 }

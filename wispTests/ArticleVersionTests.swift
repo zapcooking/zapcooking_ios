@@ -48,6 +48,17 @@ struct ArticleVersionTests {
         #expect(date(5000) == 1300)
     }
 
+    @MainActor @Test func aSecondDeleteDoesNothingWhileTheFirstGoes_alsoOnAnotherVersion() {
+        let author = Hex.encode(Schnorr.randomPrivkey())
+        let (old, new) = (article("old", at: 100, by: author), article("new", at: 200, by: author))
+        let sender = DeletionSender.shared
+        #expect(sender.begin(new) && !sender.begin(new) && !sender.begin(old))
+        #expect(sender.isDeleting(old) && !sender.isDeleting(article("another", at: 100, d: "stew", by: author)))
+        sender.end(new)
+        #expect(!sender.isDeleting(old) && sender.begin(old))
+        sender.end(old)
+    }
+
     // MARK: - Lists
 
     @Test func onlyTheNewestVersionIsInAList() {
