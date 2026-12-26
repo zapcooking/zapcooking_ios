@@ -55,6 +55,9 @@ struct ReportedRepostTests {
     private func isolated(_ body: (_ account: String) async throws -> Void) async rethrows {
         let pk = "reported-repost-test-\(UUID().uuidString)"
         ReportedContent.shared.bind(activePubkey: pk)
+        // A rebuild left over from the test before could still replace the
+        // filter's state. They end in order, so these come after it.
+        for _ in 0..<3 { await SafetyFilter.shared.rebuildSnapshot() }
         SafetyFilter.shared.install(.empty)
         defer {
             ReportedContent.shared.unbind()
