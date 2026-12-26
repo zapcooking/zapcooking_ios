@@ -288,6 +288,7 @@ enum RelayPool {
     /// on relays that accept the connection but never send `OK` (some implementations drop OKs).
     /// `onAccept` fires per accepting relay before the URL is returned through the group, so
     /// `PostPublisher` can tick its `Broadcasting n/N` pill counter in real time.
+    /// `onRefuse` gets the reason, in lower case, of each relay that said no.
     /// `account` is who may log in if a relay asks for it. Name the sender when the event
     /// is signed with another key.
     @discardableResult
@@ -297,7 +298,8 @@ enum RelayPool {
         timeout: TimeInterval = 4,
         account: RelayPublishAccount = .author,
         logins: RelayLogins = .shared,
-        onAccept: (@Sendable (String) -> Void)? = nil
+        onAccept: (@Sendable (String) -> Void)? = nil,
+        onRefuse: (@Sendable (_ why: String) -> Void)? = nil
     ) async -> [String] {
         let urls = relays.compactMap(Self.wsURL)
         guard !urls.isEmpty else { return [] }
@@ -344,6 +346,7 @@ enum RelayPool {
                                     if reason.hasPrefix("auth-required"), let challenge = lastChallenge {
                                         emitPendingAuth(url: urlString, challenge: challenge)
                                     }
+                                    onRefuse?(reason)
                                     return nil
                                 } else if type == "AUTH", arr.count >= 2, let challenge = arr[1] as? String {
                                     lastChallenge = challenge

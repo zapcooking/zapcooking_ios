@@ -40,10 +40,10 @@ nonisolated struct BiteShots: Sendable {
     /// The shots put together. Made again each time, so an old or half a one is never used.
     var finished: URL { folder.appendingPathComponent("bite.mp4") }
 
-    /// Whether something was recorded and not posted. Doesn't open anything.
+    /// Whether something was recorded or written, and not posted. Doesn't open anything.
     static func isWaiting(in folder: URL) -> Bool {
         let found = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
-        return found.contains { number($0) != nil || $0.lastPathComponent == recording }
+        return found.contains { number($0) != nil || $0.lastPathComponent == recording || $0.lastPathComponent == BiteDraft.name }
     }
 
     /// In the folder that `AppDataWipe` empties.
@@ -53,6 +53,11 @@ nonisolated struct BiteShots: Sendable {
 
     /// When the account leaves this phone and others stay.
     static func forget(_ pubkey: String) { try? FileManager.default.removeItem(at: folder(for: pubkey)) }
+
+    /// Everything in it goes, also the draft. The folder stays, so that the next shot has a place.
+    static func empty(_ folder: URL) throws {
+        for file in try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil) { try FileManager.default.removeItem(at: file) }
+    }
 
     /// Makes the folder, or throws when the phone can't store anything there.
     /// `length` reads how long a file is, and gives nil for one that can't be played.
@@ -118,8 +123,7 @@ nonisolated struct BiteShots: Sendable {
 
     /// Once the Bite is live or discarded. Takes the unreadable ones too.
     mutating func deleteAll() throws {
-        // The folder stays, so that the next shot has a place.
-        for file in try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil) { try FileManager.default.removeItem(at: file) }
+        try Self.empty(folder)
         shots = []
         unreadable = []
     }
