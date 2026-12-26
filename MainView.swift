@@ -206,6 +206,12 @@ struct MainView: View {
         .background(Color.wispBackground)
         .overlay(SuccessToastOverlay())
         .overlay(PostStatusPillOverlay())
+        .overlay(alignment: .top) {
+            BitePostingStrip { route in
+                selectedTab = .feed
+                feedPath.append(route)
+            }
+        }
         .overlay {
             TimerCompletionOverlay(
                 timer: cookingTimers.completion,

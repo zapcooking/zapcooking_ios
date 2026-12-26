@@ -224,6 +224,33 @@ struct BitePostingTests {
         #expect(name(posting.phase) == "idle")
     }
 
+    @Test func everyFailureIsSaid_andOnlyTriedAgainWhenThatCanHelp() {
+        let failures: [(BitePosting.Failure, Bool)] = [
+            (.upload(nil), true), (.upload(.notTaken), true), (.publishing, true), (.signing, true),
+            (.upload(.missing), false), (.upload(.length), false), (.upload(.location), false),
+        ]
+        for (failure, again) in failures {
+            #expect(failure.canTryAgain == again)
+            #expect(BitesText.text(.failed(failure))?.contains("Try again.") == again)
+        }
+        #expect(Set(failures.compactMap { BitesText.text(.failed($0.0)) }).count == failures.count)
+        #expect(BitesText.text(.idle) == nil)
+        #expect(BitesText.text(.uploading(0.999)) == "Posting your Bite... 99%")
+    }
+
+    @Test func oneThatWasLiveAllAlongIsShown_butNotOverOneThatIsPosting() async {
+        defer { try? FileManager.default.removeItem(at: root) }
+        let event = NostrEvent(id: "x", pubkey: me.pubkey, kind: BiteRules.kind, createdAt: 1, tags: [["d", "soup"]], content: "", sig: "")
+        let posting = posting()
+        posting.showLive(event, everywhere: false)
+        #expect(name(posting.phase) == "live, not everywhere")
+        world.set(holdsUpload: true)
+        posting.start(draft(), file: nil, by: me)
+        posting.showLive(event, everywhere: true)
+        #expect(posting.isBusy)
+        posting.cancel()
+    }
+
     // MARK: - The phone pauses the app
 
     private func reaches(_ step: String) async -> Bool {

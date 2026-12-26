@@ -40,6 +40,8 @@ nonisolated struct BiteDraft: Codable, Equatable, Sendable {
         set { event = newValue?.toJSON() }
     }
 
+    var isBlank: Bool { caption.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && recipe == nil && video == nil && event == nil }
+
     private static func newD() -> String { (0..<16).map { _ in String(format: "%02x", UInt8.random(in: .min ... .max)) }.joined() }
 
     /// The draft after its Bite was deleted. It can outlive a live Bite when a relay's answer was
@@ -61,6 +63,8 @@ nonisolated struct BiteDraft: Codable, Equatable, Sendable {
     static func load(from folder: URL) -> BiteDraft? {
         (try? Data(contentsOf: file(in: folder))).flatMap { try? JSONDecoder().decode(BiteDraft.self, from: $0) }
     }
+
+    static func delete(from folder: URL) { try? FileManager.default.removeItem(at: file(in: folder)) }
 
     /// Never makes the folder: `BiteShots` does, and it's gone once the account leaves this phone.
     func save(in folder: URL) throws {
