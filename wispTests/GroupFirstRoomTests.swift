@@ -2,7 +2,7 @@ import Foundation
 import Testing
 @testable import wisp
 
-/// Issue #347: the first room on a relay. The join or the new room must wait for the login.
+/// Issues #347 and #355: room changes and messages must wait for the login.
 /// Nothing here goes online.
 @Suite @MainActor struct GroupFirstRoomTests {
     private let relay = "wss://fake.relay.test"
@@ -125,6 +125,95 @@ import Testing
         #expect(worked(await rooms.leaveGroup(relayUrl: relay, groupId: group)))
 
         #expect(pantry.log == ["9022 true"])
+        await tearDown(rooms, pool)
+    }
+
+    /// Runs `body` with a public room this account is already in, right after connecting.
+    private func withRoom(_ pantry: Pantry, _ body: (GroupRoomViewModel) async throws -> Void) async throws {
+        let (rooms, pool, keypair) = try makeRooms(pantry)
+        await rooms.silentJoin(relayUrl: relay, groupId: group)
+        let model = GroupRoomViewModel(keypair: keypair, relayUrl: relay, groupId: group,
+                                       repository: rooms.repository, pool: pool)
+        model.messageText = "Dinner at seven"
+        try await body(model)
+        await tearDown(rooms, pool)
+    }
+
+    private func message(_ id: String) -> GroupMessage {
+        GroupMessage(id: id, senderPubkey: "someone", content: "Dinner?", createdAt: 1, replyToId: nil, emojiTags: [:])
+    }
+
+    /// Issue #355.
+    @Test func aMessageRightAfterConnecting_waitsForTheLogin() async throws {
+        let pantry = Pantry(loginTime: 0.2, readTime: 0.2)
+        try await withRoom(pantry) { model in
+            model.setReplyTarget(message("first"))
+
+            await model.sendMessage()
+
+            #expect(pantry.log == ["9 true"])
+            #expect(model.sendError == nil && !model.isSending)
+            #expect(model.messageText.isEmpty && model.replyTarget == nil)
+            #expect(model.room?.messages.map(\.content) == ["Dinner at seven"])
+            #expect(model.room?.messages.first?.replyToId == "first")
+        }
+    }
+
+    @Test func whatIsTypedOrChosenDuringTheLogin_stays() async throws {
+        let pantry = Pantry(loginTime: 0.5)
+        try await withRoom(pantry) { model in
+            model.setReplyTarget(message("first"))
+            let sending = Task { await model.sendMessage() }
+            let deadline = Date().addingTimeInterval(8)
+            while Date() < deadline, !model.isSending { try await Task.sleep(for: .milliseconds(5)) }
+            #expect(model.isSending && pantry.log.isEmpty)
+
+            model.messageText = "Bring salad"
+            model.setReplyTarget(message("second"))
+            await sending.value
+
+            #expect(pantry.log == ["9 true"])
+            #expect(model.room?.messages.map(\.content) == ["Dinner at seven"])
+            #expect(model.room?.messages.first?.replyToId == "first")
+            #expect(model.messageText == "Bring salad")
+            #expect(model.replyTarget?.id == "second")
+        }
+    }
+
+    @Test func aMessageRefusedAfterTheLogin_staysInTheBoxWithTheReason() async throws {
+        let pantry = Pantry(acceptsLogin: false)
+        try await withRoom(pantry) { model in
+            model.setReplyTarget(message("first"))
+
+            await model.sendMessage()
+
+            #expect(pantry.log == ["9 false"])
+            #expect(model.sendError == "restricted: kind 9 requires authentication on this relay")
+            #expect(model.messageText == "Dinner at seven")
+            #expect(model.replyTarget?.id == "first")
+            #expect(model.room?.messages.isEmpty == true && !model.isSending)
+        }
+    }
+
+    /// Once logged in, a message goes out without another request to the relay.
+    @Test func aMessageAfterTheLogin_asksForNothingMore() async throws {
+        let pantry = Pantry()
+        let transport = FakeGroupTransport(answer: { pantry.answer($0, $1) })
+        let (rooms, pool, keypair) = try makeRooms(transport)
+        await rooms.silentJoin(relayUrl: relay, groupId: group)
+        let model = GroupRoomViewModel(keypair: keypair, relayUrl: relay, groupId: group,
+                                       repository: rooms.repository, pool: pool)
+        func requests() throws -> Int { try #require(transport.latest).sent.filter { $0.hasPrefix("[\"REQ\",\"grp-login-") }.count }
+        model.messageText = "One"
+        await model.sendMessage()
+        #expect(await pool.authState(relayUrl: relay) == .authenticated)
+        let before = try requests()
+
+        model.messageText = "Two"
+        await model.sendMessage()
+
+        #expect(pantry.log == ["9 true", "9 true"])
+        #expect(try requests() == before)
         await tearDown(rooms, pool)
     }
 
