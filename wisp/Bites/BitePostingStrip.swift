@@ -2,10 +2,11 @@ import SwiftUI
 
 /// The Bite being posted, over whichever screen its cook is on.
 struct BitePostingStrip: View {
-    let open: (VideoRoute) -> Void
+    /// Nil in the post composer: it can't open a clip, and the strip behind it speaks for both.
+    let open: ((VideoRoute) -> Void)?
     private let posting: BitePosting
 
-    init(_ posting: BitePosting? = nil, open: @escaping (VideoRoute) -> Void) {
+    init(_ posting: BitePosting? = nil, open: ((VideoRoute) -> Void)?) {
         self.posting = posting ?? .shared
         self.open = open
     }
@@ -33,10 +34,13 @@ struct BitePostingStrip: View {
             .shadow(color: .black.opacity(0.3), radius: 8, y: 4)
             .padding(.horizontal, 12)
             // Under the buttons at the top of Bites.
-            .padding(.top, 76)
+            .padding(.top, open == nil ? 8 : 76)
+            .padding(.bottom, open == nil ? 8 : 0)
             .accessibilityElement(children: .contain)
             // Not every percent.
-            .onChange(of: step, initial: true) { AccessibilityNotification.Announcement(text).post() }
+            .onChange(of: step, initial: true) {
+                if open != nil { AccessibilityNotification.Announcement(text).post() }
+            }
         }
     }
 
@@ -62,9 +66,11 @@ struct BitePostingStrip: View {
         case .uploading: button(BitesText.cancel) { posting.cancel() }
         case .live(let event, _):
             let relays = BiteDeletion.confirm
-            button(BitesText.viewBite) {
-                posting.release()
-                open(VideoRoute(kind: event.kind, author: event.pubkey, dTag: BiteRules.dTag(of: event), relayHints: relays))
+            if let open {
+                button(BitesText.viewBite) {
+                    posting.release()
+                    open(VideoRoute(kind: event.kind, author: event.pubkey, dTag: BiteRules.dTag(of: event), relayHints: relays))
+                }
             }
             if let url = BitesList.shareUrl(Bite(id: event.id, event: event, relays: relays)) {
                 button(BitesText.share) { ShareSheetPresenter.present(url: url.absoluteString, message: BitesList.title(event)) }
