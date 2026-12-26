@@ -405,8 +405,8 @@ final class ProfileViewModel {
             limit: 100
         )
         if gen == notesQueryGen {
-            let cachedNotes = cached
-                .filter { isRootOrRepost($0) && !SafetyFilter.shared.shouldDrop(event: $0, context: .feed) }
+            let cachedNotes = Nip09.withoutOldVersions(cached
+                .filter { isRootOrRepost($0) && !SafetyFilter.shared.shouldDrop(event: $0, context: .feed) })
                 .sorted { $0.createdAt > $1.createdAt }
                 .prefix(100)
             if !cachedNotes.isEmpty {
@@ -453,7 +453,7 @@ final class ProfileViewModel {
         notesPending.removeAll(keepingCapacity: true)
         guard !batch.isEmpty else { return }
         let sortedBatch = batch.sorted { $0.createdAt > $1.createdAt }
-        rootNotes = Array(FeedViewModel.mergeSortedDesc(rootNotes, sortedBatch).prefix(100))
+        rootNotes = Array(Nip09.withoutOldVersions(FeedViewModel.mergeSortedDesc(rootNotes, sortedBatch)).prefix(100))
         oldestNoteTs = rootNotes.last?.createdAt
         Task { await EventPersistQueue.shared.enqueue(batch) }
     }
@@ -540,8 +540,9 @@ final class ProfileViewModel {
             && !SafetyFilter.shared.shouldDrop(event: $0, context: .feed)
         }
         let merged = (rootNotes + extra).sorted { $0.createdAt > $1.createdAt }
-        rootNotes = merged
-        oldestNoteTs = merged.last?.createdAt
+        rootNotes = Nip09.withoutOldVersions(merged)
+        // Also when a page had only old versions, or the next one would be the same.
+        oldestNoteTs = min(until, merged.last?.createdAt ?? until)
         await persistKnownKinds(events)
     }
 
