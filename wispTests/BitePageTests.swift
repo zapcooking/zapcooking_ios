@@ -174,7 +174,7 @@ struct BitePageTests {
     @Test func theLineForOtherAppsIsNotUnderTheTitle() throws {
         func line(_ title: String?, _ alt: String) throws -> String? {
             let event = NostrEvent(
-                id: "1", pubkey: Self.cook, kind: 34236, createdAt: 100,
+                id: "1", pubkey: cook, kind: 34236, createdAt: 100,
                 tags: [["d", "soup"], ["imeta", "url https://a.example/1.mp4", "m video/mp4"], ["alt", alt]]
                     + (title.map { [["title", $0]] } ?? []),
                 content: "", sig: ""
