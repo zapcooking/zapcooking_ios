@@ -6,9 +6,9 @@ struct BitePostingStrip: View {
     let open: ((VideoRoute) -> Void)?
     private let posting: BitePosting
     @Environment(\.verticalSizeClass) private var height
-    /// In the composer with the phone on its side, the keyboard leaves room for two lines.
-    private var isLow: Bool { open == nil && height == .compact }
-    private var largest: DynamicTypeSize { isLow ? .xxxLarge : open == nil ? .accessibility1 : .accessibility5 }
+    /// With the phone on its side, the keyboard leaves the composer no room for a message as well as the
+    /// writing and Publish. The strip behind the composer keeps it.
+    private var hasRoom: Bool { open != nil || height != .compact }
 
     init(_ posting: BitePosting? = nil, open: ((VideoRoute) -> Void)?) {
         self.posting = posting ?? .shared
@@ -16,28 +16,24 @@ struct BitePostingStrip: View {
     }
 
     var body: some View {
-        if let text = BitesText.text(posting.phase) {
+        if hasRoom, let text = BitesText.text(posting.phase) {
             // Above each other when the text is large.
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 4) { content(text) }
-                if isLow {
-                    HStack(spacing: 4) { Text(text); buttons }
-                } else {
-                    VStack(alignment: .leading, spacing: 0) {
-                        Text(text).padding(.trailing, 8)
-                        ViewThatFits(in: .horizontal) {
-                            HStack(spacing: 4) { buttons }
-                            // At the largest sizes they don't fit next to each other either.
-                            VStack(alignment: .leading, spacing: 0) { buttons }
-                        }
+                VStack(alignment: .leading, spacing: 0) {
+                    Text(text).padding(.trailing, 8)
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 4) { buttons }
+                        // At the largest sizes they don't fit next to each other either.
+                        VStack(alignment: .leading, spacing: 0) { buttons }
                     }
-                    .padding(.vertical, 8)
                 }
+                .padding(.vertical, 8)
             }
             // In the composer the keyboard leaves little room. The text keeps all its lines, and what
             // is being written gives way. A limit on its size keeps the longest message on screen.
             .fixedSize(horizontal: false, vertical: true)
-            .dynamicTypeSize(...largest)
+            .dynamicTypeSize(...(open == nil ? DynamicTypeSize.accessibility1 : .accessibility5))
             .font(.subheadline.monospacedDigit())
             .foregroundStyle(Color.wispOnSurface)
             .padding(.leading, 16)
