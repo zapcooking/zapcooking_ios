@@ -104,7 +104,7 @@ nonisolated struct BiteTemplate: Equatable, Sendable {
         var tags = [["d", draft.d]]
         if !title.isEmpty { tags.append(["title", title]) }
         tags.append(["published_at", signed.flatMap { BiteRules.value("published_at", in: $0) } ?? String(now)])
-        tags.append(["alt", title.isEmpty ? "Cooking video" : "Cooking video: \(title)"])
+        tags.append(["alt", Self.alt(title)])
         tags.append(["duration", seconds])
         tags.append(file)
         tags.append(["t", "zapcooking"])
@@ -113,6 +113,9 @@ nonisolated struct BiteTemplate: Equatable, Sendable {
         if let client { tags.append(client + [Self.handler]) }
         self.tags = tags
     }
+
+    /// What apps that can't show a Bite say instead.
+    static func alt(_ title: String) -> String { title.isEmpty ? "Cooking video" : "Cooking video: \(title)" }
 
     /// The caption's first line, or the recipe's name. Cut at a word if it's long.
     static func title(of draft: BiteDraft) -> String {

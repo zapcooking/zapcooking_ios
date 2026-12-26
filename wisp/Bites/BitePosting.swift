@@ -28,7 +28,7 @@ final class BitePosting {
         case failed(Failure)
     }
 
-    typealias Make = (_ by: Keypair, _ file: URL?, _ onProgress: @escaping @Sendable (Double) -> Void) -> BitePost
+    typealias Make = @MainActor (_ by: Keypair, _ file: URL?, _ onProgress: @escaping @Sendable (Double) -> Void) -> BitePost
 
     /// Asks the phone to go on for a moment when the app leaves the screen. Calls `ranOut` when
     /// that's over, and returns what to call when it isn't needed anymore.
@@ -81,7 +81,7 @@ final class BitePosting {
         try? draft.save(in: new.folder)
 
         let id = new.id
-        var post = make(keypair, file) { [weak self] part in Task { @MainActor in self?.uploaded(part, id) } }
+        var post = make(keypair, file) { [weak self] part in Task { @MainActor [weak self] in self?.uploaded(part, id) } }
         post.save = { [weak self] in self?.keep($0, id) }
         post.onPublishing = { [weak self] in if self?.job?.id == id { self?.phase = .publishing } }
         let (ready, before) = (post, work)

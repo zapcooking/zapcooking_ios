@@ -484,17 +484,21 @@ struct VideoView: View {
                 }
             }
             if !isCovered,
-               let alt = viewModel.metadata?.alt,
-               let title = viewModel.metadata?.title,
-               alt != title,
-               !alt.isEmpty {
-                Text(alt)
+               let description = Self.description(viewModel.metadata) {
+                Text(description)
                     .font(AppFont.bodySmall)
                     .foregroundStyle(Color.wispOnSurfaceVariant)
             }
         }
         .padding(.horizontal, 16)
         .padding(.top, 12)
+    }
+
+    /// The video's `alt` text, unless the title above it says the same. A Bite's only repeats it.
+    static func description(_ video: Nip71.Metadata?) -> String? {
+        guard let alt = video?.alt, let title = video?.title,
+              !alt.isEmpty, alt != title, alt != BiteTemplate.alt(title) else { return nil }
+        return alt
     }
 
     static func formatDuration(_ seconds: TimeInterval) -> String {

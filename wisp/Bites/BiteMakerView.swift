@@ -245,10 +245,11 @@ private struct BiteCameraView: View {
                 Text(name).font(.caption).multilineTextAlignment(.center)
             }
             .frame(maxWidth: .infinity, minHeight: 48)
+            // Not a tint: the page's white would win.
+            .foregroundStyle(colour)
             .contentShape(Rectangle())
         }
         .buttonStyle(.borderless)
-        .tint(colour)
     }
 }
 

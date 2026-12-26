@@ -26,6 +26,10 @@ struct BitePostingStrip: View {
                 }
                 .padding(.vertical, 8)
             }
+            // In the composer the keyboard leaves little room. The text keeps all its lines, and what
+            // is being written gives way. A limit on its size keeps the longest message on screen.
+            .fixedSize(horizontal: false, vertical: true)
+            .dynamicTypeSize(...(open == nil ? DynamicTypeSize.accessibility1 : .accessibility5))
             .font(.subheadline.monospacedDigit())
             .foregroundStyle(Color.wispOnSurface)
             .padding(.leading, 16)
@@ -119,7 +123,8 @@ extension BitesText {
         case .uploading(let part): "Posting your Bite... \(Int(part * 100))%"
         case .publishing: "Posting your Bite... 100%"
         case .live: "Your Bite is live."
-        case .failed(.upload(let problem)): problem.map(text) ?? "Your video didn't upload. Try again."
+        case .failed(.upload(let problem?)): text(problem)
+        case .failed(.upload(nil)): "Your video didn't upload. Try again."
         case .failed(.publishing): "Your video is uploaded, but your Bite wasn't published. Try again."
         case .failed(.signing): "Your Bite wasn't posted. Try again."
         }
