@@ -155,6 +155,7 @@ enum AccountDeletion {
         clearKeychain(pubkey: pubkey)
         sweepDefaults(pubkey: pubkey)
         removeSocialGraphFiles(pubkey: pubkey)
+        BiteShots.forget(pubkey)
         await DmStore.shared.deleteAllForOwner(pubkey)
         await GroupStore.shared.wipe(ownerPubkey: pubkey)
         await EventStore.shared.removeByAuthor(pubkey)

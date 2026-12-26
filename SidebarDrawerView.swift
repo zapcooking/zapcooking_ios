@@ -65,6 +65,8 @@ struct SidebarDrawerView: View {
     @State private var logsOutWhenClosed = false
     @State private var hasSavedMessages = true
     @State private var hasWalletPhrase = true
+    /// One that isn't live yet.
+    @State private var hasBite = false
     @State private var showQRSheet = false
     @State private var showStatusEditor = false
     @State private var statusDraft = ""
@@ -79,7 +81,8 @@ struct SidebarDrawerView: View {
         return .key
     }
     private var logoutText: String {
-        LogoutQuestion.text(for: logoutAccount, hasWalletPhrase: hasWalletPhrase, hasSavedMessages: hasSavedMessages)
+        let text = LogoutQuestion.text(for: logoutAccount, hasWalletPhrase: hasWalletPhrase, hasSavedMessages: hasSavedMessages)
+        return hasBite ? "\(BitesText.logout)\n\n\(text)" : text
     }
     private var displayName: String { profile?.displayString ?? truncatedPubkey }
     private var truncatedPubkey: String {
@@ -469,6 +472,7 @@ struct SidebarDrawerView: View {
         ) {
             Task {
                 hasWalletPhrase = LogoutQuestion.hasWalletPhrase(pubkey)
+                hasBite = BiteShots.isWaiting(in: BiteShots.folder(for: pubkey))
                 hasSavedMessages = await LogoutQuestion.hasSavedMessages(pubkey)
                 unsavedLogout = UnsavedLogout(unsavedMeals(keypair)) {
                     logsOutWhenClosed = true
