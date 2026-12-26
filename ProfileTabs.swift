@@ -526,6 +526,17 @@ struct GalleryTabView: View {
     }
 }
 
+/// In place of a covered post's picture. The tap opens the post, where Show is.
+private struct SensitiveTile: View {
+    var body: some View {
+        Color.wispSurfaceVariant
+            .overlay { Image(systemName: "eye.slash").font(.title3).foregroundStyle(Color.wispOnSurfaceVariant) }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(SensitivePosts.label)
+            .accessibilityAddTraits(.isButton)
+    }
+}
+
 private struct GalleryTile: View {
     let event: NostrEvent
     let firstUrl: String
@@ -535,18 +546,19 @@ private struct GalleryTile: View {
 
     var body: some View {
         let isVideo = [21, 22].contains(event.kind)
+        let covered = SensitivePosts.shared.isCovered(event)
 
         ZStack(alignment: .center) {
-            RetryingAsyncImage(
+            if covered { SensitiveTile() } else { RetryingAsyncImage(
                 url: URL(string: firstUrl),
                 content: { img in
                     img.resizable().scaledToFill()
                 },
                 loading: { Color.wispSurfaceVariant },
                 failure: { Color.wispSurfaceVariant }
-            )
+            ) }
 
-            if isVideo {
+            if isVideo, !covered {
                 Image(systemName: "play.circle.fill")
                     .font(.system(size: 32))
                     .foregroundStyle(.white.opacity(0.85))
@@ -615,15 +627,15 @@ private struct MediaTile: View {
 
     var body: some View {
         ZStack {
-            RetryingAsyncImage(
+            if item.isCovered { SensitiveTile() } else { RetryingAsyncImage(
                 url: URL(string: item.url),
                 content: { img in
                     img.resizable().scaledToFill()
                 },
                 loading: { Color.wispSurfaceVariant },
                 failure: { Color.wispSurfaceVariant }
-            )
-            if item.isVideo {
+            ) }
+            if item.isVideo, !item.isCovered {
                 Image(systemName: "play.circle.fill")
                     .font(.system(size: 24))
                     .foregroundStyle(.white.opacity(0.85))

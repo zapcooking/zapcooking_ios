@@ -19,6 +19,8 @@ struct ArticleView: View {
         NostrKey.isWatchOnly(pubkey: keypair.pubkey)
     }
 
+    private var isCovered: Bool { viewModel.article.map(SensitivePosts.shared.isCovered) ?? false }
+
     /// Article-declared NIP-30 emojis merged under the user's resolved packs —
     /// resolved packs win on collision, matching Android's
     /// `articleEmojiMap + resolvedEmojis`.
@@ -51,7 +53,7 @@ struct ArticleView: View {
     private var topBar: some View {
         HStack(spacing: 12) {
             BackChevronButton { dismiss() }
-            Text(viewModel.title ?? "Article")
+            Text((isCovered ? nil : viewModel.title) ?? "Article")
                 .font(AppFont.titleMedium)
                 .foregroundStyle(Color.wispOnSurface)
                 .lineLimit(1)
@@ -89,8 +91,10 @@ struct ArticleView: View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
                     header(article)
-                    ForEach(Array(viewModel.blocks.enumerated()), id: \.offset) { _, block in
-                        blockView(block, article: article)
+                    if !isCovered {
+                        ForEach(Array(viewModel.blocks.enumerated()), id: \.offset) { _, block in
+                            blockView(block, article: article)
+                        }
                     }
                     if !activeUserIsWatchOnly {
                         Divider()
@@ -117,52 +121,10 @@ struct ArticleView: View {
     @ViewBuilder
     private func header(_ article: NostrEvent) -> some View {
         VStack(alignment: .leading, spacing: 0) {
-            if let cover = viewModel.coverImage, let coverUrl = URL(string: cover) {
-                RetryingAsyncImage(
-                    url: coverUrl,
-                    content: { image in
-                        image
-                            .resizable()
-                            .scaledToFit()
-                            .clipShape(RoundedRectangle(cornerRadius: 12))
-                    },
-                    loading: {
-                        RoundedRectangle(cornerRadius: 12)
-                            .fill(Color.wispSurfaceVariant.opacity(0.4))
-                            .frame(height: 180)
-                            .overlay(ProgressView().controlSize(.small))
-                    },
-                    failure: { EmptyView() }
-                )
-                .padding(.top, 8)
-                Spacer().frame(height: 16)
-            }
-
-            ArticleInlineText(
-                text: viewModel.title ?? "Untitled",
-                emojiMap: emojiMap,
-                profiles: viewModel.profiles,
-                onProfileTap: { path.append(ProfileRoute(pubkey: $0)) },
-                onHashtagTap: { path.append(HashtagFeedRoute(tag: $0)) },
-                font: scaledUIFont(28, .semibold),
-                color: UIColor(Color.wispOnSurface)
-            )
-
-            // The author's own standfirst. Feeds already show it on the
-            // article card, so a reader who tapped in from one arrived at a
-            // page that had dropped the line that made them tap.
-            if let summary = viewModel.summary?.trimmingCharacters(in: .whitespacesAndNewlines),
-               !summary.isEmpty {
-                Spacer().frame(height: 10)
-                ArticleInlineText(
-                    text: summary,
-                    emojiMap: emojiMap,
-                    profiles: viewModel.profiles,
-                    onProfileTap: { path.append(ProfileRoute(pubkey: $0)) },
-                    onHashtagTap: { path.append(HashtagFeedRoute(tag: $0)) },
-                    font: scaledUIFont(17, .regular),
-                    color: UIColor(Color.wispOnSurfaceVariant)
-                )
+            if isCovered {
+                SensitiveCover(event: article).padding(.top, 8)
+            } else {
+                opening
             }
 
             Spacer().frame(height: 12)
@@ -236,6 +198,58 @@ struct ArticleView: View {
             Spacer().frame(height: 16)
         }
         .padding(.horizontal, 16)
+    }
+
+    /// The cover picture, title and standfirst.
+    @ViewBuilder
+    private var opening: some View {
+        if let cover = viewModel.coverImage, let coverUrl = URL(string: cover) {
+            RetryingAsyncImage(
+                url: coverUrl,
+                content: { image in
+                    image
+                        .resizable()
+                        .scaledToFit()
+                        .clipShape(RoundedRectangle(cornerRadius: 12))
+                },
+                loading: {
+                    RoundedRectangle(cornerRadius: 12)
+                        .fill(Color.wispSurfaceVariant.opacity(0.4))
+                        .frame(height: 180)
+                        .overlay(ProgressView().controlSize(.small))
+                },
+                failure: { EmptyView() }
+            )
+            .padding(.top, 8)
+            Spacer().frame(height: 16)
+        }
+
+        ArticleInlineText(
+            text: viewModel.title ?? "Untitled",
+            emojiMap: emojiMap,
+            profiles: viewModel.profiles,
+            onProfileTap: { path.append(ProfileRoute(pubkey: $0)) },
+            onHashtagTap: { path.append(HashtagFeedRoute(tag: $0)) },
+            font: scaledUIFont(28, .semibold),
+            color: UIColor(Color.wispOnSurface)
+        )
+
+        // The author's own standfirst. Feeds already show it on the
+        // article card, so a reader who tapped in from one arrived at a
+        // page that had dropped the line that made them tap.
+        if let summary = viewModel.summary?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !summary.isEmpty {
+            Spacer().frame(height: 10)
+            ArticleInlineText(
+                text: summary,
+                emojiMap: emojiMap,
+                profiles: viewModel.profiles,
+                onProfileTap: { path.append(ProfileRoute(pubkey: $0)) },
+                onHashtagTap: { path.append(HashtagFeedRoute(tag: $0)) },
+                font: scaledUIFont(17, .regular),
+                color: UIColor(Color.wispOnSurfaceVariant)
+            )
+        }
     }
 
     /// "MMM d, yyyy" — matches Android's `formatArticleDate`.
