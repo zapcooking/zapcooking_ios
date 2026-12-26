@@ -211,7 +211,13 @@ struct DeletingCover: ViewModifier {
             .allowsHitTesting(!isDeleting)
             .accessibilityHidden(isDeleting)
             .overlay {
-                if isDeleting { ProgressView("Deleting\u{2026}").controlSize(.large) }
+                if isDeleting {
+                    // Takes the taps itself: the lists open a post by a tap on the row around the card.
+                    ProgressView("Deleting\u{2026}").controlSize(.large)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .contentShape(Rectangle())
+                        .onTapGesture {}
+                }
             }
     }
 }
