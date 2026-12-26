@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import UIKit
 @testable import wisp
 
 /// What the camera screens go by. The camera itself needs a real phone.
@@ -308,6 +309,22 @@ struct BiteMakerTests {
         #expect(press.up(at: after(0.2)) == nil)
         #expect(press.down(at: after(5), .recording) == .end)
         #expect(press.up(at: after(5.1)) == nil)
+    }
+
+    /// The screen hears that the finger is gone after it was lifted, and hears of every move.
+    @Test func aMovingFingerCountsOnce_andOneThatWasLiftedIsntTakenAway() {
+        var press = BitePress()
+        #expect(press.down(at: after(0), .ready) == .start)
+        #expect(press.down(at: after(0.05), .recording) == nil)
+        #expect(press.up(at: after(0.1)) == nil)
+        #expect(press.lost() == nil)
+        #expect(press.down(at: after(5), .recording) == .end)
+        #expect(press.down(at: after(5.1), .waiting) == nil)
+        #expect(press.ready() == nil)
+        #expect(press.down(at: after(5.2), .ready) == nil)
+        #expect(press.up(at: after(5.3)) == nil)
+        #expect(press.lost() == nil)
+        #expect(press.down(at: after(6), .ready) == .start)
     }
 
     @Test func aTouchTheSystemTookEndsTheShot() {
