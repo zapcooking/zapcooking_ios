@@ -31,6 +31,15 @@
 				<string>35F9.1</string>
 			</array>
 		</dict>
+		<!-- Whether there is room to write a new Bite: BiteMaker. -->
+		<dict>
+			<key>NSPrivacyAccessedAPIType</key>
+			<string>NSPrivacyAccessedAPICategoryDiskSpace</string>
+			<key>NSPrivacyAccessedAPITypeReasons</key>
+			<array>
+				<string>E174.1</string>
+			</array>
+		</dict>
 	</array>
 </dict>
 </plist>
