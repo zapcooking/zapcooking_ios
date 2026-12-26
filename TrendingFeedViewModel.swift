@@ -26,6 +26,7 @@ final class TrendingFeedViewModel {
 
     @ObservationIgnored private var hideObserved = false
     @ObservationIgnored private var hideObserver: NSObjectProtocol?
+    @ObservationIgnored private var deletedPosts: DeletedPosts?
     @ObservationIgnored private var loadTask: Task<Void, Never>?
     @ObservationIgnored private var profileUpdatesTask: Task<Void, Never>?
     @ObservationIgnored private var sweepSourceId: UUID?
@@ -72,6 +73,7 @@ final class TrendingFeedViewModel {
     func start() async {
         ensureProfileUpdatesSubscription()
         observeContentHidden()
+        deletedPosts = DeletedPosts { [weak self] isDeleted in self?.events.removeAll(where: isDeleted) }
         guard events.isEmpty && users.isEmpty else { return }
         await load()
     }

@@ -10,9 +10,27 @@ import SwiftUI
 /// (so those relays can drop their copy).
 extension Notification.Name {
     /// Posted by `DeletionSender` after the user's kind 5 is published and
-    /// recorded in `DeletionTracker`. `userInfo["eventIds"]` names the posts.
-    /// Surfaces that pin the user's own posts (Fresh) drop them at once.
+    /// recorded in `DeletionTracker`. `userInfo["eventIds"]` names the posts and
+    /// `userInfo["author"]` who asked. Lists drop them at once, see `DeletedPosts`.
     static let eventDeletionRecorded = Notification.Name("WispEventDeletionRecorded")
+}
+
+/// Tells a list which posts to drop once a relay has taken their deletion, for as long as the
+/// list keeps this. Only the author's own request counts, also for the post inside a repost.
+nonisolated final class DeletedPosts {
+    private let observer: NSObjectProtocol
+
+    init(_ drop: @escaping @MainActor @Sendable (_ isDeleted: (NostrEvent) -> Bool) -> Void) {
+        observer = NotificationCenter.default.addObserver(forName: .eventDeletionRecorded, object: nil, queue: .main) { note in
+            let ids = Set(note.userInfo?["eventIds"] as? [String] ?? [])
+            guard !ids.isEmpty, let author = note.userInfo?["author"] as? String else { return }
+            MainActor.assumeIsolated {
+                drop { FeedViewModel.matchesDeletion(feedEvent: $0, deletedIds: ids, deletionAuthor: author) }
+            }
+        }
+    }
+
+    deinit { NotificationCenter.default.removeObserver(observer) }
 }
 
 @MainActor
@@ -20,7 +38,7 @@ extension Notification.Name {
 final class DeletionSender {
     private static func announce(_ deletion: NostrEvent) {
         let ids = deletion.tags.filter { $0.count >= 2 && $0[0] == "e" }.map { $0[1] }
-        NotificationCenter.default.post(name: .eventDeletionRecorded, object: nil, userInfo: ["eventIds": ids])
+        NotificationCenter.default.post(name: .eventDeletionRecorded, object: nil, userInfo: ["eventIds": ids, "author": deletion.pubkey])
     }
 
     static let shared = DeletionSender()

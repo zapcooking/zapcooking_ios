@@ -308,10 +308,10 @@ final class FeedViewModel {
             forName: .eventDeletionRecorded, object: nil, queue: .main
         ) { [weak self] note in
             let eventIds = Set(note.userInfo?["eventIds"] as? [String] ?? [])
-            guard !eventIds.isEmpty else { return }
+            guard !eventIds.isEmpty, let author = note.userInfo?["author"] as? String else { return }
             MainActor.assumeIsolated {
                 guard let self else { return }
-                self.evictDeleted(ids: eventIds, author: nil)
+                self.evictDeleted(ids: eventIds, author: author)
             }
         }
     }

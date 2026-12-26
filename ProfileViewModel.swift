@@ -116,6 +116,7 @@ final class ProfileViewModel {
     @ObservationIgnored private var safetyObserver: NSObjectProtocol?
     @ObservationIgnored private var followsObserver: NSObjectProtocol?
     @ObservationIgnored private var hideObserver: NSObjectProtocol?
+    @ObservationIgnored private var deletedPosts: DeletedPosts?
 
     private static let indexerRelays = RelayDefaults.indexers
 
@@ -163,6 +164,17 @@ final class ProfileViewModel {
         // Registered here rather than in `start()` so a block or report made
         // while the first load is in flight still lands.
         observeContentHidden()
+        deletedPosts = DeletedPosts { [weak self] isDeleted in self?.drop(isDeleted) }
+    }
+
+    /// From every tab, and from what is about to be added to one.
+    private func drop(_ isDeleted: (NostrEvent) -> Bool) {
+        for list in [
+            \.rootNotes, \.replies, \.sortedNotes, \.sortedReplies, \.galleryPosts, \.comments, \.conversationNotes,
+            \.notesPending, \.repliesPending, \.galleryPending, \.commentsPending,
+        ] as [ReferenceWritableKeyPath<ProfileViewModel, [NostrEvent]>] {
+            self[keyPath: list].removeAll(where: isDeleted)
+        }
     }
 
     private func observeContentHidden() {

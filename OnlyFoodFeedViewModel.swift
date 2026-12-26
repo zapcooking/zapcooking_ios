@@ -97,6 +97,7 @@ final class OnlyFoodFeedViewModel {
     @ObservationIgnored private var profileUpdatesTask: Task<Void, Never>?
     @ObservationIgnored private var sweepSourceId: UUID?
     @ObservationIgnored private var hideObserver: NSObjectProtocol?
+    @ObservationIgnored private var deletedPosts: DeletedPosts?
     @ObservationIgnored private var publishObserver: NSObjectProtocol?
     @ObservationIgnored private var wotObserver: NSObjectProtocol?
 
@@ -214,6 +215,7 @@ final class OnlyFoodFeedViewModel {
         started = true
         ensureProfileUpdatesSubscription()
         observeContentHidden()
+        deletedPosts = DeletedPosts { [weak self] isDeleted in self?.drop(isDeleted) }
         observeOwnPublishes()
         observeWotToggle()
         if !state.loaded {
@@ -437,7 +439,7 @@ final class OnlyFoodFeedViewModel {
     ///   is inserted, sorted by the REPOST's `created_at`, and only when it
     ///   is not a reply.
     private func ingest(_ event: NostrEvent, into state: OnlyFoodCacheState, outcome: inout IngestOutcome) {
-        guard FoodHashtags.hasFoodTag(event) else { return }
+        guard FoodHashtags.hasFoodTag(event), !Self.isRetracted(event) else { return }
         switch event.kind {
         case 1:
             guard state.seen[event.id] == nil else { return }
@@ -454,7 +456,7 @@ final class OnlyFoodFeedViewModel {
         case 6:
             guard state.seenRepostIds.insert(event.id).inserted else { return }
             let (decision, inner) = filter.decideRepost(event)
-            guard accept(decision), let inner else { return }
+            guard accept(decision), let inner, !Self.isRetracted(inner) else { return }
             var authors = state.repostAuthors[inner.id] ?? []
             if !authors.contains(event.pubkey) { authors.append(event.pubkey) }
             state.repostAuthors[inner.id] = authors
@@ -540,6 +542,20 @@ final class OnlyFoodFeedViewModel {
                 self?.dropHidden(eventIds: eventIds, pubkeys: pubkeys)
             }
         }
+    }
+
+    private func drop(_ isDeleted: (NostrEvent) -> Bool) {
+        let gone = state.seen.values.filter(isDeleted).map(\.id)
+        guard !gone.isEmpty else { return }
+        for id in gone { state.seen[id] = nil }
+        state.ordered.removeAll { gone.contains($0.id) }
+        state.placedIds.subtract(gone)
+        emitNotes()
+    }
+
+    /// Deleted by its author. Relays may keep a copy and send it again.
+    private static func isRetracted(_ event: NostrEvent) -> Bool {
+        DeletionTracker.shared.isDeleted(eventId: event.id, author: event.pubkey)
     }
 
     private func dropHidden(eventIds: Set<String>, pubkeys: Set<String>) {

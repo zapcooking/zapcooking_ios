@@ -57,6 +57,7 @@ final class SearchViewModel {
     @ObservationIgnored private let profileRepo = ProfileRepository.shared
     @ObservationIgnored private var hideObserved = false
     @ObservationIgnored private var hideObserver: NSObjectProtocol?
+    @ObservationIgnored private var deletedPosts: DeletedPosts?
     @ObservationIgnored private var debounceTask: Task<Void, Never>?
     @ObservationIgnored private var searchTask: Task<Void, Never>?
     @ObservationIgnored private var authorDebounceTask: Task<Void, Never>?
@@ -100,6 +101,7 @@ final class SearchViewModel {
     func start() {
         loadPreferences()
         observeContentHidden()
+        deletedPosts = DeletedPosts { [weak self] isDeleted in self?.notes.removeAll(where: isDeleted) }
         if profileUpdatesTask == nil {
             profileUpdatesTask = Task { @MainActor [weak self] in
                 for await pk in MissingProfileWatcher.shared.updates {
@@ -145,6 +147,7 @@ final class SearchViewModel {
         if let hideObserver { NotificationCenter.default.removeObserver(hideObserver) }
         hideObserver = nil
         hideObserved = false
+        deletedPosts = nil
     }
 
     deinit {
