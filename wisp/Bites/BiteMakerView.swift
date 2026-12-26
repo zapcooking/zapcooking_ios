@@ -138,11 +138,11 @@ private struct BiteCameraView: View {
                     .aspectRatio(9 / 16, contentMode: .fit)
                     .clipShape(RoundedRectangle(cornerRadius: 12))
                     .accessibilityHidden(true)
+                    .overlay(alignment: .top) { notes }
                 // Away from the screen the camera is taken as well, by the system.
                 if phase == .active, let problem { notice(problem) }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .overlay(alignment: .top) { notes }
             controls
         }
         .padding(12)
@@ -271,10 +271,12 @@ private struct BiteRecordButton: View {
         .contentShape(Circle())
         .gesture(DragGesture(minimumDistance: 0)
             .updating($isDown) { _, isDown, _ in isDown = true }
+            // Not by `isDown`: after a very quick tap that changes only once the finger is up again.
+            .onChanged { _ in act(press.down(at: .now, button)) }
             .onEnded { _ in act(press.up(at: .now)) })
         .onChange(of: isDown) { _, isDown in
             // Not up: taken away. After an ordinary end there's nothing left to do.
-            act(isDown ? press.down(at: .now, button) : press.lost())
+            if !isDown { act(press.lost()) }
         }
         // The finger may have been down since before the last shot was saved.
         .onChange(of: button) { _, button in if button == .ready { act(press.ready()) } }

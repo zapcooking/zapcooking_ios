@@ -369,9 +369,13 @@ struct BitePress {
     /// The finger is down since then, unless it only ended a shot.
     private var since: Date?
     private var started = false
+    private var isDown = false
 
+    /// Also told each time the finger moves. Only the first time counts.
     mutating func down(at now: Date, _ button: Button) -> Act? {
-        guard since == nil, button != .recording else { return since == nil ? .end : nil }
+        guard !isDown else { return nil }
+        isDown = true
+        if button == .recording { return .end }
         since = now
         started = button == .ready
         return started ? .start : nil
@@ -385,6 +389,7 @@ struct BitePress {
     }
 
     mutating func up(at now: Date) -> Act? {
+        isDown = false
         guard let since else { return nil }
         self.since = nil
         return !started || now.timeIntervalSince(since) < Self.tap ? nil : .end
@@ -392,6 +397,7 @@ struct BitePress {
 
     /// The system took the touch away, for a call or a swipe from the edge.
     mutating func lost() -> Act? {
+        isDown = false
         guard since != nil else { return nil }
         since = nil
         return started ? .end : nil
