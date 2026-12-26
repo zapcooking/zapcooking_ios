@@ -424,11 +424,7 @@ final class FeedViewModel {
             let pubkeys = Set(note.userInfo?[ContentHideKey.pubkeys] as? [String] ?? [])
             Task { @MainActor [weak self] in
                 guard let self else { return }
-                self.events.removeAll {
-                    eventIds.contains($0.id)
-                    || pubkeys.contains($0.pubkey)
-                    || ($0.repostInnerPubkey.map { pubkeys.contains($0) } ?? false)
-                }
+                self.events = self.events.removingHidden(eventIds: eventIds, pubkeys: pubkeys)
             }
         }
 
