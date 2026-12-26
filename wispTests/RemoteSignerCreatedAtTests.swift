@@ -58,13 +58,12 @@ struct RemoteSignerCreatedAtTests {
         let pub = Hex.encode(try Schnorr.xonlyPubkey(privkey32: priv))
         let fake = FakeRemoteSigner(privkey: priv, pubkey: pub, createdAtShift: createdAtShift)
         let defaults = UserDefaults.standard
-        let saved = defaults.stringArray(forKey: Self.sessionListKey)
-        defaults.set((saved ?? []) + [pub], forKey: Self.sessionListKey)
+        defaults.set((defaults.stringArray(forKey: Self.sessionListKey) ?? []) + [pub], forKey: Self.sessionListKey)
         Signer.remoteSigningOverrides[pub] = fake
         defer {
             Signer.remoteSigningOverrides[pub] = nil
-            if let saved { defaults.set(saved, forKey: Self.sessionListKey) }
-            else { defaults.removeObject(forKey: Self.sessionListKey) }
+            let rest = (defaults.stringArray(forKey: Self.sessionListKey) ?? []).filter { $0 != pub }
+            if rest.isEmpty { defaults.removeObject(forKey: Self.sessionListKey) } else { defaults.set(rest, forKey: Self.sessionListKey) }
         }
         let keypair = Keypair(privkey: "", pubkey: pub)
         #expect(keypair.isRemote)
@@ -106,7 +105,8 @@ struct RemoteSignerCreatedAtTests {
     /// relay I/O, so this stays hermetic.
     @Test func refusalReadsAsItsDescriptionInTheMediaServersStatus() async throws {
         try await withRemoteAccount(createdAtShift: 7) { keypair, _ in
-            let vm = MediaServersViewModel(pubkey: keypair.pubkey)
+            let vm = MediaServersViewModel(pubkey: keypair.pubkey, read: { _ in .noList })
+            await vm.load()
             await vm.publish(keypair: keypair)
             #expect(vm.publishState == .failed("Signing failed: Malformed signer response"))
         }

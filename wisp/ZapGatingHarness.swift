@@ -12,6 +12,8 @@ import SwiftUI
 ///
 /// The Fresh fixtures harness can't serve this: it creates a watch-only
 /// account, and watch-only hides the whole action bar.
+///
+/// The second card has counts, for `PostButtonNamesUITests`.
 @MainActor
 struct ZapGatingHarness: View {
     private let withAddress: NostrEvent?
@@ -61,7 +63,7 @@ struct ZapGatingHarness: View {
                     Divider().overlay(Color.wispSurfaceVariant.opacity(0.3))
                 }
                 if let withoutAddress {
-                    card(withoutAddress)
+                    card(withoutAddress, engagement: EngagementCounts(replies: 2, reactions: 3, reposts: 1))
                 }
             }
             .frame(maxWidth: FreshFeedLayout.maxContentWidth)
@@ -71,12 +73,12 @@ struct ZapGatingHarness: View {
         .environment(AppSettings.shared)
     }
 
-    private func card(_ event: NostrEvent) -> some View {
+    private func card(_ event: NostrEvent, engagement: EngagementCounts? = nil) -> some View {
         PostCardView(
             event: event,
             profile: profiles[event.pubkey],
             profiles: profiles,
-            engagement: nil,
+            engagement: engagement,
             onProfileTap: { _ in },
             onNoteTap: { _ in },
             onHashtagTap: { _ in }

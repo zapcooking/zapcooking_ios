@@ -340,6 +340,7 @@ struct VideoView: View {
             Image(systemName: "ellipsis")
                 .font(.system(size: 16, weight: .semibold))
                 .foregroundStyle(Color.wispOnSurface)
+                .accessibilityLabel(ActionRowName.moreOptions.spoken())
         }
     }
 
