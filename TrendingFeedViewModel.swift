@@ -26,13 +26,20 @@ final class TrendingFeedViewModel {
 
     @ObservationIgnored private var hideObserved = false
     @ObservationIgnored private var hideObserver: NSObjectProtocol?
+    @ObservationIgnored private var deletedPosts: DeletedPosts?
     @ObservationIgnored private var loadTask: Task<Void, Never>?
     @ObservationIgnored private var profileUpdatesTask: Task<Void, Never>?
     @ObservationIgnored private var sweepSourceId: UUID?
     @ObservationIgnored private let profileRepo = ProfileRepository.shared
 
-    init(keypair: Keypair) {
+    @ObservationIgnored private let query: AskRelays
+
+    init(
+        keypair: Keypair,
+        query: @escaping AskRelays = { await RelayPool.query(relays: $0, filter: $1, timeout: $2) }
+    ) {
         self.keypair = keypair
+        self.query = query
     }
 
     deinit {
@@ -72,6 +79,7 @@ final class TrendingFeedViewModel {
     func start() async {
         ensureProfileUpdatesSubscription()
         observeContentHidden()
+        deletedPosts = DeletedPosts { [weak self] isDeleted in self?.events.removeAll(where: isDeleted) }
         guard events.isEmpty && users.isEmpty else { return }
         await load()
     }
@@ -161,11 +169,7 @@ final class TrendingFeedViewModel {
             limit: 100
         )
 
-        let results = await RelayPool.query(
-            relays: [url],
-            filter: filter,
-            timeout: 12
-        )
+        let results = await query([url], filter, 12)
         guard !Task.isCancelled else { return }
         // Bail out if the user changed mode/metric/timeframe while the query was in flight.
         guard self.mode == .notes, self.metric == metric, self.timeframe == timeframe else { return }
@@ -173,7 +177,7 @@ final class TrendingFeedViewModel {
         // Preserve the relay's delivery order (which encodes the ranking) — do not
         // re-sort by createdAt the way the follow feed does.
         var seen = Set<String>()
-        let ordered = results.filter { seen.insert($0.id).inserted }
+        let ordered = results.filter { seen.insert($0.id).inserted && !DeletedPosts.wasDeleted($0) }
         events = ordered
 
         if results.isEmpty {

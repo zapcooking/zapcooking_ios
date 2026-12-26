@@ -374,6 +374,11 @@ enum RelayPool {
 
 // MARK: - RelayQuery
 
+/// `RelayPool.query`, replaceable in tests.
+typealias AskRelays = @MainActor @Sendable (
+    _ relays: [String], _ filter: NostrFilter, _ timeout: TimeInterval
+) async -> [NostrEvent]
+
 /// Outcome of `RelayPool.queryReportingAuth`.
 nonisolated struct RelayQueryOutcome: Sendable {
     var events: [NostrEvent]

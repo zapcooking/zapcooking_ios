@@ -313,10 +313,10 @@ final class FeedViewModel {
             forName: .eventDeletionRecorded, object: nil, queue: .main
         ) { [weak self] note in
             let eventIds = Set(note.userInfo?["eventIds"] as? [String] ?? [])
-            guard !eventIds.isEmpty else { return }
+            guard !eventIds.isEmpty, let author = note.userInfo?["author"] as? String else { return }
             MainActor.assumeIsolated {
                 guard let self else { return }
-                self.evictDeleted(ids: eventIds, author: nil)
+                self.evictDeleted(ids: eventIds, author: author)
             }
         }
     }
@@ -370,7 +370,7 @@ final class FeedViewModel {
 
     /// Extract the wrapped event's `(id, pubkey)` from a kind-6 repost —
     /// prefers embedded JSON content and falls back to `e` / `p` tags.
-    private nonisolated static func repostInnerIdentity(_ event: NostrEvent) -> (id: String?, pubkey: String?) {
+    nonisolated static func repostInnerIdentity(_ event: NostrEvent) -> (id: String?, pubkey: String?) {
         if !event.content.isEmpty,
            let data = event.content.data(using: .utf8),
            let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {

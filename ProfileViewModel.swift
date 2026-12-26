@@ -116,6 +116,8 @@ final class ProfileViewModel {
     @ObservationIgnored private var safetyObserver: NSObjectProtocol?
     @ObservationIgnored private var followsObserver: NSObjectProtocol?
     @ObservationIgnored private var hideObserver: NSObjectProtocol?
+    @ObservationIgnored private var deletedPosts: DeletedPosts?
+    @ObservationIgnored private let query: AskRelays
 
     private static let indexerRelays = RelayDefaults.indexers
 
@@ -124,7 +126,12 @@ final class ProfileViewModel {
     static var harnessFollowsYou = false
     #endif
 
-    init(pubkey: String, activeUserPubkey: String) {
+    /// `query`: what the shared conversation asks.
+    init(
+        pubkey: String, activeUserPubkey: String,
+        query: @escaping AskRelays = { await RelayPool.query(relays: $0, filter: $1, timeout: $2) }
+    ) {
+        self.query = query
         self.pubkey = pubkey
         self.activeUserPubkey = activeUserPubkey
         #if DEBUG
@@ -163,6 +170,17 @@ final class ProfileViewModel {
         // Registered here rather than in `start()` so a block or report made
         // while the first load is in flight still lands.
         observeContentHidden()
+        deletedPosts = DeletedPosts { [weak self] isDeleted in self?.drop(isDeleted) }
+    }
+
+    /// From every tab, and from what is about to be added to one.
+    private func drop(_ isDeleted: (NostrEvent) -> Bool) {
+        for list in [
+            \.rootNotes, \.replies, \.sortedNotes, \.sortedReplies, \.galleryPosts, \.comments, \.conversationNotes,
+            \.notesPending, \.repliesPending, \.galleryPending, \.commentsPending,
+        ] as [ReferenceWritableKeyPath<ProfileViewModel, [NostrEvent]>] {
+            self[keyPath: list].removeAll(where: isDeleted)
+        }
     }
 
     private func observeContentHidden() {
@@ -947,16 +965,16 @@ final class ProfileViewModel {
         let mine = NostrFilter(kinds: [1], authors: [activeUserPubkey], pTags: [pubkey], limit: 100)
 
         var collected: [NostrEvent] = []
-        await withTaskGroup(of: [NostrEvent].self) { group in
-            group.addTask { await RelayPool.query(relays: relays, filter: theirs, timeout: 12) }
-            group.addTask { await RelayPool.query(relays: relays, filter: mine, timeout: 12) }
+        await withTaskGroup(of: [NostrEvent].self) { [query = self.query] group in
+            group.addTask { await query(relays, theirs, 12) }
+            group.addTask { await query(relays, mine, 12) }
             for await batch in group {
                 collected.append(contentsOf: batch)
             }
         }
 
         var byId: [String: NostrEvent] = [:]
-        for event in collected where event.kind == 1 {
+        for event in collected where event.kind == 1 && !DeletedPosts.wasDeleted(event) {
             byId[event.id] = event
         }
         conversationNotes = byId.values.sorted { $0.createdAt > $1.createdAt }
