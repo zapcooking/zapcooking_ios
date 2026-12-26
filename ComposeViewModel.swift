@@ -853,6 +853,26 @@ final class ComposeViewModel {
         scheduleLocalAutosave()
     }
 
+    // MARK: - Tracking-tag removal offer
+
+    /// Tracked URLs currently in the editor text, derived live so pastes,
+    /// restored drafts, share-extension seeds, and edits stay in step without
+    /// ever rewriting text automatically.
+    var trackedUrls: [TrackedUrlMatch] {
+        UrlTrackingCleaner.findTrackedUrls(in: content)
+    }
+
+    /// Strips tracking query parameters from every tracked URL in `content`.
+    /// This is the only place tracking parameters are removed — never invoked
+    /// automatically on paste, draft restore, or publish.
+    func removeTrackingTags() {
+        let cleaned = UrlTrackingCleaner.cleanAllTrackedUrls(in: content)
+        guard cleaned != content else { return }
+        content = cleaned
+        dismissedOfferUrls.formIntersection(Set(AttachmentModel.attachableUrlCandidates(content)))
+        recomputeHashtags()
+    }
+
     // MARK: - Paste-attach offers
 
     /// Offers derive live from the editor text, so consuming (or editing

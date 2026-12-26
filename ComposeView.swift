@@ -416,6 +416,11 @@ struct ComposeView: View {
             }
         }
 
+        let trackedCount = viewModel.trackedUrls.count
+        if trackedCount > 0 {
+            trackingOfferRow(count: trackedCount)
+        }
+
         // Android order (ComposeScreen): paste-attach offers, then the
         // attachment strip + drawer, all between the editor and the
         // actions row.
@@ -914,6 +919,43 @@ struct ComposeView: View {
             if let id = reorder?.id, !ids.contains(id) { reorder = nil }
         }
         .onDisappear { reorder = nil }
+    }
+
+    /// Offer to strip tracking query parameters from links in the editor.
+    /// Quiet full-width ghost button matching Sidecar's `.track-row` /
+    /// `.track-clean`: hidden until tracked links exist, one tap strips every
+    /// tracked link without asking twice, and never rewrites text automatically.
+    private func trackingOfferRow(count: Int) -> some View {
+        let label = UrlTrackingCleaner.offerLabel(count: count)
+        return Button {
+            viewModel.removeTrackingTags()
+        } label: {
+            HStack(spacing: 10) {
+                Image(systemName: "eye.slash")
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(.secondary)
+                Text(label)
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(Color.wispOnSurface)
+                    .lineLimit(1)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 11)
+            .background(
+                RoundedRectangle(cornerRadius: 8)
+                    .fill(Color.wispSurfaceVariant.opacity(0.35))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 8)
+                    .stroke(Color.wispOutline.opacity(0.35), lineWidth: 1)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
+        .accessibilityIdentifier("compose-remove-tracking")
+        .padding(.horizontal, 12)
     }
 
     /// One paste-attach offer, matching Android's row: a full-width
