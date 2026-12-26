@@ -2030,7 +2030,9 @@ struct PostCardView: View {
         Task {
             do {
                 guard try await DeletionSender.shared.delete(target, keypair: keypair) else { return }
-                actionAlert = ActionAlert(title: "Delete request sent", message: "Relays may take a moment to honor it.")
+                // Not an alert: that belongs to this card, which has left its list by now.
+                SuccessToast.shared.show("Delete request sent")
+                AccessibilityNotification.Announcement("Delete request sent").post()
             } catch DeletionSender.SendError.unchecked {
                 actionAlert = ActionAlert(title: "Delete failed", message: "This post couldn\u{2019}t be checked, so nothing was deleted.")
             } catch {

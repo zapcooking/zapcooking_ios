@@ -306,9 +306,10 @@ struct DeletedPostsLeaveListsTests {
                 persistEvents: { _ in }
             ))
 
+            // First: the others keep what they read on the phone, and this one looks there first.
+            await saved.start()
             await trending.start()
             await conversation.loadTab(.conversation)
-            await saved.start()
             await people.start()
             await polls.loadMine()
             await polls.loadVoted()

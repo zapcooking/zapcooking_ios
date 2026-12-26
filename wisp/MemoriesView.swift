@@ -70,6 +70,8 @@ struct MemoriesView: View {
                 }
             }
         }
+        // The feed's own pill is behind this sheet.
+        .overlay(SuccessToastOverlay())
         .task {
             await viewModel.load()
             profiles = await ProfileRepository.shared.ensure([pubkey])
