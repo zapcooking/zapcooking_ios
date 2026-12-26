@@ -38,9 +38,12 @@ struct BlockInstantHideTests {
 
     /// A bound, keyless account, torn down with its UserDefaults keys.
     private func isolated(_ body: () async throws -> Void) async rethrows {
+        await waitForAppSafetyState()
         let pk = "block-hide-test-\(UUID().uuidString)"
         MuteRepository.shared.bind(activePubkey: pk, privkey32: nil)
         ReportedContent.shared.bind(activePubkey: pk)
+        await finishFilterRebuilds()
+        SafetyFilter.shared.install(.empty)
         defer {
             MuteRepository.shared.blockRecorder = nil
             MuteRepository.shared.unbind()
@@ -147,10 +150,6 @@ struct BlockInstantHideTests {
     /// Blocked while the posts wait behind "new posts".
     @Test func homeFeed_dropsBlockedAuthorsWaitingPosts() async {
         await isolated {
-            // A rebuild left over from the test before could still replace the
-            // filter's state. They end in order, so these come after it.
-            for _ in 0..<3 { await SafetyFilter.shared.rebuildSnapshot() }
-            SafetyFilter.shared.install(.empty)
             let bobs = note("bob-1", by: bob)
             let vm = await feedHolding([note("alice-1", by: alice), bobs, repost("rp", by: alice, of: bobs)])
             MuteRepository.shared.blockUser(bob, context: .profile)

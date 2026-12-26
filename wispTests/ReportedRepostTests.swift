@@ -10,10 +10,15 @@ import Testing
 @MainActor
 struct ReportedRepostTests {
 
-    private let me = String(repeating: "a", count: 64)
-    private let alice = String(repeating: "b", count: 64)
-    private let bob = String(repeating: "c", count: 64)
-    private let carol = String(repeating: "d", count: 64)
+    private let me = Self.person()
+    private let alice = Self.person()
+    private let bob = Self.person()
+    private let carol = Self.person()
+
+    /// New for every test, so nothing saved on the simulator is about them.
+    private static func person() -> String {
+        (0..<32).map { _ in String(format: "%02x", Int.random(in: 0...255)) }.joined()
+    }
 
     private func note(_ id: String, by author: String, kind: Int = 1,
                       tags: [[String]] = [["t", "foodstr"]], content: String = "yummy") -> NostrEvent {
@@ -53,11 +58,10 @@ struct ReportedRepostTests {
     }
 
     private func isolated(_ body: (_ account: String) async throws -> Void) async rethrows {
+        await waitForAppSafetyState()
         let pk = "reported-repost-test-\(UUID().uuidString)"
         ReportedContent.shared.bind(activePubkey: pk)
-        // A rebuild left over from the test before could still replace the
-        // filter's state. They end in order, so these come after it.
-        for _ in 0..<3 { await SafetyFilter.shared.rebuildSnapshot() }
+        await finishFilterRebuilds()
         SafetyFilter.shared.install(.empty)
         defer {
             ReportedContent.shared.unbind()
