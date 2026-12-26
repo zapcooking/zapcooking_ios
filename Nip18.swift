@@ -62,6 +62,12 @@ nonisolated enum Nip18 {
         return tags
     }
 
+    /// The post a repost carries in its content. Nil for anything else, and for a repost that only
+    /// names the post in its tags.
+    static func repostedEvent(in event: NostrEvent) -> NostrEvent? {
+        event.kind == 6 || event.kind == 16 ? NostrEvent.fromJSON(event.content) : nil
+    }
+
     /// NIP-01 addressable range: replaced by `kind:pubkey:d`, so the event id
     /// changes on every edit.
     static func isAddressable(kind: Int) -> Bool { (30000...39999).contains(kind) }

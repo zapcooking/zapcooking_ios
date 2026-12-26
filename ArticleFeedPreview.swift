@@ -45,9 +45,10 @@ struct ArticleFeedPreview: View {
     }
 
     private var card: some View {
-        let title = firstTag("title")
-        let summary = firstTag("summary")
-        let image = firstTag("image")
+        let covered = SensitivePosts.shared.isCovered(event)
+        let title = covered ? SensitivePosts.label : firstTag("title")
+        let summary = covered ? nil : firstTag("summary")
+        let image = covered ? nil : firstTag("image")
 
         return VStack(alignment: .leading, spacing: 0) {
             if let image, let imageUrl = URL(string: image) {

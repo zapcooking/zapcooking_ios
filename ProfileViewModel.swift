@@ -995,15 +995,16 @@ final class ProfileViewModel {
             } else {
                 target = event
             }
+            let covered = SensitivePosts.shared.isCovered(target)
             for seg in ContentParser.parse(content: target.content, tags: target.tags) {
                 switch seg {
                 case .image(let m), .unknownMedia(let m):
                     if seen.insert(m.url).inserted {
-                        items.append(MediaItem(url: m.url, isVideo: false, sourceEventId: target.id))
+                        items.append(MediaItem(url: m.url, isVideo: false, sourceEventId: target.id, isCovered: covered))
                     }
                 case .video(let m):
                     if seen.insert(m.url).inserted {
-                        items.append(MediaItem(url: m.url, isVideo: true, sourceEventId: target.id))
+                        items.append(MediaItem(url: m.url, isVideo: true, sourceEventId: target.id, isCovered: covered))
                     }
                 default: break
                 }
@@ -1179,6 +1180,7 @@ struct MediaItem: Hashable {
     let url: String
     let isVideo: Bool
     let sourceEventId: String
+    let isCovered: Bool
 }
 
 struct SimpleGroup: Hashable {

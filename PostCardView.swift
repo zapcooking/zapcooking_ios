@@ -240,6 +240,7 @@ struct PostCardView: View {
         let target = resolveRepost().event
         return !isPrivate
             && target.kind == 1
+            && !SensitivePosts.shared.isCovered(target)
             && NoteReviewTrigger.isEligible(noteContent: target.content)
     }
 
@@ -347,6 +348,7 @@ struct PostCardView: View {
         // action bar, and any reply-context row are all suppressed in this
         // state — the placeholder under the banner stands in for the body.
         let isUnresolvedRepost = event.kind == 6 && displayEvent.id == event.id
+        let isCovered = SensitivePosts.shared.isCovered(displayEvent)
 
         VStack(alignment: .leading, spacing: 0) {
             if resolved.isRepost {
@@ -482,18 +484,22 @@ struct PostCardView: View {
                 // Polls and the top-zapper pill stay out of compact mode
                 // intentionally — those would crowd the slim ancestor row.
                 VStack(alignment: .leading, spacing: 8) {
-                    RichContentView(
-                        content: displayEvent.content,
-                        tags: displayEvent.tags,
-                        profiles: profiles,
-                        authorPubkey: displayEvent.pubkey,
-                        eventId: isPrivate ? nil : displayEvent.id,
-                        onProfileTap: onProfileTap,
-                        onNoteTap: onNoteTap,
-                        onHashtagTap: onHashtagTap,
-                        onPlainTextTap: { onNoteTap?(displayEvent.id) },
-                        linksEnabled: true
-                    )
+                    if isCovered {
+                        SensitiveCover(event: displayEvent)
+                    } else {
+                        RichContentView(
+                            content: displayEvent.content,
+                            tags: displayEvent.tags,
+                            profiles: profiles,
+                            authorPubkey: displayEvent.pubkey,
+                            eventId: isPrivate ? nil : displayEvent.id,
+                            onProfileTap: onProfileTap,
+                            onNoteTap: onNoteTap,
+                            onHashtagTap: onHashtagTap,
+                            onPlainTextTap: { onNoteTap?(displayEvent.id) },
+                            linksEnabled: true
+                        )
+                    }
 
                     if !activeUserIsWatchOnly { actionBar }
 
@@ -507,7 +513,7 @@ struct PostCardView: View {
                             tags: displayEvent.tags,
                             createdAt: displayEvent.createdAt,
                             kind: displayEvent.kind,
-                            pollEvent: (displayEvent.kind == Nip88.kindPoll || displayEvent.kind == Nip69.kindZapPoll) ? displayEvent : nil,
+                            pollEvent: !isCovered && (displayEvent.kind == Nip88.kindPoll || displayEvent.kind == Nip69.kindZapPoll) ? displayEvent : nil,
                             profiles: profiles,
                             onProfileTap: onProfileTap,
                             onNoteTap: onNoteTap
@@ -553,11 +559,13 @@ struct PostCardView: View {
                 // reply — the subject is already established by the comment
                 // being replied to, and the "Replying to X" row above gives
                 // the local context.
-                if let external = Nip22.externalParent(of: displayEvent) {
+                if !isCovered, let external = Nip22.externalParent(of: displayEvent) {
                     externalContentCard(external)
                 }
 
-                if !displayEvent.content.isEmpty || !displayEvent.tags.isEmpty {
+                if isCovered {
+                    SensitiveCover(event: displayEvent)
+                } else if !displayEvent.content.isEmpty || !displayEvent.tags.isEmpty {
                     let cap = Self.longPostCollapsedHeight
                     let pixelLong = naturalTextHeight > cap + Self.longPostMinOverflow
                     // Char-count path is independent of measured height: a
@@ -676,9 +684,9 @@ struct PostCardView: View {
                     }
                 }
 
-                translationInline(for: displayEvent)
+                if !isCovered { translationInline(for: displayEvent) }
 
-                if displayEvent.kind == Nip88.kindPoll || displayEvent.kind == Nip69.kindZapPoll {
+                if !isCovered, displayEvent.kind == Nip88.kindPoll || displayEvent.kind == Nip69.kindZapPoll {
                     PollSection(
                         pollEvent: displayEvent,
                         onCastVote: { optionIds in handleCastVote(displayEvent, optionIds: optionIds) },
@@ -715,7 +723,7 @@ struct PostCardView: View {
                         tags: displayEvent.tags,
                         createdAt: displayEvent.createdAt,
                         kind: displayEvent.kind,
-                        pollEvent: (displayEvent.kind == Nip88.kindPoll || displayEvent.kind == Nip69.kindZapPoll) ? displayEvent : nil,
+                        pollEvent: !isCovered && (displayEvent.kind == Nip88.kindPoll || displayEvent.kind == Nip69.kindZapPoll) ? displayEvent : nil,
                         profiles: profiles,
                         onProfileTap: onProfileTap,
                         onNoteTap: onNoteTap
@@ -1142,11 +1150,16 @@ struct PostCardView: View {
     @ViewBuilder
     private func videoBody(_ displayEvent: NostrEvent) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            VideoCardContent(
-                event: displayEvent,
-                profiles: profiles,
-                onProfileTap: onProfileTap
-            )
+            if VideoRoute(event: displayEvent) == nil, SensitivePosts.shared.isCovered(displayEvent) {
+                // It has no page of its own, where Show would be.
+                SensitiveCover(event: displayEvent)
+            } else {
+                VideoCardContent(
+                    event: displayEvent,
+                    profiles: profiles,
+                    onProfileTap: onProfileTap
+                )
+            }
 
             if !activeUserIsWatchOnly { actionBar }
 
@@ -1236,6 +1249,13 @@ struct PostCardView: View {
 
     private var actionBar: some View {
         HStack(spacing: 0) {
+            // The highest count we know about across the three sources, so cold
+            // opens get a count from the engagement network query instantly,
+            // without waiting for every reply event to stream in.
+            // `forcedReplyCount` (the in-thread visible count,
+            // blocked-author-aware) wins as more local replies arrive.
+            let networkCount = max(repoBox.counts.replies, max(repoBox.diskReplyCount, engagement?.replies ?? 0))
+            let replyCount = max(forcedReplyCount ?? 0, networkCount)
             Button {
                 let target = resolveRepost().event
                 if let route = onOpenReplyCompose {
@@ -1246,21 +1266,13 @@ struct PostCardView: View {
                     activeSheet = .replyCompose
                 }
             } label: {
-                // Display the highest count we know about across the three
-                // sources so cold opens get a count from the engagement
-                // network query instantly, without waiting for every reply
-                // event to stream in. `forcedReplyCount` (the in-thread
-                // visible count, blocked-author-aware) wins as more local
-                // replies arrive.
-                let networkCount = max(repoBox.counts.replies, max(repoBox.diskReplyCount, engagement?.replies ?? 0))
-                let replyCount = max(forcedReplyCount ?? 0, networkCount)
                 actionItem(
                     icon: "bubble.right",
                     count: replyCount
                 )
-                .modifier(AltAccessibilityLabel(label: inRecipeThread ? "Reply" : nil))
             }
             .buttonStyle(.plain)
+            .actionRowName(ActionRowName.reply.spoken(replyCount))
             Spacer(minLength: 0)
             heartAction
             Spacer(minLength: 0)
@@ -1279,11 +1291,10 @@ struct PostCardView: View {
                 zapAction
                 Spacer(minLength: 0)
             }
+            let isBookmarked = !noteListRepo.listsContaining(noteId: resolveRepost().event.id).isEmpty
             Button {
                 activeSheet = .addToList
             } label: {
-                let target = resolveRepost().event
-                let isBookmarked = !noteListRepo.listsContaining(noteId: target.id).isEmpty
                 actionItem(
                     icon: isBookmarked ? "bookmark.fill" : "bookmark",
                     count: nil,
@@ -1291,6 +1302,7 @@ struct PostCardView: View {
                 )
             }
             .buttonStyle(.plain)
+            .actionRowName(ActionRowName.addToList.spoken(), isOn: isBookmarked)
             Spacer(minLength: 0)
             // Adaptive Cheffy Note Review slot (web `NoteActionBar` ml-auto
             // analog; Android's issue-#150 sixth slot). Rendered only when
@@ -1311,6 +1323,7 @@ struct PostCardView: View {
             ActionRowButton(item: ActionRowItem(glyph: .symbol(expanded ? "chevron.up" : "chevron.down"))) {
                 withAnimation(.easeInOut(duration: 0.2)) { expanded.toggle() }
             }
+            .accessibilityLabel((expanded ? ActionRowName.hideDetails : .showDetails).spoken())
             .accessibilityIdentifier("post-details-toggle")
         }
         .foregroundStyle(.secondary)
@@ -1335,11 +1348,11 @@ struct PostCardView: View {
         let isBursting = zapStore.bursting.contains(eventId)
         let isOwnPost = (myPubkey != nil) && (myPubkey == resolveRepost().event.pubkey)
         let isInteractive = !isFlying && !isOwnPost
+        let zapSats = repoBox.counts.zapSats > 0 ? repoBox.counts.zapSats : (engagement?.zapSats ?? 0)
         return ZStack {
             if isFlying {
                 ActionRowItem(glyph: .custom(AnyView(LightningPulseView(image: settings.zapImage))))
             } else {
-                let zapSats = repoBox.counts.zapSats > 0 ? repoBox.counts.zapSats : (engagement?.zapSats ?? 0)
                 // Orange only when *we* zapped (mirrors iReposted / iReactedEmoji);
                 // otherwise grey, even when others have zapped the note.
                 // Always show a number; plain "0" (not a fiat "$0.00") when unzapped.
@@ -1354,6 +1367,8 @@ struct PostCardView: View {
         // XCUI can only see (and the zap-gating screenshot test can only
         // assert on) elements, not bare gesture ZStacks.
         .accessibilityElement(children: .combine)
+        .actionRowName(ActionRowName.zap.spoken(zapSats > 0 ? CurrencyFormatter.full(sats: zapSats) : nil), isOn: iZapped)
+        .accessibilityAddTraits(isInteractive ? .isButton : [])
         .accessibilityIdentifier("post-zap-action")
         // Tap = open composer. Recorded behind the `zapLongPressFired`
         // guard so the same touch sequence that fires an instant zap
@@ -1429,6 +1444,7 @@ struct PostCardView: View {
             actionItem(icon: "arrow.2.squarepath", count: count, tint: tint)
         }
         .buttonStyle(.plain)
+        .actionRowName(ActionRowName.repost.spoken(count), isOn: iReposted)
         .popover(isPresented: $showRepostMenu) {
             VStack(alignment: .leading, spacing: 0) {
                 if iReposted {
@@ -1528,7 +1544,7 @@ struct PostCardView: View {
                 .foregroundStyle(.secondary)
         }
         .buttonStyle(.plain)
-        .modifier(AltAccessibilityLabel(label: inRecipeThread ? "More options" : nil))
+        .accessibilityLabel(ActionRowName.moreOptions.spoken())
         .accessibilityIdentifier("post-overflow-menu")
         .popover(isPresented: $showOverflowMenu) {
             VStack(alignment: .leading, spacing: 0) {
@@ -1660,7 +1676,12 @@ struct PostCardView: View {
                         role: .destructive
                     ) {
                         showOverflowMenu = false
-                        showDeleteConfirm = true
+                        // A Bite goes with its copies, and isn't gone until a relay has said so.
+                        if BitePage.isClip(target), let keypair = NostrKey.load(), BiteDelete.isOffered(target, to: keypair) {
+                            BiteDelete.shared.open(target, seenOn: BiteTrail.shared.relays(of: target), by: keypair)
+                        } else {
+                            showDeleteConfirm = true
+                        }
                     }
                 }
 
@@ -1844,6 +1865,7 @@ struct PostCardView: View {
             }
         }
         .buttonStyle(.plain)
+        .actionRowName(ActionRowName.like.spoken(resolvedReactionCount), isOn: iReactedEmoji != nil)
         // Continuously track the heart's global frame in a reference-type
         // box so the popover anchor stays correct as the user scrolls. The
         // write goes to a class property, not `@State` — so it doesn't

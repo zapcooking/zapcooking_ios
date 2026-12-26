@@ -119,6 +119,8 @@ struct KeepStoredKeysTests {
     private func addLeftovers(to pubkey: String) async throws {
         try FileManager.default.createDirectory(at: graph(pubkey).deletingLastPathComponent(), withIntermediateDirectories: true)
         try Data("graph".utf8).write(to: graph(pubkey))
+        try FileManager.default.createDirectory(at: BiteShots.folder(for: pubkey), withIntermediateDirectories: true)
+        try Data("shot".utf8).write(to: shot(pubkey))
         UserDefaults.standard.set("profile", forKey: "profile_\(pubkey)")
         await DmStore.shared.enqueue(ownerPubkey: pubkey, conversationKey: "c", msg: DmMessage(
             id: "wrap:1", senderPubkey: "s", content: "made up", createdAt: 1, giftWrapId: "wrap",
@@ -130,6 +132,8 @@ struct KeepStoredKeysTests {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("wisp/social_graph_\(pubkey).db")
     }
+
+    private func shot(_ pubkey: String) -> URL { BiteShots.folder(for: pubkey).appendingPathComponent("1.mov") }
 
     private func savedMessages(_ pubkey: String) async -> Int {
         await DmStore.shared.loadAll(ownerPubkey: pubkey).count
@@ -157,6 +161,7 @@ struct KeepStoredKeysTests {
 
                 #expect(WalletKeychain.loadNwcUri(for: leaving.pubkey) == nil)
                 #expect(!FileManager.default.fileExists(atPath: graph(leaving.pubkey).path))
+                #expect(!FileManager.default.fileExists(atPath: shot(leaving.pubkey).path))
                 #expect(await savedMessages(leaving.pubkey) == 0)
                 #expect(leftoverSettings(leaving.pubkey) == ["wallet_mode_\(leaving.pubkey)"])
                 #expect(WalletMode.load(for: leaving.pubkey) == .spark)
@@ -164,6 +169,7 @@ struct KeepStoredKeysTests {
 
                 #expect(WalletKeychain.loadNwcUri(for: keeper.pubkey) != nil)
                 #expect(FileManager.default.fileExists(atPath: graph(keeper.pubkey).path))
+                #expect(FileManager.default.fileExists(atPath: shot(keeper.pubkey).path))
                 #expect(await savedMessages(keeper.pubkey) == 1)
                 #expect(leftoverSettings(keeper.pubkey).contains("profile_\(keeper.pubkey)"))
                 for pubkey in [keeper.pubkey, leaving.pubkey] {

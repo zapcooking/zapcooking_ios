@@ -2,6 +2,7 @@ import SwiftUI
 
 struct ThreadView: View {
     @State private var viewModel: ThreadViewModel
+    @State private var bitePage = BitePage()
     @State private var showError: Bool = false
     @State private var showHiddenSpam: Bool = false
     /// Focal reply bar at the bottom of the thread. This composer is presented
@@ -45,7 +46,18 @@ struct ThreadView: View {
         _chain = chain
     }
 
-    var body: some View {
+    /// A kind 22 Bite has no page of its own, so its link opens here.
+    private var bite: NostrEvent? {
+        guard viewModel.focal != nil, let opened = viewModel.composerDefaultParent, BitePage.isClip(opened) else { return nil }
+        return opened
+    }
+
+    private var biteLook: BitePage.Look {
+        guard FeatureFlags.bitesEnabled, bite != nil || viewModel.focal == nil else { return .shown }
+        return bitePage.look(at: bite, link: viewModel.seedEventId)
+    }
+
+    private var thread: some View {
         VStack(spacing: 0) {
             ScrollViewReader { proxy in
                 ScrollView {
@@ -73,6 +85,9 @@ struct ThreadView: View {
                         if let focal = viewModel.focal {
                             focalRow(focal)
                                 .id(focal.id)
+                            if let bite, bite.id == focal.id, !focal.isBlocked, !focal.isWotHidden, !focal.isDeleted {
+                                BitePageLinks(clip: bite) { push(RecipeRoute(author: $0.author, dTag: $0.dTag)) } moreBites: { push(BitesRoute()) }
+                            }
                         } else if viewModel.isLoading && viewModel.nestedReplies.isEmpty {
                             // On a cold deep-link the focal (now the conversation
                             // root) may not be cached yet; don't float a spinner
@@ -151,6 +166,20 @@ struct ThreadView: View {
             if !viewModel.keypair.isWatchOnly {
                 composer
             }
+        }
+    }
+
+    var body: some View {
+        // Not a Group: that would stop and start the thread when this changes.
+        VStack(spacing: 0) {
+            if biteLook == .shown {
+                thread
+            } else {
+                BitePageView(look: biteLook) { push(BitesRoute()) }
+            }
+        }
+        .task(id: bite?.id) {
+            if let bite { await bitePage.check(bite, seenOn: BiteTrail.shared.relays(of: bite)) }
         }
         .background(Color.wispBackground)
         .wispTopHeader { header }

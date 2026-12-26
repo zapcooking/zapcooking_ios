@@ -30,6 +30,8 @@ struct ComposeActionsRow: View {
     @Bindable var viewModel: ComposeViewModel
     var onPickPhotos: () -> Void
     var onPickGif: () -> Void
+    /// Nil where a Bite can't be made.
+    var onBite: (() -> Void)?
     var onMore: () -> Void
 
     static func sensitiveGlyph(marked: Bool) -> String {
@@ -45,10 +47,11 @@ struct ComposeActionsRow: View {
     /// The controls, in order, for a given composer state — what the row
     /// shows, as accessibility labels. Tests pin the set: core actions
     /// inline, everything else (paste included) behind "More options".
-    static func controls(mode: ComposeMode, pollEnabled: Bool, galleryMode: Bool) -> [String] {
+    static func controls(mode: ComposeMode, pollEnabled: Bool, galleryMode: Bool, bites: Bool = false) -> [String] {
         var out: [String] = []
         if !galleryMode, !pollEnabled { out.append("Add photos") }
         if !pollEnabled { out.append("Add GIF") }
+        if !pollEnabled, bites { out.append(BitesText.make) }
         if mode.allowsPollToggle { out.append("Create poll") }
         out.append("More options")
         return out
@@ -82,6 +85,17 @@ struct ComposeActionsRow: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Add GIF")
+            }
+
+            if !viewModel.pollEnabled, let onBite {
+                Button(action: onBite) {
+                    // As in the side menu.
+                    Image(systemName: "play.rectangle.on.rectangle")
+                        .font(.system(size: Self.glyphSize))
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(BitesText.make)
             }
 
             if viewModel.mode.allowsPollToggle {
