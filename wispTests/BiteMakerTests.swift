@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import UIKit
 @testable import wisp
 
 /// What the camera screens go by. The camera itself needs a real phone.
