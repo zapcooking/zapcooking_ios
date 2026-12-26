@@ -76,6 +76,15 @@ struct BottomBarAndActionRowTests {
 
     // MARK: - §6 action row
 
+    @Test func voiceOver_saysWhatAControlDoes_andHowMany() {
+        #expect(ActionRowName.like.spoken(3) == "Like, 3")
+        #expect(ActionRowName.reply.spoken(1_234) == "Reply, \(1_234.formatted())", "not the short 1.2k")
+        #expect(ActionRowName.repost.spoken(0) == "Repost")
+        #expect(ActionRowName.addToList.spoken() == "Add to List")
+        #expect(ActionRowName.zap.spoken("21 sats") == "Zap, 21 sats")
+        #expect(ActionRowName.zap.spoken(nil) == "Zap")
+    }
+
     @Test func actionRowItem_constantsMatchSpec() {
         #expect(ActionRowItem.targetSize == 44)
         #expect(ActionRowItem.glyphSize == 20)
