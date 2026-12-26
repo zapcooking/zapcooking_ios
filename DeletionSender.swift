@@ -12,7 +12,7 @@ extension Notification.Name {
     /// Posted by `DeletionSender` after the user's kind 5 is published and
     /// recorded in `DeletionTracker`. `userInfo["eventIds"]` names the posts and
     /// `userInfo["author"]` who asked. Lists drop them at once, see `DeletedPosts`.
-    static let eventDeletionRecorded = Notification.Name("WispEventDeletionRecorded")
+    nonisolated static let eventDeletionRecorded = Notification.Name("WispEventDeletionRecorded")
 }
 
 /// Tells a list which posts to drop once a relay has taken their deletion, for as long as the
