@@ -45,24 +45,34 @@ nonisolated struct BiteShots: Sendable {
     /// `length` reads how long a file is, and gives nil for one that can't be played.
     init(folder: URL, length: (URL) async -> Double?) async throws {
         self.folder = folder
+        try makeFolder()
         let files = FileManager.default
-        // Readable while the phone is locked: a call or the lock button ends a shot, and it's saved after that.
-        try files.createDirectory(at: folder, withIntermediateDirectories: true,
-                                  attributes: [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication])
-        var place = folder
-        var values = URLResourceValues()
-        values.isExcludedFromBackup = true
-        try place.setResourceValues(values)
-
         let found = try files.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
         for file in found.sorted(by: { (Self.number($0) ?? 0) < (Self.number($1) ?? 0) }) where Self.number(file) != nil {
             // One that can't be read now may be readable later, so it isn't deleted.
             if let seconds = await length(file), seconds > 0 { shots.append(Shot(file: file, seconds: seconds)) }
         }
-        if files.fileExists(atPath: inProgress.path) {
-            // Finished, but the app was closed before `keep`. One cut off halfway can't be played.
-            if let seconds = await length(inProgress), seconds > 0 { try keep(seconds: seconds) } else { try? files.removeItem(at: inProgress) }
-        }
+        // Finished, but the app was closed before `keep`.
+        try clear(await length(inProgress))
+    }
+
+    /// Before a shot, `inProgress` has to be free. What's left there becomes a shot, and only goes
+    /// when it has no length, because it was cut off halfway. Throws if it can't be kept.
+    mutating func clear(_ length: Double?) throws {
+        try makeFolder()
+        let files = FileManager.default
+        guard files.fileExists(atPath: inProgress.path) else { return }
+        if let length, length > 0 { try keep(seconds: length) } else { try files.removeItem(at: inProgress) }
+    }
+
+    private func makeFolder() throws {
+        // Readable while the phone is locked: a call or the lock button ends a shot, and it's saved after that.
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true,
+                                                attributes: [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication])
+        var place = folder
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try place.setResourceValues(values)
     }
 
     private static func number(_ file: URL) -> Int? {
@@ -86,7 +96,8 @@ nonisolated struct BiteShots: Sendable {
 
     /// Once the Bite is live or discarded. Takes the unreadable ones too.
     mutating func deleteAll() throws {
-        try FileManager.default.removeItem(at: folder)
+        // The folder stays, so that the next shot has a place.
+        for file in try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil) { try FileManager.default.removeItem(at: file) }
         shots = []
     }
 }

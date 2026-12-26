@@ -41,6 +41,21 @@ struct BiteShotsTests {
         #expect(try words(try await open()) == ["1", "2", "locked"])
     }
 
+    /// Keeping it failed once. The next shot may not be recorded over it.
+    @Test func whatIsLeftFromTheShotBeforeIsKeptFirst() async throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        var shots = try await open()
+        try shots.clear(nil)
+        #expect(shots.shots.isEmpty)
+        try Data("left".utf8).write(to: shots.inProgress)
+        try shots.clear(4)
+        #expect(try words(shots) == ["left"])
+        try Data("half".utf8).write(to: shots.inProgress)
+        try shots.clear(nil)
+        #expect(try words(shots) == ["left"])
+        #expect(!FileManager.default.fileExists(atPath: shots.inProgress.path))
+    }
+
     @Test func anotherAccountSeesNothing_andDeletesNothing() async throws {
         defer { try? FileManager.default.removeItem(at: root) }
         var mine = try await open()
@@ -63,7 +78,11 @@ struct BiteShotsTests {
         #expect(try await open().shots.isEmpty)
         try record(&shots, "3")
         try shots.deleteAll()
-        #expect(!FileManager.default.fileExists(atPath: BiteShots.folder(for: "a", in: root).path))
+        #expect(shots.shots.isEmpty)
+        #expect(try await open().shots.isEmpty)
+        // And the next shot has a place.
+        try record(&shots, "4")
+        #expect(try words(try await open()) == ["4"])
     }
 
     @Test func aShotThatCantBeReadIsLeftOut_butNeitherDeletedNorWrittenOver() async throws {
@@ -91,7 +110,12 @@ struct BiteShotsTests {
 
     @Test func shotsStayOutOfBackups() async throws {
         defer { try? FileManager.default.removeItem(at: root) }
-        _ = try await open()
+        var shots = try await open()
+        let folder = BiteShots.folder(for: "a", in: root)
+        #expect(try folder.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup == true)
+        // Also when the folder went missing in the meantime.
+        try FileManager.default.removeItem(at: folder)
+        try shots.clear(nil)
         #expect(try BiteShots.folder(for: "a", in: root).resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup == true)
     }
 }
