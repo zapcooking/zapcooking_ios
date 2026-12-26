@@ -171,22 +171,22 @@ struct BitePageTests {
         #expect(trail.relays(of: Self.clip("n", kind: 1)).isEmpty)
     }
 
-    @Test func theLineForOtherAppsIsNotUnderTheTitle() throws {
-        func line(_ title: String?, _ alt: String) throws -> String? {
+    @Test func theLineForOtherAppsIsNotUnderTheTitle() {
+        func line(_ title: String?, _ alt: String) -> String? {
             let event = NostrEvent(
                 id: "1", pubkey: cook, kind: 34236, createdAt: 100,
                 tags: [["d", "soup"], ["imeta", "url https://a.example/1.mp4", "m video/mp4"], ["alt", alt]]
                     + (title.map { [["title", $0]] } ?? []),
                 content: "", sig: ""
             )
-            return VideoView.description(try #require(Nip71.metadata(of: event)))
+            return VideoView.description(Nip71.metadata(of: event))
         }
-        #expect(try line("Plum cake", "Cooking video: Plum cake") == nil)
-        #expect(try line("Plum cake", "Plum cake") == nil)
-        #expect(try line(nil, "Cooking video") == nil)
+        #expect(line("Plum cake", "Cooking video: Plum cake") == nil)
+        #expect(line("Plum cake", "Plum cake") == nil)
+        #expect(line(nil, "Cooking video") == nil)
         // What someone wrote for people who can't see it stays.
-        #expect(try line("Plum cake", "Hands cut plums on a board") == "Hands cut plums on a board")
-        #expect(try line("Plum cake", "Cooking video: with sound") == "Cooking video: with sound")
+        #expect(line("Plum cake", "Hands cut plums on a board") == "Hands cut plums on a board")
+        #expect(line("Plum cake", "Cooking video: with sound") == "Cooking video: with sound")
     }
 
     @Test func withBitesOffNothingIsAClip() {
