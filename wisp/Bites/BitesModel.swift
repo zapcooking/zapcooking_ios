@@ -2,8 +2,8 @@ import Foundation
 import Network
 import Observation
 
-/// What the Bites screen shows: the feed, without what the cook muted, blocked or reported, or
-/// what this phone couldn't play. Reads on when only a few clips are left.
+/// What the Bites screen shows: the feed, without what the cook muted, blocked, reported or
+/// deleted, or what this phone couldn't play. Reads on when only a few clips are left.
 @Observable
 @MainActor
 final class BitesModel {
@@ -13,7 +13,7 @@ final class BitesModel {
         var feed: (_ hidden: HiddenBites, _ retry: Bool) -> BitesFeed
         var hidden: () -> HiddenBites
         var refreshHidden: () async -> Void
-        /// Whether the cook's own mutes, blocks or reports hide this clip.
+        /// Whether the cook's own mutes, blocks, reports or deletions hide this clip.
         var hides: (Bite) -> Bool
         /// The article at the address, whatever it is.
         var article: (BiteRecipe) async -> NostrEvent?
@@ -85,7 +85,7 @@ final class BitesModel {
         refresh()
     }
 
-    /// Something was muted, blocked or reported.
+    /// Something was muted, blocked, reported or deleted.
     func refresh() { show(state) }
 
     /// The recipe a clip links, once it has been found and is one the app shows. Nil says
@@ -132,6 +132,8 @@ extension BitesModel.Sources {
                     // A newer version of a reported clip is the same clip.
                     || ReportedContent.shared.isHidden(coordinate: bite.id)
                     || BitesList.isMuted(bite.event, by: MuteRepository.shared)
+                    // A relay can keep serving it. Only its creator's own request counts.
+                    || DeletionTracker.shared.isDeleted(eventId: bite.event.id, author: bite.event.pubkey)
             },
             article: { await RecipeRepository.shared.requestRecipe(author: $0.author, dTag: $0.dTag) }
         )
