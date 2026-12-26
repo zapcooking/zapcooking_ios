@@ -365,7 +365,7 @@ final class FeedViewModel {
 
     /// Extract the wrapped event's `(id, pubkey)` from a kind-6 repost —
     /// prefers embedded JSON content and falls back to `e` / `p` tags.
-    private nonisolated static func repostInnerIdentity(_ event: NostrEvent) -> (id: String?, pubkey: String?) {
+    nonisolated static func repostInnerIdentity(_ event: NostrEvent) -> (id: String?, pubkey: String?) {
         if !event.content.isEmpty,
            let data = event.content.data(using: .utf8),
            let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {

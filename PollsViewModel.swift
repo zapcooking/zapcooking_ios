@@ -26,8 +26,19 @@ final class PollsViewModel {
 
     @ObservationIgnored private let tallyRepo = PollTallyRepository.shared
 
-    init(keypair: Keypair) {
+    @ObservationIgnored private let query: RelayQuery
+    @ObservationIgnored private var deletedPosts: DeletedPosts?
+
+    init(
+        keypair: Keypair,
+        query: @escaping RelayQuery = { await RelayPool.query(relays: $0, filter: $1, timeout: $2) }
+    ) {
         self.keypair = keypair
+        self.query = query
+        deletedPosts = DeletedPosts { [weak self] isDeleted in
+            self?.minePolls.removeAll(where: isDeleted)
+            self?.votedPolls.removeAll(where: isDeleted)
+        }
     }
 
     // MARK: - Mine
@@ -50,7 +61,7 @@ final class PollsViewModel {
             authors: [keypair.pubkey],
             limit: 200
         )
-        let fetched = await RelayPool.query(relays: relays, filter: filter, timeout: 8)
+        let fetched = await query(relays, filter, 8)
         ingestMine(fetched)
         Task { await EventPersistQueue.shared.enqueue(fetched) }
     }
@@ -69,7 +80,7 @@ final class PollsViewModel {
             authors: [keypair.pubkey],
             limit: 300
         )
-        let votes = await RelayPool.query(relays: relays, filter: voteFilter, timeout: 8)
+        let votes = await query(relays, voteFilter, 8)
         let pollIds = Array(Set(votes.compactMap { Nip88.getPollEventId($0) }))
         guard !pollIds.isEmpty else { return }
 
@@ -83,7 +94,7 @@ final class PollsViewModel {
                 ids: Array(missing),
                 limit: missing.count
             )
-            let fetched = await RelayPool.query(relays: relays, filter: pollsFilter, timeout: 8)
+            let fetched = await query(relays, pollsFilter, 8)
             ingestVoted(fetched)
             Task { await EventPersistQueue.shared.enqueue(fetched) }
         }
@@ -107,7 +118,7 @@ final class PollsViewModel {
     private func ingestMine(_ events: [NostrEvent]) {
         var byId: [String: NostrEvent] = Dictionary(uniqueKeysWithValues: minePolls.map { ($0.id, $0) })
         for e in events where e.kind == Nip88.kindPoll || e.kind == Nip69.kindZapPoll {
-            guard e.pubkey == keypair.pubkey else { continue }
+            guard e.pubkey == keypair.pubkey, !DeletedPosts.wasDeleted(e) else { continue }
             byId[e.id] = e
         }
         minePolls = byId.values.sorted { $0.createdAt > $1.createdAt }
@@ -116,7 +127,7 @@ final class PollsViewModel {
 
     private func ingestVoted(_ events: [NostrEvent]) {
         var byId: [String: NostrEvent] = Dictionary(uniqueKeysWithValues: votedPolls.map { ($0.id, $0) })
-        for e in events where e.kind == Nip88.kindPoll {
+        for e in events where e.kind == Nip88.kindPoll && !DeletedPosts.wasDeleted(e) {
             byId[e.id] = e
         }
         votedPolls = byId.values.sorted { $0.createdAt > $1.createdAt }

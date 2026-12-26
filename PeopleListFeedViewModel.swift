@@ -24,7 +24,9 @@ final class PeopleListFeedViewModel {
     @ObservationIgnored private var sweepSourceId: UUID?
     @ObservationIgnored private let eventStore = EventStore.shared
     @ObservationIgnored private let profileRepo = ProfileRepository.shared
-    @ObservationIgnored private let listRepo = PeopleListRepository.shared
+    @ObservationIgnored private let listRepo: PeopleListRepository
+    @ObservationIgnored private let query: RelayQuery
+    @ObservationIgnored private var deletedPosts: DeletedPosts?
 
     @ObservationIgnored private var loadMoreTask: Task<Void, Never>?
 
@@ -37,7 +39,13 @@ final class PeopleListFeedViewModel {
     /// window keeps the feed populated.
     private static let lookbackSeconds = 7 * 24 * 3600
 
-    init(keypair: Keypair, dTag: String) {
+    init(
+        keypair: Keypair, dTag: String, listRepo: PeopleListRepository? = nil,
+        query: @escaping RelayQuery = { await RelayPool.query(relays: $0, filter: $1, timeout: $2) }
+    ) {
+        let listRepo = listRepo ?? .shared
+        self.listRepo = listRepo
+        self.query = query
         self.keypair = keypair
         self.dTag = dTag
         self.displayTitle = listRepo.list(dTag: dTag)?.name ?? "List"
@@ -52,6 +60,7 @@ final class PeopleListFeedViewModel {
 
     func start() async {
         ensureProfileUpdatesSubscription()
+        deletedPosts = DeletedPosts { [weak self] isDeleted in self?.events.removeAll(where: isDeleted) }
         guard !isLoading, events.isEmpty else { return }
         await load(reset: true)
     }
@@ -157,21 +166,21 @@ final class PeopleListFeedViewModel {
         let untilVal = until
         var collected: [NostrEvent] = []
 
-        await withTaskGroup(of: [NostrEvent].self) { group in
+        await withTaskGroup(of: [NostrEvent].self) { [query = self.query] group in
             for entry in snapshot {
                 let url = entry.url
                 let chunkAuthors = entry.authors
                 group.addTask {
-                    await RelayPool.query(
-                        relays: [url],
-                        filter: NostrFilter(
+                    await query(
+                        [url],
+                        NostrFilter(
                             kinds: Self.feedKinds,
                             authors: chunkAuthors,
                             limit: 100,
                             since: sinceVal,
                             until: untilVal
                         ),
-                        timeout: 10
+                        10
                     )
                 }
             }
@@ -181,7 +190,7 @@ final class PeopleListFeedViewModel {
         }
 
         var added: [NostrEvent] = []
-        for event in collected where Self.feedKinds.contains(event.kind) {
+        for event in collected where Self.feedKinds.contains(event.kind) && !DeletedPosts.wasDeleted(event) {
             if seenIds.insert(event.id).inserted {
                 events.append(event)
                 added.append(event)

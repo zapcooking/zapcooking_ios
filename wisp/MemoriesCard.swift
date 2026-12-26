@@ -38,7 +38,7 @@ struct MemoriesCard: View {
             groups = nil
             if dismissed { return }
             let loaded = await repo.getMemoriesCached(pubkey: pubkey)
-            if !Task.isCancelled { groups = loaded }
+            if !Task.isCancelled { groups = loaded.map { $0.without(DeletedPosts.wasDeleted) } }
         }
     }
 

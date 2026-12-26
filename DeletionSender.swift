@@ -31,6 +31,16 @@ nonisolated final class DeletedPosts {
     }
 
     deinit { NotificationCenter.default.removeObserver(observer) }
+
+    /// Whether its author has deleted it, or the post inside it. For every load: a relay or this
+    /// phone may still have a copy.
+    static func wasDeleted(_ event: NostrEvent) -> Bool {
+        if DeletionTracker.shared.isDeleted(eventId: event.id, author: event.pubkey) { return true }
+        guard event.kind == 6 else { return false }
+        let inner = FeedViewModel.repostInnerIdentity(event)
+        guard let id = inner.id else { return false }
+        return DeletionTracker.shared.isDeleted(eventId: id, author: inner.pubkey)
+    }
 }
 
 @MainActor
