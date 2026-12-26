@@ -200,6 +200,27 @@ struct DeletedPostsLeaveListsTests {
         }
     }
 
+    /// Global can be the first thing on screen, before anybody has read the saved requests.
+    @Test func globalReadsTheSavedRequestsFirst() async throws {
+        try await cleanly {
+            let (gone, kept) = (try signed("gone"), try signed("kept"))
+            await EventStore.shared.persist([gone, try signed("", kind: 5, tags: Nip09.deletionTagsForEvent(id: gone.id, kind: 1))])
+            let global = OnlyFoodFeedViewModel(
+                pubkey: me.pubkey,
+                filter: OnlyFoodFilter(
+                    nowSeconds: { 2_000 }, isUserBlocked: { _ in false }, containsMutedWord: { _ in false },
+                    isThreadMuted: { _ in false }, isDeleted: { _ in false }, isWotFiltered: { _ in false }
+                ),
+                query: { _ in OnlyFoodQueryResult(events: [gone, kept], connected: true, anySent: true, eoseFired: true) },
+                persist: { _ in }
+            )
+            await global.startAndWait()
+            let mine = global.notes.filter { $0.pubkey == me.pubkey }.map(\.id)
+            await EventStore.shared.removeByAuthor(me.pubkey)
+            #expect(mine == [kept.id])
+        }
+    }
+
     @Test func anOpenThreadSaysItWasDeleted() async throws {
         try await cleanly {
             let post = try signed("gone")

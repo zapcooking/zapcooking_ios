@@ -130,6 +130,9 @@ final class OnlyFoodFeedViewModel {
         self.filter = filter ?? OnlyFoodFilter.live()
         self.query = query ?? OnlyFoodRelay.query
         self.seedCache = seedCache ?? {
+            // Before any post, from the phone or a relay: right after a launch nobody may have read
+            // yet who deleted what.
+            DeletionTracker.shared.ingestBatch(await EventStore.shared.loadDeletionEvents())
             let cached = await EventStore.shared.seedCache()
             return cached.filter { OnlyFoodFeedViewModel.kinds.contains($0.kind) && FoodHashtags.hasFoodTag($0) }
         }
