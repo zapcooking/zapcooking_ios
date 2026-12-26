@@ -25,7 +25,7 @@ final class PeopleListFeedViewModel {
     @ObservationIgnored private let eventStore = EventStore.shared
     @ObservationIgnored private let profileRepo = ProfileRepository.shared
     @ObservationIgnored private let listRepo: PeopleListRepository
-    @ObservationIgnored private let query: RelayQuery
+    @ObservationIgnored private let query: AskRelays
     @ObservationIgnored private var deletedPosts: DeletedPosts?
 
     @ObservationIgnored private var loadMoreTask: Task<Void, Never>?
@@ -41,7 +41,7 @@ final class PeopleListFeedViewModel {
 
     init(
         keypair: Keypair, dTag: String, listRepo: PeopleListRepository? = nil,
-        query: @escaping RelayQuery = { await RelayPool.query(relays: $0, filter: $1, timeout: $2) }
+        query: @escaping AskRelays = { await RelayPool.query(relays: $0, filter: $1, timeout: $2) }
     ) {
         let listRepo = listRepo ?? .shared
         self.listRepo = listRepo

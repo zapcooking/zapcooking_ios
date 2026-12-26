@@ -279,7 +279,7 @@ struct DeletedPostsLeaveListsTests {
                     id: "", pubkey: pubkey, kind: 0, createdAt: 1, tags: [], content: #"{"name":"made up"}"#, sig: ""
                 ))
             }
-            let query: RelayQuery = { _, filter, _ in world.answer(filter) }
+            let query: AskRelays = { _, filter, _ in world.answer(filter) }
             let silent = ListRelays(fetch: { _, _, _ in ([], true) }, publish: { _, _ in })
 
             trending = TrendingFeedViewModel(keypair: me, query: query)

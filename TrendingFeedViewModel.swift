@@ -32,11 +32,11 @@ final class TrendingFeedViewModel {
     @ObservationIgnored private var sweepSourceId: UUID?
     @ObservationIgnored private let profileRepo = ProfileRepository.shared
 
-    @ObservationIgnored private let query: RelayQuery
+    @ObservationIgnored private let query: AskRelays
 
     init(
         keypair: Keypair,
-        query: @escaping RelayQuery = { await RelayPool.query(relays: $0, filter: $1, timeout: $2) }
+        query: @escaping AskRelays = { await RelayPool.query(relays: $0, filter: $1, timeout: $2) }
     ) {
         self.keypair = keypair
         self.query = query

@@ -117,7 +117,7 @@ final class ProfileViewModel {
     @ObservationIgnored private var followsObserver: NSObjectProtocol?
     @ObservationIgnored private var hideObserver: NSObjectProtocol?
     @ObservationIgnored private var deletedPosts: DeletedPosts?
-    @ObservationIgnored private let query: RelayQuery
+    @ObservationIgnored private let query: AskRelays
 
     private static let indexerRelays = RelayDefaults.indexers
 
@@ -129,7 +129,7 @@ final class ProfileViewModel {
     /// `query`: what the shared conversation asks.
     init(
         pubkey: String, activeUserPubkey: String,
-        query: @escaping RelayQuery = { await RelayPool.query(relays: $0, filter: $1, timeout: $2) }
+        query: @escaping AskRelays = { await RelayPool.query(relays: $0, filter: $1, timeout: $2) }
     ) {
         self.query = query
         self.pubkey = pubkey

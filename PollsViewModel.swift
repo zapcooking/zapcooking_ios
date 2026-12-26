@@ -26,12 +26,12 @@ final class PollsViewModel {
 
     @ObservationIgnored private let tallyRepo = PollTallyRepository.shared
 
-    @ObservationIgnored private let query: RelayQuery
+    @ObservationIgnored private let query: AskRelays
     @ObservationIgnored private var deletedPosts: DeletedPosts?
 
     init(
         keypair: Keypair,
-        query: @escaping RelayQuery = { await RelayPool.query(relays: $0, filter: $1, timeout: $2) }
+        query: @escaping AskRelays = { await RelayPool.query(relays: $0, filter: $1, timeout: $2) }
     ) {
         self.keypair = keypair
         self.query = query
