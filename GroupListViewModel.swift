@@ -12,7 +12,9 @@ final class GroupListViewModel {
     let keypair: Keypair
     let repository: GroupRepository
 
-    @ObservationIgnored private let pool = GroupRelayPool.shared
+    @ObservationIgnored private let pool: GroupRelayPool
+    /// Sends the kind-10009 list. Tests replace it, so they stay offline.
+    @ObservationIgnored private let sendList: (NostrEvent, [String]) async -> Void
     @ObservationIgnored private var groupTasks: [String: [Task<Void, Never>]] = [:]
     @ObservationIgnored private var subIds: [String: [String]] = [:]
     @ObservationIgnored private var started = false
@@ -37,8 +39,11 @@ final class GroupListViewModel {
         "wss://relay.nostr.band"
     ]
 
-    init(keypair: Keypair) {
+    init(keypair: Keypair, pool: GroupRelayPool = .shared,
+         sendList: @escaping (NostrEvent, [String]) async -> Void = { _ = await RelayPool.publish(event: $0, to: $1) }) {
         self.keypair = keypair
+        self.pool = pool
+        self.sendList = sendList
         self.repository = GroupRepository(ownerPubkey: keypair.pubkey)
     }
 
@@ -314,11 +319,37 @@ final class GroupListViewModel {
 
     // MARK: - Leave / delete
 
-    func leaveGroup(relayUrl: String, groupId: String) async {
-        if let event = try? await Signer.sign(keypair: keypair, kind: Nip29.kindLeaveRequest,
-                                              tags: [["h", groupId]], content: "") {
-            _ = await pool.publishWithAuthRetry(event, to: relayUrl)
+    /// On failure the room stays: the relay still has this account as a member.
+    func leaveGroup(relayUrl: String, groupId: String) async -> Result<Void, AdminError> {
+        // A watch-only account can't ask the relay, so it only takes the room off this phone.
+        if !keypair.isWatchOnly {
+            guard let event = try? await Signer.sign(keypair: keypair, kind: Nip29.kindLeaveRequest,
+                                                     tags: [["h", groupId]], content: "") else {
+                return .failure(.network)
+            }
+            let wasLoggedIn = await pool.authState(relayUrl: relayUrl) == .authenticated
+            switch await pool.publishWithAuthRetry(event, to: relayUrl) {
+            case .ok, .duplicate, .timeout:
+                break
+            case .rejected(let message):
+                // Pantry refuses with "restricted:" while the login isn't done, for example just
+                // after a reconnect. Any other refusal is final, such as "not a member" when the
+                // room was deleted: keeping that room would leave no way to remove it.
+                if !wasLoggedIn && message.hasPrefix("restricted:") {
+                    return .failure(.rejected(message: message))
+                }
+            case .authRequired:
+                return .failure(.notAuthenticated)
+            case .network:
+                return .failure(.network)
+            }
         }
+        await removeFromList(relayUrl: relayUrl, groupId: groupId)
+        return .success(())
+    }
+
+    /// Takes the room off this account's list without asking its relay, which may be gone for good.
+    func removeFromList(relayUrl: String, groupId: String) async {
         repository.removeGroup(relayUrl: relayUrl, groupId: groupId)
         await unsubscribeFromGroup(relayUrl: relayUrl, groupId: groupId)
         await publishGroupList()
@@ -485,7 +516,7 @@ final class GroupListViewModel {
         if let board = RelayScoreBoard.load(pubkey: keypair.pubkey) {
             for entry in board.scoredRelays.prefix(10) { targets.insert(entry.url) }
         }
-        _ = await RelayPool.publish(event: event, to: Array(targets))
+        await sendList(event, Array(targets))
     }
 
     private func syncFromRemoteGroupList() async {

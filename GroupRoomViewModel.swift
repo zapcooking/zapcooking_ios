@@ -252,9 +252,17 @@ final class GroupRoomViewModel: EmojiComposing {
             return
         }
         // Optimistic local update.
-        repository.addReaction(messageId: messageId, reactorPubkey: keypair.pubkey,
-                               emoji: emoji, emojiUrl: nil,
-                               relayUrl: relayUrl, groupId: groupId)
-        _ = await pool.publish(event, to: relayUrl)
+        let added = repository.addReaction(messageId: messageId, reactorPubkey: keypair.pubkey,
+                                           emoji: emoji, emojiUrl: nil,
+                                           relayUrl: relayUrl, groupId: groupId)
+        switch await pool.publish(event, to: relayUrl) {
+        case .ok, .duplicate, .timeout:
+            break
+        case .rejected, .authRequired, .network:
+            // Nobody else gets it. One that was there before this call stays.
+            guard added else { return }
+            repository.removeReaction(messageId: messageId, reactorPubkey: keypair.pubkey,
+                                      emoji: emoji, relayUrl: relayUrl, groupId: groupId)
+        }
     }
 }

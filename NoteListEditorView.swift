@@ -14,6 +14,7 @@ struct NoteListEditorView: View {
     @State private var events: [String: NostrEvent] = [:]
     @State private var profiles: [String: ProfileData] = [:]
     @State private var isLoading = false
+    @State private var refusal: ListEditRefusal?
 
     private var list: NoteList? { repo.list(dTag: dTag) }
 
@@ -34,6 +35,7 @@ struct NoteListEditorView: View {
         .background(Color.wispBackground.ignoresSafeArea())
         .navigationTitle(list?.name ?? "List")
         .navigationBarTitleDisplayMode(.inline)
+        .listEditRefusalAlert($refusal)
         .task {
             await loadEvents()
         }
@@ -123,7 +125,7 @@ struct NoteListEditorView: View {
 
             HStack(spacing: 8) {
                 Button {
-                    repo.setNotePrivacy(id, in: dTag, isPrivate: !isPrivate, keypair: keypair)
+                    Task { refusal = await repo.setNotePrivacy(id, in: dTag, isPrivate: !isPrivate, keypair: keypair) }
                 } label: {
                     Label(isPrivate ? "Private" : "Public",
                           systemImage: isPrivate ? "lock.fill" : "lock.open")
@@ -138,7 +140,7 @@ struct NoteListEditorView: View {
                 Spacer()
 
                 Button(role: .destructive) {
-                    repo.removeNote(id, from: dTag, keypair: keypair)
+                    Task { refusal = await repo.removeNote(id, from: dTag, keypair: keypair) }
                 } label: {
                     Label("Remove", systemImage: "trash")
                         .font(.caption2.weight(.semibold))

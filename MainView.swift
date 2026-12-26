@@ -774,6 +774,14 @@ struct MainView: View {
                 closeDrawer()
                 showPolls = true
             },
+            onOpenBites: {
+                closeDrawer()
+                Task { @MainActor in
+                    try? await Task.sleep(for: .milliseconds(280))
+                    selectedTab = .feed
+                    feedPath.append(BitesRoute())
+                }
+            },
             onOpenMemories: {
                 closeDrawer()
                 showMemories = true
@@ -993,6 +1001,9 @@ struct MainView: View {
             .recipeNavigation(keypair: keypair, path: $feedPath)
             .navigationDestination(for: HashtagFeedRoute.self) { route in
                 hashtagFeedView(for: route, path: $feedPath)
+            }
+            .navigationDestination(for: BitesRoute.self) { _ in
+                BitesView(keypair: keypair, inFront: selectedTab == .feed && !drawerOpen, path: $feedPath)
             }
             .navigationDestination(for: PeopleListFeedRoute.self) { route in
                 PeopleListFeedView(

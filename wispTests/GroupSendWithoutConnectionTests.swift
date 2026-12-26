@@ -1,4 +1,5 @@
 import Foundation
+import Network
 import Testing
 @testable import wisp
 
@@ -133,5 +134,79 @@ import Testing
         socket.resume()
         #expect(await socket.opened() == false)
         socket.cancel()
+    }
+
+    /// If a real socket never said that it opened, every message would end in "Network error".
+    @Test func aRealSocketThatOpens_sendsTheMessageOnce() async throws {
+        let server = LocalRelay()
+        let url = "ws://127.0.0.1:\(try await server.start())"
+        defer { server.stop() }
+        let pool = GroupRelayPool()
+        let keypair = try makeKeypair()
+        await pool.ensureRelay(url, keypair: keypair)
+        let event = try await note(keypair)
+
+        #expect(await pool.publish(event, to: url) == .ok)
+
+        #expect(server.eventIds == [event.id])
+        await pool.shutdownAll()
+    }
+}
+
+/// A relay on this machine that accepts every event.
+private nonisolated final class LocalRelay: @unchecked Sendable {
+    private let queue = DispatchQueue(label: "local-relay")
+    private let lock = NSLock()
+    private var listener: NWListener?
+    private var connections: [NWConnection] = []
+    private var ids: [String] = []
+
+    var eventIds: [String] { lock.withLock { ids } }
+
+    /// Starts on a free port and returns it.
+    func start() async throws -> UInt16 {
+        let parameters = NWParameters.tcp
+        parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
+        parameters.defaultProtocolStack.applicationProtocols.insert(NWProtocolWebSocket.Options(), at: 0)
+        let listener = try NWListener(using: parameters)
+        self.listener = listener
+        listener.newConnectionHandler = { [self] connection in
+            lock.withLock { connections.append(connection) }
+            connection.start(queue: queue)
+            receive(on: connection)
+        }
+        return try await withCheckedThrowingContinuation { done in
+            listener.stateUpdateHandler = { state in
+                switch state {
+                case .ready:
+                    listener.stateUpdateHandler = nil
+                    done.resume(returning: listener.port!.rawValue)
+                case .failed(let error):
+                    listener.stateUpdateHandler = nil
+                    done.resume(throwing: error)
+                default: break
+                }
+            }
+            listener.start(queue: queue)
+        }
+    }
+
+    func stop() {
+        listener?.cancel()
+        lock.withLock { connections }.forEach { $0.cancel() }
+    }
+
+    private func receive(on connection: NWConnection) {
+        connection.receiveMessage { [self] data, _, _, error in
+            guard error == nil, let data else { return }
+            if let frame = try? JSONSerialization.jsonObject(with: data) as? [Any], frame.first as? String == "EVENT",
+               let id = (frame.last as? [String: Any])?["id"] as? String {
+                lock.withLock { ids.append(id) }
+                connection.send(content: Data("[\"OK\",\"\(id)\",true,\"\"]".utf8),
+                                contentContext: .init(identifier: "ok", metadata: [NWProtocolWebSocket.Metadata(opcode: .text)]),
+                                completion: .idempotent)
+            }
+            receive(on: connection)
+        }
     }
 }
