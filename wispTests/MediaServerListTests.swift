@@ -109,7 +109,8 @@ final class MediaServerListTests {
         let answers = try ["wss://one.test": [list(["https://old.test"], at: 100)], "wss://two.test": [], "wss://three.test": []]
         let answer = await read(answers, relays: relays)
         #expect(answer == .list(["https://old.test"], createdAt: 100, canReplace: false))
-        #expect(await BlossomServerList.refresh(for: me, defaults: defaults, editing: { false }, find: { [relays] _ in relays }, ask: ask(answers)) == ["https://old.test"])
+        let used = await BlossomServerList.refresh(for: me, defaults: defaults, editing: { false }, find: { [relays] _ in relays }, ask: ask(answers))
+        #expect(used == ["https://old.test"])
         let screen = opened(answer)
         await screen.load()
         screen.removeServer(at: [0])
