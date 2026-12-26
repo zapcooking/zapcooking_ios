@@ -20,8 +20,12 @@ import Testing
         let loginTime: TimeInterval
         /// How long a read waits for its answer.
         let readTime: TimeInterval
+        /// Logins wait for `answerLogins()`.
+        private var holdsLogins: Bool
 
-        init(publicRoom: Bool = true, acceptsLogin: Bool = true, loginTime: TimeInterval = 0, readTime: TimeInterval = 0) {
+        init(publicRoom: Bool = true, acceptsLogin: Bool = true, loginTime: TimeInterval = 0, readTime: TimeInterval = 0,
+             holdsLogins: Bool = false) {
+            self.holdsLogins = holdsLogins
             self.readTime = readTime
             self.loginTime = loginTime
             self.publicRoom = publicRoom
@@ -36,6 +40,8 @@ import Testing
         /// The kind of each event and whether it was accepted.
         var log: [String] { lock.withLock { writes } }
 
+        func answerLogins() { lock.withLock { holdsLogins = false } }
+
         func answer(_ socket: FakeGroupSocket, _ text: String) {
             guard let frame = (try? JSONSerialization.jsonObject(with: Data(text.utf8))) as? [Any],
                   let type = frame.first as? String else { return }
@@ -43,6 +49,7 @@ import Testing
             if type == "AUTH", let id = (frame[1] as? [String: Any])?["id"] as? String {
                 Task {
                     if loginTime > 0 { try? await Task.sleep(for: .seconds(loginTime)) }
+                    while lock.withLock({ holdsLogins }) { try? await Task.sleep(for: .milliseconds(5)) }
                     if acceptsLogin { lock.withLock { _ = loggedIn.insert(ObjectIdentifier(socket)) } }
                     socket.feed("[\"OK\",\"\(id)\",\(acceptsLogin),\"\"]")
                 }
@@ -161,7 +168,7 @@ import Testing
     }
 
     @Test func whatIsTypedOrChosenDuringTheLogin_stays() async throws {
-        let pantry = Pantry(loginTime: 0.5)
+        let pantry = Pantry(holdsLogins: true)
         try await withRoom(pantry) { model in
             model.setReplyTarget(message("first"))
             let sending = Task { await model.sendMessage() }
@@ -171,6 +178,7 @@ import Testing
 
             model.messageText = "Bring salad"
             model.setReplyTarget(message("second"))
+            pantry.answerLogins()
             await sending.value
 
             #expect(pantry.log == ["9 true"])
@@ -248,7 +256,7 @@ import Testing
     }
 
     @Test func anAccountSwitchDuringTheLogin_keepsTheOldAccountsJoinOffTheNewConnection() async throws {
-        let pantry = Pantry(loginTime: 0.5)
+        let pantry = Pantry(holdsLogins: true)
         let transport = FakeGroupTransport(answer: { pantry.answer($0, $1) })
         let (rooms, pool, _) = try makeRooms(transport)
         let (_, _, second) = try makeRooms(transport)
@@ -258,6 +266,7 @@ import Testing
 
         // The new account connects before the old one's connections are closed.
         await pool.ensureRelay(relay, keypair: second)
+        pantry.answerLogins()
 
         guard case .failure(.network) = await joining.value else { Issue.record("The join didn't end"); return }
         #expect(transport.opened.count == 2)
@@ -286,7 +295,7 @@ import Testing
     /// the first one's `action` waits for its login. Then the second one's connection must still work.
     private func switchAccounts(during action: @escaping (GroupListViewModel) async -> Bool,
                                 firstIsInTheRoom: Bool = false) async throws {
-        let pantry = Pantry(loginTime: 0.5)
+        let pantry = Pantry(holdsLogins: true)
         let transport = FakeGroupTransport(answer: { pantry.answer($0, $1) })
         let (firstRooms, pool, _) = try makeRooms(transport)
         let secondKeypair = try makeRooms(transport).2
@@ -297,6 +306,7 @@ import Testing
         while Date() < deadline, transport.latest?.sentAuthEventId == nil { try await Task.sleep(for: .milliseconds(10)) }
 
         await secondRooms.silentJoin(relayUrl: relay, groupId: group)
+        pantry.answerLogins()
         #expect(await running.value == false, "the first account's action must fail")
 
         #expect(transport.opened.count == 2)
