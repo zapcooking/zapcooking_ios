@@ -120,6 +120,44 @@ struct BlockInstantHideTests {
         }
     }
 
+    /// A home feed scrolled away from the top, with `waiting` behind the
+    /// new-posts pill. Nothing is stored or fetched.
+    private func feedHolding(_ waiting: [NostrEvent]) async -> FeedViewModel {
+        let services = FeedViewModel.StartupServices(
+            startLiveDiscovery: { _ in },
+            registerSweepSource: { _ in UUID() },
+            unregisterSweepSource: { _ in },
+            bootstrapRelaySets: { _ in },
+            pruneEventStore: { _ in },
+            queryIndexers: { _ in [] },
+            openFollowsSubscription: { _, id, _ in RelaySubscription(id: id) },
+            ensureProfiles: { _ in [:] },
+            observeMissingProfiles: { _ in },
+            persistEvents: { _ in }
+        )
+        let vm = FeedViewModel(keypair: Keypair(privkey: "", pubkey: me), services: services)
+        vm.setHoldNewPosts(true)
+        for event in waiting { #expect(vm.acceptFollowsEvent(event)) }
+        await settle { vm.pendingNewCount == waiting.count }
+        #expect(vm.pendingNewCount == waiting.count)
+        #expect(vm.events.isEmpty)
+        return vm
+    }
+
+    /// Blocked while the posts wait behind "new posts".
+    @Test func homeFeed_dropsBlockedAuthorsWaitingPosts() async {
+        await isolated {
+            SafetyFilter.shared.install(.empty)
+            let bobs = note("bob-1", by: bob)
+            let vm = await feedHolding([note("alice-1", by: alice), bobs, repost("rp", by: alice, of: bobs)])
+            MuteRepository.shared.blockUser(bob, context: .profile)
+            await settle { vm.pendingNewCount == 1 }
+            #expect(vm.pendingNewCount == 1)
+            #expect(vm.applyPendingNewPosts() == 1)
+            #expect(vm.events.map(\.id) == ["alice-1"])
+        }
+    }
+
     @Test func onlyFood_dropsBlockedAuthor() async {
         await isolated {
             let vm = OnlyFoodFeedViewModel(

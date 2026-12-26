@@ -260,6 +260,11 @@ final class FeedViewModel {
         /// sweep. Injectable so view-model tests stay off the indexers.
         var ensureProfiles: @MainActor (_ pubkeys: [String]) async -> [String: ProfileData]
         var observeMissingProfiles: @MainActor (_ events: [NostrEvent]) -> Void
+        /// Stores live events. Injectable so view-model tests write nothing
+        /// to the hosted app's store.
+        var persistEvents: @MainActor (_ events: [NostrEvent]) -> Void = { events in
+            Task { await EventPersistQueue.shared.enqueue(events) }
+        }
 
         static var live: StartupServices {
             StartupServices(
@@ -425,6 +430,12 @@ final class FeedViewModel {
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 self.events = self.events.removingHidden(eventIds: eventIds, pubkeys: pubkeys)
+                // Posts waiting behind the new-posts pill aren't checked again
+                // when they're applied.
+                self.pendingInserts = self.pendingInserts.removingHidden(eventIds: eventIds, pubkeys: pubkeys)
+                if self.holdNewPosts {
+                    self.pendingNewCount = self.pendingInserts.count
+                }
             }
         }
 
@@ -924,7 +935,7 @@ final class FeedViewModel {
             // persisting the events and resolving any unknown profiles so
             // that when the user finally taps the pill, the merge into
             // `events` is fully populated.
-            Task { await EventPersistQueue.shared.enqueue(pendingInserts) }
+            services.persistEvents(pendingInserts)
             services.observeMissingProfiles(pendingInserts)
             if relayFeedStatus != .streaming { relayFeedStatus = .streaming }
             return
@@ -952,7 +963,7 @@ final class FeedViewModel {
             relayFeedStatus = .streaming
         }
 
-        Task { await EventPersistQueue.shared.enqueue(batch) }
+        services.persistEvents(batch)
 
         // Hand the batch to the watcher: it dedupes against its own pending /
         // inflight / exhausted sets, batches into one kind-0 fan-out per 150
@@ -1490,8 +1501,9 @@ final class FeedViewModel {
     }
 
     /// One element of the Follows subscription: gate it, and buffer it for
-    /// the next flush. Returns whether it went into the feed.
-    private func acceptFollowsEvent(_ event: NostrEvent) -> Bool {
+    /// the next flush. Returns whether it went into the feed. Not private so
+    /// tests can deliver a live event.
+    func acceptFollowsEvent(_ event: NostrEvent) -> Bool {
         // Kind 5 is a deletion request, not feed content — ingest, persist,
         // and evict any author-matching note or repost already in the feed
         // before it can be short-circuited by `shouldDrop`.

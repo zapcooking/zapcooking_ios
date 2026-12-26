@@ -21,15 +21,16 @@ struct ReportedRepostTests {
                    tags: tags, content: content, sig: String(repeating: "0", count: 128))
     }
 
-    /// `embedded: false` is the form that only names the post.
-    private func repost(_ id: String, of inner: NostrEvent, embedded: Bool = true) -> NostrEvent {
+    /// `embedded: false` is the form that only names the post, and
+    /// `named: false` the one that only holds it.
+    private func repost(_ id: String, of inner: NostrEvent, embedded: Bool = true, named: Bool = true) -> NostrEvent {
         let data = try! JSONSerialization.data(withJSONObject: [
             "id": inner.id, "pubkey": inner.pubkey, "kind": inner.kind,
             "created_at": inner.createdAt, "tags": inner.tags,
             "content": inner.content, "sig": inner.sig,
         ])
         return note(id, by: alice, kind: 6,
-                    tags: [["e", inner.id], ["p", inner.pubkey], ["t", "foodstr"]],
+                    tags: (named ? [["e", inner.id], ["p", inner.pubkey]] : []) + [["t", "foodstr"]],
                     content: embedded ? String(data: data, encoding: .utf8)! : "")
     }
 
@@ -38,14 +39,13 @@ struct ReportedRepostTests {
     private var other: NostrEvent { note("bob-other", by: bob) }
     private var carols: NostrEvent { note("carol-1", by: carol) }
     private var reposts: [NostrEvent] {
-        [true, false].flatMap { embedded in
-            let form = embedded ? "embedded" : "named"
-            return [repost("reported-\(form)", of: reported, embedded: embedded),
-                    repost("carols-\(form)", of: carols, embedded: embedded),
-                    repost("other-\(form)", of: other, embedded: embedded)]
+        [("both", true, true), ("named", false, true), ("embedded", true, false)].flatMap { form, embedded, named in
+            [repost("reported-\(form)", of: reported, embedded: embedded, named: named),
+             repost("carols-\(form)", of: carols, embedded: embedded, named: named),
+             repost("other-\(form)", of: other, embedded: embedded, named: named)]
         }
     }
-    private let kept: Set<String> = ["other-embedded", "other-named"]
+    private let kept: Set<String> = ["other-both", "other-named", "other-embedded"]
 
     private func report() {
         ReportedContent.shared.hide(.event(reported))
@@ -116,6 +116,49 @@ struct ReportedRepostTests {
         }
     }
 
+    /// A home feed scrolled away from the top, with `waiting` behind the
+    /// new-posts pill. Nothing is stored or fetched.
+    private func feedHolding(_ waiting: [NostrEvent]) async -> FeedViewModel {
+        let services = FeedViewModel.StartupServices(
+            startLiveDiscovery: { _ in },
+            registerSweepSource: { _ in UUID() },
+            unregisterSweepSource: { _ in },
+            bootstrapRelaySets: { _ in },
+            pruneEventStore: { _ in },
+            queryIndexers: { _ in [] },
+            openFollowsSubscription: { _, id, _ in RelaySubscription(id: id) },
+            ensureProfiles: { _ in [:] },
+            observeMissingProfiles: { _ in },
+            persistEvents: { _ in }
+        )
+        let vm = FeedViewModel(keypair: Keypair(privkey: "", pubkey: me), services: services)
+        vm.setHoldNewPosts(true)
+        for event in waiting { #expect(vm.acceptFollowsEvent(event)) }
+        await settle { vm.pendingNewCount == waiting.count }
+        #expect(vm.pendingNewCount == waiting.count)
+        #expect(vm.events.isEmpty)
+        return vm
+    }
+
+    /// Reported while the posts wait behind "new posts": they don't appear
+    /// after the tap, and the number on it is right.
+    @Test func homeFeed_dropsWaitingPosts() async {
+        await isolated { _ in
+            let vm = await feedHolding([
+                repost("reported-both", of: reported),
+                repost("reported-named", of: reported, embedded: false),
+                repost("carols-embedded", of: carols, named: false),
+                carols,
+                repost("other-both", of: other),
+            ])
+            report()
+            await settle { vm.pendingNewCount == 1 }
+            #expect(vm.pendingNewCount == 1)
+            #expect(vm.applyPendingNewPosts() == 1)
+            #expect(vm.events.map(\.id) == ["other-both"])
+        }
+    }
+
     @Test func profile_dropsReposts() async {
         await isolated { _ in
             let vm = ProfileViewModel(pubkey: alice, activeUserPubkey: me)
@@ -171,8 +214,8 @@ struct ReportedRepostTests {
 
     @Test func innerRef_readsTheEmbeddedPost_thenTheTags() {
         let post = note("post", by: bob)
-        for embedded in [true, false] {
-            let ref = SafetyFilter.repostInnerRef(repost("r", of: post, embedded: embedded))
+        for (embedded, named) in [(true, true), (false, true), (true, false)] {
+            let ref = SafetyFilter.repostInnerRef(repost("r", of: post, embedded: embedded, named: named))
             #expect(ref.id == "post")
             #expect(ref.pubkey == bob)
         }
