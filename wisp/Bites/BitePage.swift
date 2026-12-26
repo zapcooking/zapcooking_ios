@@ -103,7 +103,7 @@ struct BitePageView: View {
                         ProgressView().tint(Color.wispPrimary).accessibilityLabel(BitesText.loading)
                     } else {
                         Text(look == .deletedByYou ? BitesText.deletedPage : BitesText.deletedByCreator)
-                            .font(AppFont.bodyLarge)
+                            .font(.subheadline)
                             .foregroundStyle(Color.wispOnSurface)
                             .multilineTextAlignment(.center)
                         Button(action: moreBites) { Text(BitesText.moreBites).frame(minHeight: 30) }

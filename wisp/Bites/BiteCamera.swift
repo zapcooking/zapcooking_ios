@@ -100,7 +100,7 @@ final class BiteCamera {
         turnPreview()
         // The angle is only right once the preview is on screen.
         levelWatch = level?.observe(\.videoRotationAngleForHorizonLevelPreview) { [weak self] _, _ in
-            Task { @MainActor in self?.turnPreview() }
+            Task { @MainActor [weak self] in self?.turnPreview() }
         }
     }
 

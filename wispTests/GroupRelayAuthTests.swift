@@ -218,13 +218,14 @@ private func closedFrame(_ subId: String, _ reason: String) -> String {
         await pool.ensureRelay(fakeRelayURL, keypair: first)
         await pool.ensureRelay(fakeRelayURL, keypair: first)
         #expect(transport.opened.count == 1)
-        await pool.ensureRelay(fakeRelayURL, keypair: try makeKeypair())
+        let second = try makeKeypair()
+        await pool.ensureRelay(fakeRelayURL, keypair: second)
         #expect(transport.opened.count == 2)
         let box = SubEventBox()
         _ = box.record(await pool.subscribe(relayUrl: fakeRelayURL, filter: groupFilter(), subId: "mine"))
         #expect(await eventually { transport.opened[1].reqCount(subId: "mine") == 1 })
         #expect(transport.opened[0].reqCount(subId: "mine") == 0)
-        await pool.releaseRelay(fakeRelayURL)
+        await pool.releaseRelay(fakeRelayURL, ownedBy: second.pubkey)
         #expect(await pool.authState(relayUrl: fakeRelayURL) == nil, "counted from one again")
     }
 

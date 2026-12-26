@@ -139,6 +139,14 @@ final class SafetyFilter: @unchecked Sendable {
             return .reported
         }
 
+        // A repost of a reported post, or of a post by a reported person, would
+        // bring it back.
+        if event.kind == 6, !s.reportedEventIds.isEmpty || !s.reportedPubkeys.isEmpty {
+            let inner = Self.repostInnerRef(event)
+            if let id = inner.id, s.reportedEventIds.contains(id) { return .reported }
+            if let author = inner.pubkey, s.reportedPubkeys.contains(author.lowercased()) { return .reported }
+        }
+
         if s.isBlocked(event.pubkey) {
             return .blocked
         }
@@ -350,13 +358,21 @@ final class SafetyFilter: @unchecked Sendable {
     /// (not private) so `EventStore.removeByAuthor` can reuse it to purge reposts
     /// of a blocked author from disk.
     static func repostInnerPubkey(_ event: NostrEvent) -> String? {
-        if !event.content.isEmpty,
-           let data = event.content.data(using: .utf8),
-           let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-           let pk = json["pubkey"] as? String, !pk.isEmpty {
-            return pk
+        repostInnerRef(event).pubkey
+    }
+
+    /// The id and author of the post a kind-6 repost is about. Each comes from
+    /// the embedded event, or else from the `e` or `p` tag.
+    static func repostInnerRef(_ event: NostrEvent) -> (id: String?, pubkey: String?) {
+        var json: [String: Any]?
+        if !event.content.isEmpty, let data = event.content.data(using: .utf8) {
+            json = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
         }
-        return event.tags.first(where: { $0.count >= 2 && $0[0] == "p" })?[1]
+        func value(_ field: String, orTag name: String) -> String? {
+            if let value = json?[field] as? String, !value.isEmpty { return value }
+            return event.tags.first(where: { $0.count >= 2 && $0[0] == name })?[1]
+        }
+        return (value("id", orTag: "e"), value("pubkey", orTag: "p"))
     }
 }
 

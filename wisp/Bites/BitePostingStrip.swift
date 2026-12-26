@@ -5,6 +5,10 @@ struct BitePostingStrip: View {
     /// Nil in the post composer: it can't open a clip, and the strip behind it speaks for both.
     let open: ((VideoRoute) -> Void)?
     private let posting: BitePosting
+    @Environment(\.verticalSizeClass) private var height
+    /// With the phone on its side, the keyboard leaves the composer no room for a message as well as the
+    /// writing and Publish. The strip behind the composer keeps it.
+    private var hasRoom: Bool { open != nil || height != .compact }
 
     init(_ posting: BitePosting? = nil, open: ((VideoRoute) -> Void)?) {
         self.posting = posting ?? .shared
@@ -12,7 +16,7 @@ struct BitePostingStrip: View {
     }
 
     var body: some View {
-        if let text = BitesText.text(posting.phase) {
+        if hasRoom, let text = BitesText.text(posting.phase) {
             // Above each other when the text is large.
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 4) { content(text) }
@@ -26,6 +30,10 @@ struct BitePostingStrip: View {
                 }
                 .padding(.vertical, 8)
             }
+            // In the composer the keyboard leaves little room. The text keeps all its lines, and what
+            // is being written gives way. A limit on its size keeps the longest message on screen.
+            .fixedSize(horizontal: false, vertical: true)
+            .dynamicTypeSize(...(open == nil ? DynamicTypeSize.accessibility1 : .accessibility5))
             .font(.subheadline.monospacedDigit())
             .foregroundStyle(Color.wispOnSurface)
             .padding(.leading, 16)
@@ -119,7 +127,8 @@ extension BitesText {
         case .uploading(let part): "Posting your Bite... \(Int(part * 100))%"
         case .publishing: "Posting your Bite... 100%"
         case .live: "Your Bite is live."
-        case .failed(.upload(let problem)): problem.map(text) ?? "Your video didn't upload. Try again."
+        case .failed(.upload(let problem?)): text(problem)
+        case .failed(.upload(nil)): "Your video didn't upload. Try again."
         case .failed(.publishing): "Your video is uploaded, but your Bite wasn't published. Try again."
         case .failed(.signing): "Your Bite wasn't posted. Try again."
         }

@@ -287,8 +287,10 @@ struct VideoView: View {
             )
             viewModel.loadComments(kind: route.kind, author: route.author, dTag: route.dTag)
         }
-        .task(id: viewModel.video?.id) {
-            guard let video = viewModel.video, BitePage.isClip(video) else { return }
+        // The video this view was drawn with. A saved one is there before this first runs, and asking
+        // for it then would ask the relays twice: again once the id has changed.
+        .task(id: viewModel.video?.id) { [video = viewModel.video] in
+            guard let video, BitePage.isClip(video) else { return }
             await bitePage.check(video, seenOn: route.relayHints + BiteTrail.shared.relays(of: video))
         }
         .onDisappear { viewModel.cancel() }
@@ -482,17 +484,21 @@ struct VideoView: View {
                 }
             }
             if !isCovered,
-               let alt = viewModel.metadata?.alt,
-               let title = viewModel.metadata?.title,
-               alt != title,
-               !alt.isEmpty {
-                Text(alt)
+               let description = Self.description(viewModel.metadata) {
+                Text(description)
                     .font(AppFont.bodySmall)
                     .foregroundStyle(Color.wispOnSurfaceVariant)
             }
         }
         .padding(.horizontal, 16)
         .padding(.top, 12)
+    }
+
+    /// The video's `alt` text, unless the title above it says the same. A Bite's only repeats it.
+    static func description(_ video: Nip71.Metadata?) -> String? {
+        guard let alt = video?.alt, let title = video?.title,
+              !alt.isEmpty, alt != title, alt != BiteTemplate.alt(title) else { return nil }
+        return alt
     }
 
     static func formatDuration(_ seconds: TimeInterval) -> String {
