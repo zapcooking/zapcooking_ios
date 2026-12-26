@@ -249,7 +249,16 @@ private struct BiteCameraView: View {
             .foregroundStyle(colour)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.borderless)
+        .buttonStyle(BiteToolStyle())
+    }
+}
+
+/// A tool that can't be used now is dimmed: with its own colour the system's styles don't do it.
+private struct BiteToolStyle: ButtonStyle {
+    @Environment(\.isEnabled) private var isEnabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label.opacity(!isEnabled ? 0.4 : configuration.isPressed ? 0.6 : 1)
     }
 }
 
