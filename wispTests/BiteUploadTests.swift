@@ -100,8 +100,8 @@ struct BiteUploadTests {
     }
 
     @Test func onlyAnAnswerIsTheServersFault() {
-        #expect([BiteUpload.Failure.refused(413), .badAnswer, .noServer].allSatisfy(\.isTheServers))
-        #expect(![BiteUpload.Failure.stalled, .notSigned].contains(where: \.isTheServers))
+        #expect([BiteUpload.Failure.refused(413), .badAnswer, .noServer].allSatisfy { $0.isTheServers })
+        #expect(![BiteUpload.Failure.stalled, .notSigned].contains { $0.isTheServers })
     }
 
     @Test func cancelledIsNotTheNextServersTurn() async {
