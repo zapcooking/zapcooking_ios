@@ -16,8 +16,12 @@ struct BitePostingStrip: View {
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 4) { content(text) }
                 VStack(alignment: .leading, spacing: 0) {
-                    Text(text)
-                    HStack(spacing: 4) { buttons }
+                    Text(text).padding(.trailing, 8)
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 4) { buttons }
+                        // At the largest sizes they don't fit next to each other either.
+                        VStack(alignment: .leading, spacing: 0) { buttons }
+                    }
                 }
                 .padding(.vertical, 8)
             }

@@ -377,11 +377,14 @@ private struct BitePreviewView: View {
     /// Post is where the record button was. A tap meant for the camera may not post anything.
     @State private var isSettled = false
     @State private var isWriting = false
+    /// The caption as it is in its box.
+    @State private var written = ""
     @State private var isPicking = false
     @FocusState private var isTyping: Bool
     @State private var loop: Loop?
     @State private var muted = false
     @Environment(\.scenePhase) private var phase
+    @Environment(\.dynamicTypeSize) private var textSize
 
     /// Keeps the looper alive with its player.
     private final class Loop {
@@ -444,18 +447,28 @@ private struct BitePreviewView: View {
 
     /// All of it is optional.
     private var details: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            if maker.isUnsaved {
+        // Large text and the keyboard together leave little room. Some of the video has to stay in
+        // reach, because a tap on it closes the keyboard.
+        let isTight = textSize.isAccessibilitySize
+        return VStack(alignment: .leading, spacing: 12) {
+            if maker.isUnsaved, !(isTight && isTyping) {
                 Text(BitesText.unsaved).padding(12).background(.black.opacity(0.75), in: RoundedRectangle(cornerRadius: 12))
             }
             if isWriting || !maker.draft.caption.isEmpty {
-                TextField(BitesText.addCaption, text: Binding { maker.draft.caption } set: { maker.setCaption($0) }, axis: .vertical)
-                    .lineLimit(1...4)
+                TextField(BitesText.addCaption, text: $written, axis: .vertical)
+                    .lineLimit(1...(isTight ? 2 : 4))
                     .focused($isTyping)
                     .padding(12)
                     .background(.black.opacity(0.75), in: RoundedRectangle(cornerRadius: 12))
                     .accessibilityLabel(BitesText.caption)
+                    // What's over the limit goes from the box at once, not when the keyboard closes.
+                    .onChange(of: written) {
+                        guard written != maker.draft.caption else { return }
+                        maker.setCaption(written)
+                        if written != maker.draft.caption { written = maker.draft.caption }
+                    }
                     .onAppear {
+                        written = maker.draft.caption
                         // It stays when the caption is made empty.
                         isWriting = true
                         if maker.draft.caption.isEmpty { isTyping = true }
