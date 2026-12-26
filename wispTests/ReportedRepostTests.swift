@@ -80,7 +80,7 @@ struct ReportedRepostTests {
         await isolated { account in
             #expect(reposts.allSatisfy { !SafetyFilter.shared.shouldDrop(event: $0, context: .feed) })
             report()
-            func shown() -> Set<String> {
+            @MainActor func shown() -> Set<String> {
                 Set(reposts.filter { !SafetyFilter.shared.shouldDrop(event: $0, context: .feed) }.map(\.id))
             }
             #expect(shown() == kept, "no await since the report")
@@ -176,7 +176,7 @@ struct ReportedRepostTests {
     /// The food feed shows the post itself, and only from a repost that holds it.
     @Test func foodFeed_dropsReposts_onScreen_onRefresh_andFromTheCache() async {
         await isolated { _ in
-            func feed(cache: [NostrEvent], relay: [NostrEvent]) -> OnlyFoodFeedViewModel {
+            @MainActor func feed(cache: [NostrEvent], relay: [NostrEvent]) -> OnlyFoodFeedViewModel {
                 let live = OnlyFoodFilter.live()
                 return OnlyFoodFeedViewModel(
                     pubkey: me,
