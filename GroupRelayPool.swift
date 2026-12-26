@@ -267,8 +267,10 @@ actor GroupRelayPool {
     }
 
     /// Decrement the refcount for `url`; if it reaches zero, close the socket and forget it.
-    func releaseRelay(_ url: String) {
-        guard let state = relays[url] else { return }
+    /// Does nothing if the connection belongs to another account, which can have switched in
+    /// while `pubkey`'s last action was still running.
+    func releaseRelay(_ url: String, ownedBy pubkey: String) {
+        guard let state = relays[url], state.keypair?.pubkey == pubkey else { return }
         let count = (groupCountByRelay[url] ?? 1) - 1
         if count <= 0 {
             groupCountByRelay.removeValue(forKey: url)
@@ -308,9 +310,10 @@ actor GroupRelayPool {
         return stream
     }
 
-    /// Cancel a single subscription.
-    func cancelSubscription(relayUrl: String, subId: String) {
-        guard let state = relays[relayUrl] else { return }
+    /// Cancel a single subscription. Two accounts in one room use the same `subId`, so this
+    /// too leaves another account's connection alone.
+    func cancelSubscription(relayUrl: String, subId: String, ownedBy pubkey: String) {
+        guard let state = relays[relayUrl], state.keypair?.pubkey == pubkey else { return }
         cancelSubscription(state: state, subId: subId)
     }
 

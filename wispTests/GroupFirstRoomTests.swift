@@ -2,7 +2,8 @@ import Foundation
 import Testing
 @testable import wisp
 
-/// Issue #347: the first room on a relay. The join or the new room must wait for the login.
+/// Issues #347 and #355: room changes and messages must wait for the login.
+/// Issue #350: what an account started must leave the next account's connection alone.
 /// Nothing here goes online.
 @Suite @MainActor struct GroupFirstRoomTests {
     private let relay = "wss://fake.relay.test"
@@ -19,8 +20,12 @@ import Testing
         let loginTime: TimeInterval
         /// How long a read waits for its answer.
         let readTime: TimeInterval
+        /// Logins wait for `answerLogins()`.
+        private var holdsLogins: Bool
 
-        init(publicRoom: Bool = true, acceptsLogin: Bool = true, loginTime: TimeInterval = 0, readTime: TimeInterval = 0) {
+        init(publicRoom: Bool = true, acceptsLogin: Bool = true, loginTime: TimeInterval = 0, readTime: TimeInterval = 0,
+             holdsLogins: Bool = false) {
+            self.holdsLogins = holdsLogins
             self.readTime = readTime
             self.loginTime = loginTime
             self.publicRoom = publicRoom
@@ -35,6 +40,8 @@ import Testing
         /// The kind of each event and whether it was accepted.
         var log: [String] { lock.withLock { writes } }
 
+        func answerLogins() { lock.withLock { holdsLogins = false } }
+
         func answer(_ socket: FakeGroupSocket, _ text: String) {
             guard let frame = (try? JSONSerialization.jsonObject(with: Data(text.utf8))) as? [Any],
                   let type = frame.first as? String else { return }
@@ -42,6 +49,7 @@ import Testing
             if type == "AUTH", let id = (frame[1] as? [String: Any])?["id"] as? String {
                 Task {
                     if loginTime > 0 { try? await Task.sleep(for: .seconds(loginTime)) }
+                    while lock.withLock({ holdsLogins }) { try? await Task.sleep(for: .milliseconds(5)) }
                     if acceptsLogin { lock.withLock { _ = loggedIn.insert(ObjectIdentifier(socket)) } }
                     socket.feed("[\"OK\",\"\(id)\",\(acceptsLogin),\"\"]")
                 }
@@ -128,6 +136,96 @@ import Testing
         await tearDown(rooms, pool)
     }
 
+    /// Runs `body` with a public room this account is already in, right after connecting.
+    private func withRoom(_ pantry: Pantry, _ body: (GroupRoomViewModel) async throws -> Void) async throws {
+        let (rooms, pool, keypair) = try makeRooms(pantry)
+        await rooms.silentJoin(relayUrl: relay, groupId: group)
+        let model = GroupRoomViewModel(keypair: keypair, relayUrl: relay, groupId: group,
+                                       repository: rooms.repository, pool: pool)
+        model.messageText = "Dinner at seven"
+        try await body(model)
+        await tearDown(rooms, pool)
+    }
+
+    private func message(_ id: String) -> GroupMessage {
+        GroupMessage(id: id, senderPubkey: "someone", content: "Dinner?", createdAt: 1, replyToId: nil, emojiTags: [:])
+    }
+
+    /// Issue #355.
+    @Test func aMessageRightAfterConnecting_waitsForTheLogin() async throws {
+        let pantry = Pantry(loginTime: 0.2, readTime: 0.2)
+        try await withRoom(pantry) { model in
+            model.setReplyTarget(message("first"))
+
+            await model.sendMessage()
+
+            #expect(pantry.log == ["9 true"])
+            #expect(model.sendError == nil && !model.isSending)
+            #expect(model.messageText.isEmpty && model.replyTarget == nil)
+            #expect(model.room?.messages.map(\.content) == ["Dinner at seven"])
+            #expect(model.room?.messages.first?.replyToId == "first")
+        }
+    }
+
+    @Test func whatIsTypedOrChosenDuringTheLogin_stays() async throws {
+        let pantry = Pantry(holdsLogins: true)
+        try await withRoom(pantry) { model in
+            model.setReplyTarget(message("first"))
+            let sending = Task { await model.sendMessage() }
+            let deadline = Date().addingTimeInterval(8)
+            while Date() < deadline, !model.isSending { try await Task.sleep(for: .milliseconds(5)) }
+            #expect(model.isSending && pantry.log.isEmpty)
+
+            model.messageText = "Bring salad"
+            model.setReplyTarget(message("second"))
+            pantry.answerLogins()
+            await sending.value
+
+            #expect(pantry.log == ["9 true"])
+            #expect(model.room?.messages.map(\.content) == ["Dinner at seven"])
+            #expect(model.room?.messages.first?.replyToId == "first")
+            #expect(model.messageText == "Bring salad")
+            #expect(model.replyTarget?.id == "second")
+        }
+    }
+
+    @Test func aMessageRefusedAfterTheLogin_staysInTheBoxWithTheReason() async throws {
+        let pantry = Pantry(acceptsLogin: false)
+        try await withRoom(pantry) { model in
+            model.setReplyTarget(message("first"))
+
+            await model.sendMessage()
+
+            #expect(pantry.log == ["9 false"])
+            #expect(model.sendError == "restricted: kind 9 requires authentication on this relay")
+            #expect(model.messageText == "Dinner at seven")
+            #expect(model.replyTarget?.id == "first")
+            #expect(model.room?.messages.isEmpty == true && !model.isSending)
+        }
+    }
+
+    /// Once logged in, a message goes out without another request to the relay.
+    @Test func aMessageAfterTheLogin_asksForNothingMore() async throws {
+        let pantry = Pantry()
+        let transport = FakeGroupTransport(answer: { pantry.answer($0, $1) })
+        let (rooms, pool, keypair) = try makeRooms(transport)
+        await rooms.silentJoin(relayUrl: relay, groupId: group)
+        let model = GroupRoomViewModel(keypair: keypair, relayUrl: relay, groupId: group,
+                                       repository: rooms.repository, pool: pool)
+        func requests() throws -> Int { try #require(transport.latest).sent.filter { $0.hasPrefix("[\"REQ\",\"grp-login-") }.count }
+        model.messageText = "One"
+        await model.sendMessage()
+        #expect(await pool.authState(relayUrl: relay) == .authenticated)
+        let before = try requests()
+
+        model.messageText = "Two"
+        await model.sendMessage()
+
+        #expect(pantry.log == ["9 true", "9 true"])
+        #expect(try requests() == before)
+        await tearDown(rooms, pool)
+    }
+
     @Test func aRefusedLogin_showsTheRelaysAnswer() async throws {
         let pantry = Pantry(acceptsLogin: false)
         let (rooms, pool, _) = try makeRooms(pantry)
@@ -158,7 +256,7 @@ import Testing
     }
 
     @Test func anAccountSwitchDuringTheLogin_keepsTheOldAccountsJoinOffTheNewConnection() async throws {
-        let pantry = Pantry(loginTime: 0.5)
+        let pantry = Pantry(holdsLogins: true)
         let transport = FakeGroupTransport(answer: { pantry.answer($0, $1) })
         let (rooms, pool, _) = try makeRooms(transport)
         let (_, _, second) = try makeRooms(transport)
@@ -168,6 +266,7 @@ import Testing
 
         // The new account connects before the old one's connections are closed.
         await pool.ensureRelay(relay, keypair: second)
+        pantry.answerLogins()
 
         guard case .failure(.network) = await joining.value else { Issue.record("The join didn't end"); return }
         #expect(transport.opened.count == 2)
@@ -186,6 +285,77 @@ import Testing
 
         #expect(eventsSent(transport) == 0)
         await pool.shutdownAll()
+    }
+
+    private func isClosed(_ socket: FakeGroupSocket, _ kind: String) -> Bool {
+        socket.sent.contains { $0.hasPrefix("[\"CLOSE\",\"grp-\(kind)-") }
+    }
+
+    /// Runs `body` with two accounts on one relay. The second has a room there and connects while
+    /// the first one's `action` waits for its login. Then the second one's connection must still work.
+    private func switchAccounts(during action: @escaping (GroupListViewModel) async -> Bool,
+                                firstIsInTheRoom: Bool = false) async throws {
+        let pantry = Pantry(holdsLogins: true)
+        let transport = FakeGroupTransport(answer: { pantry.answer($0, $1) })
+        let (firstRooms, pool, _) = try makeRooms(transport)
+        let secondKeypair = try makeRooms(transport).2
+        let secondRooms = GroupListViewModel(keypair: secondKeypair, pool: pool, sendList: { _, _ in })
+        if firstIsInTheRoom { await firstRooms.silentJoin(relayUrl: relay, groupId: group) }
+        let running = Task { await action(firstRooms) }
+        let deadline = Date().addingTimeInterval(8)
+        while Date() < deadline, transport.latest?.sentAuthEventId == nil { try await Task.sleep(for: .milliseconds(10)) }
+
+        await secondRooms.silentJoin(relayUrl: relay, groupId: group)
+        pantry.answerLogins()
+        #expect(await running.value == false, "the first account's action must fail")
+
+        #expect(transport.opened.count == 2)
+        let socket = try #require(transport.latest)
+        while Date() < deadline, await pool.authState(relayUrl: relay) != .authenticated {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(await pool.authState(relayUrl: relay) == .authenticated)
+        #expect(!socket.cancelled)
+        for kind in ["msg", "meta", "admins", "members", "react"] { #expect(!isClosed(socket, kind), "\(kind)") }
+
+        // News from the relay still reaches the room.
+        let sender = try makeRooms(transport).2
+        let event = try await Signer.sign(keypair: sender, kind: Nip29.kindGroupMetadata,
+                                          tags: [["d", group], ["name", "Still here"]], content: "")
+        socket.feed("[\"EVENT\",\"grp-meta-\(group)\",\(event.toJSON())]")
+        func name() -> String? { secondRooms.repository.getRoom(relayUrl: relay, groupId: group)?.metadata?.name }
+        while Date() < deadline, name() != "Still here" { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(name() == "Still here")
+        await tearDown(firstRooms, pool)
+        await tearDown(secondRooms, pool)
+    }
+
+    /// Issue #350.
+    @Test func aFailedJoin_leavesTheNextAccountsConnectionOpen() async throws {
+        try await switchAccounts(during: { [relay] in await self.worked($0.joinGroup(relayUrl: relay, groupId: "other-group")) })
+    }
+
+    @Test func aFailedNewRoom_leavesTheNextAccountsConnectionOpen() async throws {
+        try await switchAccounts(during: { [relay] in await self.worked($0.createGroup(relayUrl: relay, name: "New room")) })
+    }
+
+    /// Both accounts are in the room, so their subscriptions have the same names.
+    @Test func takingARoomOffTheList_leavesTheNextAccountsSubscriptionsOpen() async throws {
+        try await switchAccounts(during: { [relay, group] in
+            let left = await self.worked($0.leaveGroup(relayUrl: relay, groupId: group))
+            await $0.removeFromList(relayUrl: relay, groupId: group)
+            return left
+        }, firstIsInTheRoom: true)
+    }
+
+    @Test func anAccountsOwnFailedJoin_closesItsConnection() async throws {
+        let transport = FakeGroupTransport(answer: { [pantry = Pantry(acceptsLogin: false)] in pantry.answer($0, $1) })
+        let (rooms, pool, _) = try makeRooms(transport)
+
+        #expect(!worked(await rooms.joinGroup(relayUrl: relay, groupId: group)))
+
+        #expect(try #require(transport.latest).cancelled)
+        #expect(await pool.authState(relayUrl: relay) == nil)
     }
 
     @Test func aConnectionLostDuringTheLogin_endsTheWait() async throws {

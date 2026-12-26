@@ -171,6 +171,24 @@ struct BitePageTests {
         #expect(trail.relays(of: Self.clip("n", kind: 1)).isEmpty)
     }
 
+    @Test func theLineForOtherAppsIsNotUnderTheTitle() {
+        func line(_ title: String?, _ alt: String) -> String? {
+            let event = NostrEvent(
+                id: "1", pubkey: cook, kind: 34236, createdAt: 100,
+                tags: [["d", "soup"], ["imeta", "url https://a.example/1.mp4", "m video/mp4"], ["alt", alt]]
+                    + (title.map { [["title", $0]] } ?? []),
+                content: "", sig: ""
+            )
+            return VideoView.description(Nip71.metadata(of: event))
+        }
+        #expect(line("Plum cake", "Cooking video: Plum cake") == nil)
+        #expect(line("Plum cake", "Plum cake") == nil)
+        #expect(line(nil, "Cooking video") == nil)
+        // What someone wrote for people who can't see it stays.
+        #expect(line("Plum cake", "Hands cut plums on a board") == "Hands cut plums on a board")
+        #expect(line("Plum cake", "Cooking video: with sound") == "Cooking video: with sound")
+    }
+
     @Test func withBitesOffNothingIsAClip() {
         #expect(!BitePage.isClip(Self.clip()) && !BitePage.isClip(Self.clip(kind: 22)) && !BitePage.isClip(nil))
     }

@@ -245,10 +245,20 @@ private struct BiteCameraView: View {
                 Text(name).font(.caption).multilineTextAlignment(.center)
             }
             .frame(maxWidth: .infinity, minHeight: 48)
+            // Not a tint: the page's white would win.
+            .foregroundStyle(colour)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.borderless)
-        .tint(colour)
+        .buttonStyle(BiteToolStyle())
+    }
+}
+
+/// A tool that can't be used now is dimmed: with its own colour the system's styles don't do it.
+private struct BiteToolStyle: ButtonStyle {
+    @Environment(\.isEnabled) private var isEnabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label.opacity(!isEnabled ? 0.4 : configuration.isPressed ? 0.6 : 1)
     }
 }
 
