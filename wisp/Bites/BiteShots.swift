@@ -5,6 +5,7 @@ import Foundation
 ///
 /// A shot is recorded to `inProgress` and gets its number once it's finished. When the app was
 /// closed between the two, the next `init` does it. So open them once, and never during a shot.
+/// What `init` can't read stays in the folder until the cook says it may go.
 nonisolated struct BiteShots: Sendable {
     /// In seconds, for all shots together. A chosen video has limits of its own.
     static let longest = 15.0
@@ -17,6 +18,8 @@ nonisolated struct BiteShots: Sendable {
 
     private let folder: URL
     private(set) var shots: [Shot] = []
+    /// Found by `init`, but not readable now. It may be later.
+    private(set) var unreadable: [URL] = []
 
     var seconds: Double { shots.reduce(0) { $0 + $1.seconds } }
     /// How long the next shot may be.
@@ -31,7 +34,17 @@ nonisolated struct BiteShots: Sendable {
     }
 
     /// Where the camera records to. It isn't a shot until `keep`.
-    var inProgress: URL { folder.appendingPathComponent("recording.mov") }
+    var inProgress: URL { folder.appendingPathComponent(Self.recording) }
+    private static let recording = "recording.mov"
+
+    /// The shots put together. Made again each time, so an old or half a one is never used.
+    var finished: URL { folder.appendingPathComponent("bite.mp4") }
+
+    /// Whether something was recorded and not posted. Doesn't open anything.
+    static func isWaiting(in folder: URL) -> Bool {
+        let found = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
+        return found.contains { number($0) != nil || $0.lastPathComponent == recording }
+    }
 
     /// In the folder that `AppDataWipe` empties.
     static func folder(for pubkey: String, in root: URL = .applicationSupportDirectory.appendingPathComponent("wisp", isDirectory: true)) -> URL {
@@ -49,20 +62,29 @@ nonisolated struct BiteShots: Sendable {
         let files = FileManager.default
         let found = try files.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
         for file in found.sorted(by: { (Self.number($0) ?? 0) < (Self.number($1) ?? 0) }) where Self.number(file) != nil {
-            // One that can't be read now may be readable later, so it isn't deleted.
-            if let seconds = await length(file), seconds > 0 { shots.append(Shot(file: file, seconds: seconds)) }
+            if let seconds = await length(file), seconds > 0 { shots.append(Shot(file: file, seconds: seconds)) } else { unreadable.append(file) }
         }
-        // Finished, but the app was closed before `keep`.
-        try clear(await length(inProgress))
+        // The app was closed before `keep`, or halfway through the shot.
+        guard hasLeftover else { return }
+        if let seconds = await length(inProgress), seconds > 0 { try keep(seconds: seconds) } else { unreadable.append(inProgress) }
+    }
+
+    var hasLeftover: Bool { FileManager.default.fileExists(atPath: inProgress.path) }
+
+    /// The readable shots stay.
+    mutating func deleteUnreadable() throws {
+        while let file = unreadable.last {
+            if FileManager.default.fileExists(atPath: file.path) { try FileManager.default.removeItem(at: file) }
+            unreadable.removeLast()
+        }
     }
 
     /// Before a shot, `inProgress` has to be free. What's left there becomes a shot, and only goes
-    /// when it has no length, because it was cut off halfway. Throws if it can't be kept.
+    /// when it has no length: the cook was told that it didn't record. Throws if it can't be kept.
     mutating func clear(_ length: Double?) throws {
         try makeFolder()
-        let files = FileManager.default
-        guard files.fileExists(atPath: inProgress.path) else { return }
-        if let length, length > 0 { try keep(seconds: length) } else { try files.removeItem(at: inProgress) }
+        guard hasLeftover else { return }
+        if let length, length > 0 { try keep(seconds: length) } else { try FileManager.default.removeItem(at: inProgress) }
     }
 
     private func makeFolder() throws {
@@ -99,5 +121,6 @@ nonisolated struct BiteShots: Sendable {
         // The folder stays, so that the next shot has a place.
         for file in try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil) { try FileManager.default.removeItem(at: file) }
         shots = []
+        unreadable = []
     }
 }
