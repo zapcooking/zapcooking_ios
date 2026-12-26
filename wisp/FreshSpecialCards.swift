@@ -50,7 +50,7 @@ struct FreshSpotlightCard: View {
 
     /// Tiles share one height: room for a picture when any post shows one.
     private var tileHeight: CGFloat {
-        settings.autoLoadMedia && posts.contains { FreshSpotlightTile.firstImage($0) != nil } ? 248 : 168
+        settings.autoLoadMedia && posts.contains { FreshSpotlightTile.picture($0) != nil } ? 248 : 168
     }
 
     var body: some View {
@@ -96,11 +96,20 @@ struct FreshSpotlightTile: View {
     @Environment(AppSettings.self) private var settings
 
     private var name: String { profile?.displayString ?? Nip19.shortNpub(hex: event.pubkey) }
-    private var image: URL? { FreshSpotlightTile.firstImage(event).flatMap(URL.init(string:)) }
+    private var image: URL? { FreshSpotlightTile.picture(event).flatMap(URL.init(string:)) }
     /// Every profile the card knows (the author's and anyone mentioned).
     var profiles: [String: ProfileData] = [:]
 
-    private var text: String { FreshSpotlightTile.plainText(event, profiles: profiles) }
+    private var text: String { FreshSpotlightTile.words(event, profiles: profiles) }
+
+    /// A covered post has neither its picture nor its words here. The tap opens it, where Show is.
+    static func picture(_ event: NostrEvent) -> String? {
+        SensitivePosts.shared.isCovered(event) ? nil : firstImage(event)
+    }
+
+    static func words(_ event: NostrEvent, profiles: [String: ProfileData]) -> String {
+        SensitivePosts.shared.isCovered(event) ? SensitivePosts.label : plainText(event, profiles: profiles)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {

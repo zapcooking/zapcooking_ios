@@ -36,7 +36,13 @@ nonisolated final class DeletedPosts {
 @MainActor
 @Observable
 final class DeletionSender {
-    private static func announce(_ deletion: NostrEvent) {
+    /// Remembers a request that a relay has taken, and tells the screens that show the posts.
+    ///
+    /// A quoted-note card elsewhere in the app should read "deleted by its author"
+    /// immediately, not after some relay happens to answer a kind-5 query.
+    static func record(_ deletion: NostrEvent) async {
+        DeletionTracker.shared.ingest(deletion)
+        await EventPersistQueue.shared.enqueue(deletion)
         let ids = deletion.tags.filter { $0.count >= 2 && $0[0] == "e" }.map { $0[1] }
         NotificationCenter.default.post(name: .eventDeletionRecorded, object: nil, userInfo: ["eventIds": ids, "author": deletion.pubkey])
     }
@@ -111,12 +117,7 @@ final class DeletionSender {
 
         let succeeded = await RelayPool.publish(event: event, to: Array(set), timeout: 8)
         if succeeded.isEmpty { throw SendError.publishFailed }
-        // Record locally too: a quoted-note card elsewhere in the app should
-        // read "deleted by its author" immediately, not after some relay
-        // happens to answer a kind-5 query.
-        DeletionTracker.shared.ingest(event)
-        await EventPersistQueue.shared.enqueue(event)
-        Self.announce(event)
+        await Self.record(event)
     }
 
     /// Publish a kind-5 referencing `targetEvent.id`. The caller MUST verify `targetEvent.pubkey
@@ -148,9 +149,7 @@ final class DeletionSender {
 
         let targets = await relays(for: [targetEvent] + versions, by: keypair.pubkey)
         guard await send(event, targets) else { throw SendError.publishFailed }
-        DeletionTracker.shared.ingest(event)
-        await EventPersistQueue.shared.enqueue(event)
-        Self.announce(event)
+        await Self.record(event)
         return true
     }
 
