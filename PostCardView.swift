@@ -2208,19 +2208,9 @@ struct PostCardView: View {
                 isRepost: false
             )
         }
-        let key = event.id as NSString
-        let inner: NostrEvent? = {
-            if let s = resolvedInnerFromStore { return s }
-            if let box = Self.innerEventCache.object(forKey: key) { return box.event }
-            guard !event.content.isEmpty,
-                  let data = event.content.data(using: .utf8),
-                  let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  let parsed = NostrEvent(json: json)
-            else { return nil }
-            Self.innerEventCache.setObject(InnerEventBox(parsed), forKey: key)
-            return parsed
-        }()
-        if let inner {
+        // Lists leave out a repost of something reported when they can tell from
+        // the repost. Who wrote a fetched original is only known here.
+        if let inner = repostOriginal, !ReportedContent.shared.isHidden(inner) {
             return ResolvedPost(
                 event: inner,
                 profile: profiles[inner.pubkey] ?? ProfileRepository.shared.get(inner.pubkey),
@@ -2236,6 +2226,22 @@ struct PostCardView: View {
             profile: profile ?? ProfileRepository.shared.get(event.pubkey),
             isRepost: true
         )
+    }
+
+    /// The post this repost is about, once it's known: fetched, or embedded in
+    /// the repost. Also when the member reported it, and it isn't shown.
+    private var repostOriginal: NostrEvent? {
+        guard event.kind == 6 else { return nil }
+        if let resolvedInnerFromStore { return resolvedInnerFromStore }
+        let key = event.id as NSString
+        if let box = Self.innerEventCache.object(forKey: key) { return box.event }
+        guard !event.content.isEmpty,
+              let data = event.content.data(using: .utf8),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let parsed = NostrEvent(json: json)
+        else { return nil }
+        Self.innerEventCache.setObject(InnerEventBox(parsed), forKey: key)
+        return parsed
     }
 
     /// Composite `.task` key so a retry (`innerFetchAttempt` bump) re-runs
@@ -2263,15 +2269,11 @@ struct PostCardView: View {
     }
 
     /// Drive the cache→store→relay ladder for tag-only kind-6 reposts.
-    /// Bails early when the inner is already resolvable (the JSON-content
-    /// or static-cache paths inside `resolveRepost` would return it
-    /// synchronously) so the relay query is reserved for reposts that
-    /// genuinely need a network round-trip.
+    /// Bails early when the inner is already known (`repostOriginal`) so the
+    /// relay query is reserved for reposts that genuinely need a network
+    /// round-trip.
     private func fetchInnerForRepost() async {
-        guard event.kind == 6, resolvedInnerFromStore == nil else { return }
-        // If `resolveRepost` would already return the inner (via static
-        // cache or JSON-in-content), there's nothing to fetch.
-        if resolveRepost().event.id != event.id { return }
+        guard event.kind == 6, repostOriginal == nil else { return }
         guard let innerId = FeedViewModel.innerRepostRef(of: event)?.id else { return }
 
         innerFetchFailed = false
@@ -2296,28 +2298,33 @@ struct PostCardView: View {
 
     /// Body replacement shown while the tag-only repost's inner kind-1 is
     /// either still in flight (spinner) or definitively missing after the
-    /// broader retry (tap-to-retry button). Sits under the "Reposted by"
+    /// broader retry (tap-to-retry button). When the inner is known and still
+    /// not shown, the member reported it, and there's nothing to retry.
+    /// Sits under the "Reposted by"
     /// banner; the reposter avatar/name/timestamp + action bar are all
     /// suppressed because they'd be redundant or operate on the wrong id.
     @ViewBuilder
     private var unresolvedRepostPlaceholder: some View {
+        let isReported = repostOriginal != nil
         HStack(spacing: 10) {
-            if innerFetchFailed {
+            if isReported || innerFetchFailed {
                 Image(systemName: "questionmark.circle")
                     .foregroundStyle(.tertiary)
                 Text("Reposted note unavailable")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 Spacer(minLength: 0)
-                Button {
-                    innerFetchFailed = false
-                    innerFetchAttempt += 1
-                } label: {
-                    Text("Retry")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(Color.zapInteractive)
+                if !isReported {
+                    Button {
+                        innerFetchFailed = false
+                        innerFetchAttempt += 1
+                    } label: {
+                        Text("Retry")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(Color.zapInteractive)
+                    }
+                    .buttonStyle(.plain)
                 }
-                .buttonStyle(.plain)
             } else {
                 ProgressView()
                     .tint(Color.zapInteractive)

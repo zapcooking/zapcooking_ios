@@ -138,7 +138,7 @@ nonisolated struct OnlyFoodFilter: Sendable {
 
     /// NIP-18 repost (kind 6). Android's pre-checks run on the OUTER event;
     /// the inner note is parsed from `content` (blank or unparseable → drop
-    /// silently) and then judged: app blocklist → user-blocked → muted word
+    /// silently) and then judged: app blocklist → user-blocked → reported → muted word
     /// on the inner content → structural spam on the inner note → web of
     /// trust, which drops only when BOTH the reposter and the inner author
     /// fail — a trusted reposter surfacing a stranger's food note is allowed.
@@ -154,6 +154,7 @@ nonisolated struct OnlyFoodFilter: Sendable {
         }
         if isAppListed(inner.pubkey) { return (.blockedPubkey, inner) }
         if isUserBlocked(inner.pubkey) { return (.userBlocked, inner) }
+        if isDeleted(inner.id) { return (.deleted, inner) }
         if containsMutedWord(inner.content) { return (.mutedWord, inner) }
         if Self.isStructuralSpam(inner) { return (.structuralSpam, inner) }
         if isWotFiltered(event.pubkey) && isWotFiltered(inner.pubkey) { return (.wotFiltered, inner) }

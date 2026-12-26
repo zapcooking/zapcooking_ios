@@ -168,12 +168,12 @@ extension Array where Element == NostrEvent {
             if eventIds.contains(event.id) || pubkeys.contains(event.pubkey.lowercased()) {
                 return false
             }
-            // A repost wrapping a hidden author's note hides with them, as in
-            // `SafetyFilter.shouldDrop` and the home feed's observer.
-            if event.kind == 6, !pubkeys.isEmpty,
-               let inner = SafetyFilter.repostInnerPubkey(event),
-               pubkeys.contains(inner.lowercased()) {
-                return false
+            // A repost of a hidden post, or of a hidden author's post, hides
+            // with it, as in `SafetyFilter.shouldDrop`.
+            if event.kind == 6 {
+                let inner = SafetyFilter.repostInnerRef(event)
+                if let id = inner.id, eventIds.contains(id) { return false }
+                if let author = inner.pubkey, pubkeys.contains(author.lowercased()) { return false }
             }
             return true
         }
