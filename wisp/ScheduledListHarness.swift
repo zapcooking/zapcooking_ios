@@ -6,6 +6,9 @@ import SwiftUI
 /// no login, a throwaway keypair, and a scripted scheduler in place of the
 /// network. `-ScheduledListHarnessEmpty YES` starts with nothing scheduled.
 ///
+/// `-DraftsHarness YES` opens on the Drafts tab instead, with one draft of each
+/// shape its rows show, for `DraftsListScreenshotsUITests`.
+///
 /// The scripted list holds one post of each shape the row has to preview (a
 /// note with a picture, a poll, a picture post, a reply, a video) and one
 /// that failed. Cancelling the poll is refused as already published;
@@ -20,8 +23,42 @@ struct ScheduledListHarness: View {
         let vm = DraftsViewModel(keypair: Keypair(privkey: Hex.encode(priv), pubkey: pub))
         let empty = UserDefaults.standard.bool(forKey: "ScheduledListHarnessEmpty")
         vm.scheduledListing = ScriptedScheduler(privkey: priv, pubkey: pub, empty: empty)
-        vm.selectedTab = .scheduled
+        if UserDefaults.standard.bool(forKey: "DraftsHarness") {
+            let events = Self.savedDrafts(privkey: priv, pubkey: pub)
+            vm.draftRelays.query = { _, _ in events }
+        } else {
+            vm.draftRelays.query = { _, _ in [] }
+            vm.selectedTab = .scheduled
+        }
         _viewModel = State(initialValue: vm)
+    }
+
+    /// Signed and encrypted like the real ones, newest first.
+    private static func savedDrafts(privkey: Data, pubkey: String) -> [NostrEvent] {
+        let drafts: [(kind: Int, content: String, tags: [[String]])] = [
+            (30023, "## Chef's notes\n\nA **slow** Tuscan stew: beef, garlic and a lot of black pepper.\n\n## Ingredients\n\n- 1 kg beef shin",
+             [["title", "Peposo alla fornacina"], ["t", "zapcooking"]]),
+            (30023, "Long before anyone wrote it down...",
+             [["title", "What a sourdough starter remembers"], ["summary", "Forty years of one jar, and the four kitchens it has lived in."]]),
+            (1068, "Brisket or ribs for Saturday?",
+             Nip88.buildPollTags(options: [.init(id: "a", label: "Brisket"), .init(id: "b", label: "Ribs")], endsAt: NostrClock.now() + 90_000)),
+            (1, "Low and slow is the answer.", [["e", String(repeating: "a", count: 64), "", "reply"]]),
+            (1, "Sunday roast, step by step. Start the potatoes first.", []),
+        ]
+        guard let key = try? Nip44.getConversationKey(
+            privkey32: privkey, peerXonlyPubkey32: Hex.decode(pubkey) ?? Data()
+        ) else { return [] }
+        return drafts.enumerated().compactMap { index, draft in
+            let at = NostrClock.now() - index * 3_700
+            let json = Nip37.serializeInner(
+                pubkeyHex: pubkey, innerKind: draft.kind, content: draft.content, tags: draft.tags, createdAt: at
+            )
+            guard let cipher = try? Nip44.encrypt(plaintext: json, conversationKey: key) else { return nil }
+            return try? NostrEvent.sign(
+                privkey32: privkey, pubkey: pubkey, kind: Nip37.kindDraft, createdAt: at,
+                tags: Nip37.wrapperTags(dTag: "draft-\(index)", innerKind: draft.kind), content: cipher
+            )
+        }
     }
 
     @Environment(\.colorScheme) private var systemColorScheme

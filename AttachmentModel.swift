@@ -158,7 +158,7 @@ enum AttachmentModel {
         "mp4", "mov", "webm", "m3u8",
     ]
 
-    private static func isMediaUrl(_ token: String) -> Bool {
+    static func isMediaUrl(_ token: String) -> Bool {
         guard let url = URL(string: token),
               let host = url.host, !host.isEmpty,
               let scheme = url.scheme?.lowercased(),

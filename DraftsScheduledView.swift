@@ -7,6 +7,7 @@ struct DraftsScheduledView: View {
 
     @State private var viewModel: DraftsViewModel
     @State private var openedDraft: Nip37.Draft?
+    @State private var showNotEditable = false
     @Environment(\.dismiss) private var dismiss
 
     init(keypair: Keypair) {
@@ -96,7 +97,13 @@ struct DraftsScheduledView: View {
                         DraftRow(
                             draft: draft,
                             authorPubkey: keypair.pubkey,
-                            onOpen: { openedDraft = draft },
+                            onOpen: {
+                                if ComposeViewModel.canReopen(draft) {
+                                    openedDraft = draft
+                                } else {
+                                    showNotEditable = true
+                                }
+                            },
                             onDelete: {
                                 Task { await viewModel.deleteDraft(dTag: draft.dTag) }
                             }
@@ -106,6 +113,11 @@ struct DraftsScheduledView: View {
                 }
             }
             .refreshable { await viewModel.loadDrafts() }
+            .alert("Can't open this draft", isPresented: $showNotEditable) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text(ComposeViewModel.draftNotEditableMessage)
+            }
         }
     }
 
@@ -260,9 +272,6 @@ private struct DraftRow: View {
     }
 
     var body: some View {
-        let extraction = Self.extractMedia(from: draft.content)
-        let isLong = extraction.text.count > Self.longDraftCharCount
-
         HStack(alignment: .top, spacing: 10) {
             CachedAvatarView(url: profile?.picture, size: 36)
             VStack(alignment: .leading, spacing: 6) {
@@ -271,7 +280,7 @@ private struct DraftRow: View {
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(.primary)
                         .lineLimit(1)
-                    if isReply {
+                    if isReply && !draft.isLongForm {
                         Text("REPLY")
                             .font(.caption2.weight(.bold))
                             .padding(.horizontal, 6)
@@ -284,48 +293,10 @@ private struct DraftRow: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
-                let collapsed = isLong && !contentExpanded
-                let bodyCap: CGFloat? = collapsed ? Self.collapsedBodyHeight : nil
-                RichContentView(
-                    content: extraction.text,
-                    tags: draft.tags,
-                    profiles: ProfileRepository.shared.getAll(referencedPubkeys(in: draft)),
-                    showLinkPreviews: false
-                )
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxHeight: bodyCap, alignment: .top)
-                .clipped()
-                .overlay(alignment: .bottom) {
-                    if collapsed {
-                        LinearGradient(
-                            colors: [Color.wispBackground.opacity(0), Color.wispBackground],
-                            startPoint: .top,
-                            endPoint: .bottom
-                        )
-                        .frame(height: 32)
-                        .allowsHitTesting(false)
-                    }
-                }
-
-                if isLong {
-                    Button {
-                        withAnimation(.easeInOut(duration: 0.2)) {
-                            contentExpanded.toggle()
-                        }
-                    } label: {
-                        Text(contentExpanded ? "Show less" : "Show more")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(Color.wispPrimary)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 5)
-                            .background(Color.wispSurfaceVariant.opacity(0.6), in: Capsule())
-                            .contentShape(Capsule())
-                    }
-                    .buttonStyle(.plain)
-                }
-
-                if !extraction.imageUrls.isEmpty {
-                    thumbnailRow(extraction.imageUrls)
+                if draft.isLongForm {
+                    longFormContent
+                } else {
+                    noteContent
                 }
             }
 
@@ -343,6 +314,87 @@ private struct DraftRow: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .contentShape(Rectangle())
         .onTapGesture { onOpen() }
+    }
+
+    @ViewBuilder
+    private var noteContent: some View {
+        // A poll may have its options before its question.
+        if draft.content.isEmpty, !draft.pollOptions.isEmpty {
+            Text(draft.pollOptions.joined(separator: " \u{00B7} "))
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .lineLimit(2)
+        }
+        let extraction = Self.extractMedia(from: draft.content)
+        let isLong = extraction.text.count > Self.longDraftCharCount
+        let collapsed = isLong && !contentExpanded
+        let bodyCap: CGFloat? = collapsed ? Self.collapsedBodyHeight : nil
+        RichContentView(
+            content: extraction.text,
+            tags: draft.tags,
+            profiles: ProfileRepository.shared.getAll(referencedPubkeys(in: draft)),
+            showLinkPreviews: false
+        )
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(maxHeight: bodyCap, alignment: .top)
+        .clipped()
+        .overlay(alignment: .bottom) {
+            if collapsed {
+                LinearGradient(
+                    colors: [Color.wispBackground.opacity(0), Color.wispBackground],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+                .frame(height: 32)
+                .allowsHitTesting(false)
+            }
+        }
+
+        if isLong {
+            Button {
+                withAnimation(.easeInOut(duration: 0.2)) {
+                    contentExpanded.toggle()
+                }
+            } label: {
+                Text(contentExpanded ? "Show less" : "Show more")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(Color.wispPrimary)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 5)
+                    .background(Color.wispSurfaceVariant.opacity(0.6), in: Capsule())
+                    .contentShape(Capsule())
+            }
+            .buttonStyle(.plain)
+        }
+
+        if !extraction.imageUrls.isEmpty {
+            thumbnailRow(extraction.imageUrls)
+        }
+    }
+
+    /// Badge, title and a few lines, like the article card in the feed, instead
+    /// of the whole markdown body.
+    @ViewBuilder
+    private var longFormContent: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text(draft.isRecipe ? "RECIPE" : "ARTICLE")
+                .font(AppFont.labelSmall)
+                .foregroundStyle(Color.zapInteractive)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2)
+                .background(Color.zapSubtleFill, in: RoundedRectangle(cornerRadius: 4))
+            Text(draft.tagValue("title") ?? "Untitled")
+                .font(AppFont.scaled(15, weight: .semibold))
+                .foregroundStyle(Color.wispOnSurface)
+                .lineLimit(2)
+        }
+        let excerpt = DraftExcerpt.text(for: draft)
+        if !excerpt.isEmpty {
+            Text(excerpt)
+                .font(AppFont.bodySmall)
+                .foregroundStyle(Color.wispOnSurfaceVariant)
+                .lineLimit(3)
+        }
     }
 
     /// Up to 4 fixed-size thumbnails for any image URLs in the draft. We

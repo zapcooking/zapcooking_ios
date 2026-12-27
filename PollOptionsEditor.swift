@@ -116,6 +116,9 @@ struct PollOptionsEditor: View {
         .background(Color.wispSurfaceVariant.opacity(0.3),
                     in: RoundedRectangle(cornerRadius: 12))
         .onAppear {
+            // A reopened draft may already have limits; the fields start empty.
+            minSatsText = viewModel.zapPollMinSats.map(String.init) ?? ""
+            maxSatsText = viewModel.zapPollMaxSats.map(String.init) ?? ""
             // Stamp the default only for a fresh composer: a preset chosen but
             // no end timestamp yet. Anything the user already picked — another
             // preset, ∞ (preset nil), or a custom date — is left exactly as is
@@ -126,6 +129,11 @@ struct PollOptionsEditor: View {
                 applyPreset(preset)
             }
         }
+    }
+
+    static func label(seconds: Int) -> String {
+        if seconds >= 86_400 { return "\(seconds / 86_400)d" }
+        return seconds >= 3_600 ? "\(seconds / 3_600)h" : "\(max(1, seconds / 60))m"
     }
 
     private var standardControls: some View {
@@ -174,9 +182,19 @@ struct PollOptionsEditor: View {
                             applyPreset(preset)
                         }
                     }
-                    chip(label: "∞", selected: viewModel.pollDurationPreset == nil && !viewModel.pollDurationIsCustom) {
+                    // From a draft made in an app that offers other lengths.
+                    if let other = viewModel.pollOtherLength {
+                        chip(label: Self.label(seconds: other), selected: viewModel.pollLength == other) {
+                            viewModel.pollDurationIsCustom = false
+                            viewModel.pollDurationPreset = nil
+                            viewModel.pollIsOpenEnded = false
+                            viewModel.setPollEndsAt(NostrClock.now() + other)
+                        }
+                    }
+                    chip(label: "∞", selected: viewModel.pollLength == nil && !viewModel.pollDurationIsCustom) {
                         viewModel.pollDurationIsCustom = false
                         viewModel.pollDurationPreset = nil
+                        viewModel.pollIsOpenEnded = true
                         viewModel.setPollEndsAt(nil)
                     }
                 }
