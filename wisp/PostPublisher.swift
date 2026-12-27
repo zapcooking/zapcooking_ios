@@ -39,6 +39,8 @@ final class PostPublisher {
     /// `.stopped` so `retry()` can re-run it; cleared on success and on dismiss.
     @ObservationIgnored private var pending: PreparedDraft?
 
+    /// Test seam.
+    @ObservationIgnored var draftRelays = DraftRelays.live
     @ObservationIgnored private var inflight: Task<Void, Never>?
     @ObservationIgnored private var mineTask: Task<Void, Never>?
     @ObservationIgnored private var dismissTask: Task<Void, Never>?
@@ -210,13 +212,7 @@ final class PostPublisher {
         // event in EventStore before the broadcast asks them to ingest it.
         await EventStore.shared.persist([event])
         Self.clearAutosaveIfStillThisDraft(draft)
-        if let dTag = draft.draftIdToClear {
-            await Self.clearNip37Draft(
-                dTag: dTag,
-                keypair: draft.signingKeypair,
-                relays: draft.relays
-            )
-        }
+        await draftRelays.delete(draft.draftsToClear, keypair: draft.signingKeypair)
         NotificationCenter.default.post(
             name: .nostrEventPublished,
             object: nil,
@@ -304,31 +300,6 @@ final class PostPublisher {
             self.phase = .idle
         }
     }
-
-    /// Publish a NIP-37 deletion replacement for the active draft. Best-effort —
-    /// failure here doesn't surface as a post error since the actual note has
-    /// already published successfully.
-    private static func clearNip37Draft(dTag: String, keypair: Keypair, relays: [String]) async {
-        let now = NostrClock.now()
-        let innerJSON = Nip37.serializeInner(
-            pubkeyHex: keypair.pubkey,
-            innerKind: 1,
-            content: "",
-            tags: [],
-            createdAt: now
-        )
-        guard let cipher = try? await Signer.nip44Encrypt(
-            keypair: keypair, peerPubkey: keypair.pubkey, plaintext: innerJSON
-        ) else { return }
-        guard let wrapper = try? await Signer.sign(
-            keypair: keypair,
-            kind: Nip37.kindDraft,
-            tags: Nip37.wrapperTags(dTag: dTag, innerKind: 1),
-            content: cipher,
-            createdAt: now
-        ) else { return }
-        _ = await RelayPool.publish(event: wrapper, to: relays, timeout: 6)
-    }
 }
 
 /// Value-type snapshot of everything `PostPublisher` needs. Mention
@@ -354,8 +325,9 @@ struct PreparedDraft {
     /// `ComposeViewModel.loadLocalAutosave` reads. nil for composers that don't
     /// autosave (private replies, drafts already published via NIP-37).
     let autosaveSnapshot: ComposeAutosaveSnapshot?
-    /// dTag of the NIP-37 published draft to delete after successful publish.
-    let draftIdToClear: String?
+    /// The saved draft this post came from and its older copies, deleted once
+    /// the post is out.
+    let draftsToClear: [Nip37.Draft.Ref]
 }
 
 /// Boxes the composer's `UserDefaults` autosave payload so `PreparedDraft` keeps

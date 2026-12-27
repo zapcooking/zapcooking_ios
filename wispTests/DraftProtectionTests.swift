@@ -173,6 +173,7 @@ struct DraftProtectionTests {
             try await saved("gone", k: 1, #"{"kind":1,"content":"","tags":[]}"#),
         ]
         let vm = DraftsViewModel(keypair: me)
+        vm.draftRelays.homes = { _ in ["wss://a.test"] }
         vm.draftRelays.query = { _, _ in events }
         await vm.loadDrafts()
         #expect(vm.drafts.map(\.dTag) == ["article"])

@@ -36,7 +36,7 @@ struct PostPublisherDraftRecoveryTests {
             autosaveSnapshot: snapshot
                 ? ComposeAutosaveSnapshot(payload: ["content": content, "explicit": false, "powEnabled": false])
                 : nil,
-            draftIdToClear: nil
+            draftsToClear: []
         )
     }
 

@@ -25,7 +25,7 @@ struct PostPublisherPublishPathTests {
             autosaveKey: key,
             autosaveSnapshot: ComposeAutosaveSnapshot(
                 payload: ["content": content, "explicit": false, "powEnabled": pow]),
-            draftIdToClear: nil
+            draftsToClear: []
         )
     }
 

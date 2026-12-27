@@ -19,12 +19,26 @@ nonisolated enum Nip37 {
         let innerKind: Int        // typically 1
         let content: String       // plaintext (mentions already materialized)
         let tags: [[String]]      // inner tags (e/p/imeta/etc.)
-        let createdAt: Int        // inner created_at (epoch seconds)
+        let createdAt: Int        // the wrapper's created_at (epoch seconds): the version it is
         let wrapperEventId: String
         /// "recipe" or "article", on the wrapper of the website's drafts: both are kind 30023.
         var draftType: String?
+        /// Older copies of this same draft under other `d` tags, hidden from the
+        /// list. Deleting or posting the draft deletes them too, or the next
+        /// one would show up in its place.
+        var olderCopies: [Ref] = []
 
         var id: String { dTag }
+
+        /// What deleting a draft takes.
+        struct Ref: Equatable {
+            let dTag: String
+            var kind = 1
+            var createdAt = 0
+            var draftType: String?
+        }
+
+        var ref: Ref { Ref(dTag: dTag, kind: innerKind, createdAt: createdAt, draftType: draftType) }
 
         /// First value of the first `name` tag that isn't blank.
         func tagValue(_ name: String) -> String? {
@@ -60,12 +74,65 @@ nonisolated enum Nip37 {
         }
     }
 
+    /// An empty wrapper means the draft was deleted. Older versions of this app
+    /// encrypted an empty note instead: see `Draft.isBlank`.
+    static func isDeleted(_ wrapper: NostrEvent) -> Bool {
+        wrapper.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    /// How long relays keep a draft after its last save, the same on the website
+    /// and Android. The phone's own copy (`DraftCopies`) doesn't expire.
+    static let lifetime = 90 * 86_400
+
+    /// NIP-40.
+    static func isExpired(_ wrapper: NostrEvent, now: Int = NostrClock.now()) -> Bool {
+        guard let time = wrapper.tags.first(where: { $0.count >= 2 && $0[0] == "expiration" }).flatMap({ Int($0[1]) }) else { return false }
+        return time <= now
+    }
+
+    /// Two drafts are copies when posting either would give the same post: the
+    /// same kind, text and tags. The text alone isn't enough: two photo posts
+    /// without captions, or the same answer to two people, are different drafts.
+    static func copyKey(_ draft: Draft) -> [String] {
+        let tags = draft.tags.filter { $0.first != "client" }.map { tag in
+            // When the choice was made isn't part of it.
+            if tag.first == DraftFormat.sendTag { return Array(tag.prefix(2) + tag.dropFirst(3)) }
+            if tag.first == DraftFormat.sensitiveTag { return Array(tag.prefix(2)) }
+            // What follows the id in these is a relay hint, which can change
+            // from one save to the next. The marker says reply or root.
+            guard let name = tag.first, ["e", "a", "q", "p"].contains(name) else { return tag }
+            return Array(tag.prefix(2)) + (name == "e" && tag.count >= 4 ? [tag[3]] : [])
+        }
+        return [String(draft.innerKind), draft.content.trimmingCharacters(in: .whitespacesAndNewlines)]
+            + tags.map { $0.joined(separator: "\u{1F}") }.sorted()
+    }
+
+    /// Newest first, with copies folded into the newest of them. Earlier versions
+    /// of this app saved a new copy each time a restored composer was closed.
+    static func foldCopies(_ drafts: [Draft]) -> [Draft] {
+        var out: [Draft] = []
+        var index: [[String]: Int] = [:]
+        for draft in drafts.sorted(by: { $0.createdAt > $1.createdAt }) {
+            let key = copyKey(draft)
+            if let known = index[key] {
+                out[known].olderCopies.append(draft.ref)
+            } else {
+                index[key] = out.count
+                out.append(draft)
+            }
+        }
+        return out
+    }
+
     static func newDraftId() -> String {
         UUID().uuidString
     }
 
-    static func wrapperTags(dTag: String, innerKind: Int) -> [[String]] {
-        [["d", dTag], ["k", String(innerKind)]]
+    /// For a save and for the empty copy that deletes one.
+    static func wrapperTags(dTag: String, innerKind: Int, draftType: String? = nil, createdAt: Int) -> [[String]] {
+        [["d", dTag], ["k", String(innerKind)]] + (draftType.map { [["draft-type", $0]] } ?? [])
+            // From now, if it waited to be signed.
+            + [["expiration", String(max(createdAt, NostrClock.now()) + lifetime)]]
     }
 
     /// Serialize the inner draft payload to JSON. The output is what gets
@@ -116,7 +183,6 @@ nonisolated enum Nip37 {
         let wrapperKind = wrapper.tags.first { $0.count >= 2 && $0[0] == "k" }.flatMap { Int($0[1]) }
         let innerKind = (obj["kind"] as? Int) ?? wrapperKind ?? 1
         let content = (obj["content"] as? String) ?? ""
-        let createdAt = (obj["created_at"] as? Int) ?? wrapper.createdAt
         let rawTags = obj["tags"] as? [[Any]] ?? []
         let tags = rawTags.map { $0.map { "\($0)" } }
         return Draft(
@@ -124,7 +190,8 @@ nonisolated enum Nip37 {
             innerKind: innerKind,
             content: content,
             tags: tags,
-            createdAt: createdAt,
+            // Versions are told apart by the wrapper's date. The one inside may be older.
+            createdAt: wrapper.createdAt,
             wrapperEventId: wrapper.id,
             draftType: wrapper.tags.first { $0.count >= 2 && $0[0] == "draft-type" }?[1]
         )

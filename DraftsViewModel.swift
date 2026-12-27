@@ -46,30 +46,20 @@ final class DraftsViewModel {
 
     // MARK: - Drafts
 
-    /// Query write relays for the user's NIP-37 drafts, dedupe by `d` tag (latest
-    /// `created_at` wins), decrypt, parse, and drop tombstones (empty content).
+    /// Fetch the newest version of each draft, decrypt it, and leave out the
+    /// deleted ones.
     func loadDrafts() async {
         isLoadingDrafts = true
         errorMessage = nil
         defer { isLoadingDrafts = false }
 
-        let relays = topWriteRelays()
-        var filter = NostrFilter()
-        filter.kinds = [Nip37.kindDraft]
-        filter.authors = [keypair.pubkey]
-        filter.limit = 200
-
-        let events = await draftRelays.query(relays, filter)
-
-        // Latest wrapper per `d` tag.
-        var latestByDTag: [String: NostrEvent] = [:]
-        for e in events {
-            guard let dTag = e.tags.first(where: { $0.count >= 2 && $0[0] == "d" })?[1] else { continue }
-            if let existing = latestByDTag[dTag], existing.createdAt >= e.createdAt { continue }
-            latestByDTag[dTag] = e
-        }
+        let copies = DraftCopies.all(keypair.pubkey)
+        let newest = DraftCopies.adding(copies, to: await draftRelays.newestWrappers(for: keypair), author: keypair.pubkey)
+        // Asked while the drafts are being decrypted.
+        async let retracted = draftRelays.retractions(of: newest.keys.sorted(), keypair: keypair)
 
         guard Signer.canSign(keypair) else {
+            _ = await retracted
             errorMessage = "Couldn't derive draft encryption key."
             return
         }
@@ -77,63 +67,39 @@ final class DraftsViewModel {
         // Self-encrypted, so the peer is our own pubkey. Routed through `Signer`
         // so remote-signer (NIP-46) accounts decrypt via their signer app.
         var parsed: [Nip37.Draft] = []
-        for wrapper in latestByDTag.values {
+        var deleted: [String] = []
+        for (dTag, wrapper) in newest {
+            if Nip37.isDeleted(wrapper) { deleted.append(dTag); continue }
+            if Nip37.isExpired(wrapper), copies[dTag]?.id != wrapper.id { continue }
             guard let plaintext = try? await Signer.nip44Decrypt(
                 keypair: keypair, peerPubkey: keypair.pubkey, payload: wrapper.content
             ) else { continue }
-            // Empty plaintext from a successfully decrypted but empty payload is also a tombstone.
-            if plaintext.isEmpty { continue }
             guard let draft = Nip37.parseDraft(wrapper: wrapper, decryptedJSON: plaintext) else { continue }
-            if draft.isBlank { continue }
+            // How older versions of this app deleted a draft.
+            if draft.isBlank { deleted.append(dTag); continue }
             parsed.append(draft)
         }
 
-        // Deduplicate by trimmed text content — keep newest among identical drafts.
-        var latestByContent: [String: Nip37.Draft] = [:]
-        for draft in parsed {
-            let key = draft.content.trimmingCharacters(in: .whitespacesAndNewlines)
-            if let existing = latestByContent[key], existing.createdAt >= draft.createdAt { continue }
-            latestByContent[key] = draft
-        }
-
-        drafts = latestByContent.values.sorted { $0.createdAt > $1.createdAt }
+        // A version saved after the request brings the draft back.
+        let gone = await retracted
+        deleted += parsed.filter { $0.createdAt <= gone[$0.dTag] ?? 0 }.map(\.dTag)
+        parsed.removeAll { $0.createdAt <= gone[$0.dTag] ?? 0 }
+        DraftCopies.remove(deleted, keypair.pubkey)
+        DraftCopies.keep(parsed.compactMap { newest[$0.dTag] }, keypair.pubkey)
+        let changedAt = newest.mapValues(\.createdAt).merging(gone, uniquingKeysWith: max)
+        ComposeViewModel.forgetOutdatedAutosaves(newest: changedAt, pubkey: keypair.pubkey)
+        drafts = Nip37.foldCopies(parsed)
     }
 
-    /// Optimistically remove the draft locally, then publish:
-    /// (a) a NIP-09 addressable deletion (kind 5 with an `a` tag), and
-    /// (b) an empty-content NIP-37 replacement (covers clients that don't honor NIP-09).
+    /// Take the draft off the list, then delete it and its older copies on the
+    /// relays. The composer's own copy goes too, or it would save the draft again.
     func deleteDraft(dTag: String) async {
+        guard let draft = drafts.first(where: { $0.dTag == dTag }) else { return }
         drafts.removeAll { $0.dTag == dTag }
+        let refs = [draft.ref] + draft.olderCopies
+        ComposeViewModel.forgetAutosave(draftIds: Set(refs.map(\.dTag)), pubkey: keypair.pubkey)
         guard Signer.canSign(keypair) else { return }
-
-        let now = NostrClock.now()
-        let relays = topWriteRelays()
-
-        // (a) NIP-09 addressable deletion.
-        let delTags = Nip09.deletionTagsForAddressable(kind: Nip37.kindDraft, pubkey: keypair.pubkey, dTag: dTag)
-        if let delEvent = try? await Signer.sign(
-            keypair: keypair,
-            kind: Nip09.kindDeletion, tags: delTags, content: "", createdAt: now
-        ) {
-            _ = await RelayPool.publish(event: delEvent, to: relays, timeout: 6)
-        }
-
-        // (b) Empty-content NIP-37 replacement. The inner JSON is non-empty, so
-        // NIP-44's non-empty-plaintext rule is satisfied; parseDraft sees content "".
-        let innerJSON = Nip37.serializeInner(
-            pubkeyHex: keypair.pubkey, innerKind: 1, content: "", tags: [], createdAt: now
-        )
-        if let realCipher = try? await Signer.nip44Encrypt(
-            keypair: keypair, peerPubkey: keypair.pubkey, plaintext: innerJSON
-        ) {
-            let wrapperTags = Nip37.wrapperTags(dTag: dTag, innerKind: 1)
-            if let wrapper = try? await Signer.sign(
-                keypair: keypair,
-                kind: Nip37.kindDraft, tags: wrapperTags, content: realCipher, createdAt: now
-            ) {
-                _ = await RelayPool.publish(event: wrapper, to: relays, timeout: 6)
-            }
-        }
+        await draftRelays.delete(refs, keypair: keypair, retract: true)
     }
 
     // MARK: - Scheduled posts
@@ -199,24 +165,4 @@ final class DraftsViewModel {
             }
         }
     }
-
-    // MARK: - Helpers
-
-    private func topWriteRelays() -> [String] {
-        if let board = RelayScoreBoard.load(pubkey: keypair.pubkey) {
-            let top = board.scoredRelays.prefix(5).map(\.url)
-            if !top.isEmpty { return top }
-        }
-        return ["wss://relay.primal.net", "wss://nos.lol"]
-    }
-}
-
-/// The relay calls drafts need, as values, so tests and the DEBUG harness can
-/// answer them from memory.
-struct DraftRelays {
-    var query: (_ relays: [String], _ filter: NostrFilter) async -> [NostrEvent]
-
-    static let live = DraftRelays(
-        query: { await RelayPool.query(relays: $0, filter: $1, timeout: 8) }
-    )
 }
