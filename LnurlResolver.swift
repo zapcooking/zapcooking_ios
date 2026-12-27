@@ -46,7 +46,8 @@ enum WalletInputType {
 // MARK: - LNURL resolver (NWC fallback path)
 
 enum LnurlResolver {
-    /// Returns true when the string looks like `user@domain.tld`.
+    /// Returns true when the string looks like `user@domain.tld`. Emails and
+    /// NIP-05 handles do too; `payability(of:)` tells them apart.
     static func isLightningAddress(_ s: String) -> Bool {
         let parts = s.split(separator: "@", maxSplits: 1)
         guard parts.count == 2 else { return false }
@@ -122,6 +123,41 @@ enum LnurlResolver {
             return .failure(.other(error.localizedDescription))
         }
     }
+
+    /// Asks the address's domain whether it takes Lightning payments.
+    static func payability(of address: String) async -> LightningAddressDirectory.Verdict {
+        let parts = address.lowercased().split(separator: "@", maxSplits: 1)
+        guard parts.count == 2,
+              let url = URL(string: "https://\(parts[1])/.well-known/lnurlp/\(parts[0])") else { return .notPayable }
+        guard let (data, response) = try? await payabilitySession.data(from: url),
+              let http = response as? HTTPURLResponse else { return .unknown }
+        return payability(status: http.statusCode, body: data)
+    }
+
+    static func payability(status: Int, body: Data) -> LightningAddressDirectory.Verdict {
+        switch status {
+        case 200:
+            // The same decode `resolve` pays with, so a pill never leads to
+            // an endpoint the pay sheet would refuse.
+            guard let meta = try? JSONDecoder().decode(LnurlPayMeta.self, from: body) else { return .notPayable }
+            return meta.tag == "payRequest" ? .payable : .notPayable
+        case 408, 429, 500...:
+            return .unknown
+        default:
+            return .notPayable
+        }
+    }
+
+    /// Reading a note triggers these requests, so they carry no cookies and
+    /// leave nothing on disk.
+    private static let payabilitySession: URLSession = {
+        let config = URLSessionConfiguration.ephemeral
+        config.httpShouldSetCookies = false
+        config.httpCookieAcceptPolicy = .never
+        config.timeoutIntervalForRequest = 8
+        config.timeoutIntervalForResource = 12
+        return URLSession(configuration: config)
+    }()
 
     // Codable helpers for LNURL-pay JSON.
     private struct LnurlPayMeta: Decodable {

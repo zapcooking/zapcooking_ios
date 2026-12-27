@@ -104,8 +104,8 @@ struct ContentParserBareDomainTests {
     }
 
     @Test func emailIsNotFuzzilyLinked() {
-        // The lightning-address pass may claim `chef@zap.cooking`; what must
-        // not happen is the bare-domain scan carving `zap.cooking` out of it.
+        // The bare-domain scan must not carve `zap.cooking` out of
+        // `chef@zap.cooking`.
         let segs = segments("ping chef@zap.cooking please")
         #expect(!segs.contains { if case .inlineLink("https://zap.cooking") = $0 { return true } else { return false } })
     }

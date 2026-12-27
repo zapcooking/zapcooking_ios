@@ -47,7 +47,7 @@ enum ContentSegment: Hashable {
     case customEmoji(shortcode: String, url: String)
     case hashtag(String)
     case lightningInvoice(invoice: String, amountSats: Int64?, description: String?)
-    /// A lightning address (`user@domain.tld`) found inline in text — rendered
+    /// A payable lightning address (`user@domain.tld`) in the text — rendered
     /// as a tappable "Zap" pill that opens an LNURL-pay flow.
     case lightningAddress(String)
     case lnurlPayable(encoded: String)
@@ -138,13 +138,17 @@ enum ContentParser {
     )
 
     /// Lightning / email address shape (`user@domain.tld`). Deliberately broad;
-    /// each match is validated with `LnurlResolver.isLightningAddress` before it
-    /// becomes a `.lightningAddress` segment. The `(?<![\w@.])` / `(?![\w@])`
+    /// a match is only a candidate, and becomes a `.lightningAddress` segment
+    /// when the caller of `parse` says it is payable. The `(?<![\w@.])` / `(?![\w@])`
     /// boundaries stop it from matching inside URLs or larger tokens.
     private static let lightningAddressRegex = try! NSRegularExpression(
         pattern: #"(?<![\w@.])([a-z0-9][a-z0-9._%+-]*@(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,})(?![\w@])"#,
         options: [.caseInsensitive]
     )
+
+    /// Real, public TLDs. Keeps `me@printer.local` and the like from ever
+    /// being looked up.
+    private static let knownTlds = Set(TldList.entries)
 
     // MARK: - imeta tags (NIP-92)
 
@@ -210,7 +214,12 @@ enum ContentParser {
         // false` to RichContentView) need pass 4 to treat `.link` like other
         // inline neighbors. Otherwise a lone `"\n"` text between two `.link`s
         // gets zeroed out and the folded inline links collide into one line.
-        linksAreInline: Bool = false
+        linksAreInline: Bool = false,
+        // Asked about each `name@domain.tld` in the text. An email or a NIP-05
+        // handle looks exactly like a Lightning address, so the default is
+        // "no" and the handle stays text. Only a caller that has checked the
+        // address (`LightningAddressDirectory`) should answer yes.
+        isPayableAddress: (String) -> Bool = { _ in false }
     ) -> [ContentSegment] {
         let imetaMap = parseImetaTags(tags)
         // Preserve imeta tag order so gallery posts (kind 20/21/22) display
@@ -229,7 +238,8 @@ enum ContentParser {
             imetaMap: imetaMap,
             imetaUrlOrder: imetaUrlOrder,
             trimBlankLines: trimBlankLines,
-            linksAreInline: linksAreInline
+            linksAreInline: linksAreInline,
+            isPayableAddress: isPayableAddress
         )
     }
 
@@ -261,7 +271,8 @@ enum ContentParser {
         imetaMap: [String: MediaMeta] = [:],
         imetaUrlOrder: [String] = [],
         trimBlankLines: Bool = true,
-        linksAreInline: Bool = false
+        linksAreInline: Bool = false,
+        isPayableAddress: (String) -> Bool = { _ in false }
     ) -> [ContentSegment] {
         var segments: [ContentSegment] = []
         let nsContent = content as NSString
@@ -412,10 +423,11 @@ enum ContentParser {
             return [seg]
         }
 
-        // Pass 3.5: detect lightning addresses (user@domain.tld) in text segments
+        // Pass 3.5: lift out the lightning addresses (user@domain.tld) the
+        // caller knows to be payable; every other handle stays text
         segments = segments.flatMap { seg -> [ContentSegment] in
             if case .text(let text) = seg {
-                return splitTextForLightningAddresses(text)
+                return splitTextForLightningAddresses(text, isPayable: isPayableAddress)
             }
             return [seg]
         }
@@ -742,12 +754,13 @@ enum ContentParser {
         return result
     }
 
-    /// Splits a text run on lightning addresses (`user@domain.tld`), emitting a
-    /// `.lightningAddress` segment for each. Each candidate is validated with
-    /// `LnurlResolver.isLightningAddress` so obviously-malformed tokens stay as
-    /// text; genuine emails still match the shape, but the pay sheet resolves
-    /// the LNURL on open and surfaces an error if it isn't payable.
-    private static func splitTextForLightningAddresses(_ text: String) -> [ContentSegment] {
+    /// Splits a text run on the lightning addresses `isPayable` vouches for,
+    /// emitting a `.lightningAddress` segment for each. Emails and NIP-05
+    /// handles have the same shape, so any other match stays in the text.
+    private static func splitTextForLightningAddresses(
+        _ text: String,
+        isPayable: (String) -> Bool
+    ) -> [ContentSegment] {
         let ns = text as NSString
         let matches = lightningAddressRegex.matches(in: text, range: NSRange(location: 0, length: ns.length))
         if matches.isEmpty { return [.text(text)] }
@@ -757,7 +770,9 @@ enum ContentParser {
         var anyFound = false
         for match in matches {
             let raw = ns.substring(with: match.range)
-            guard LnurlResolver.isLightningAddress(raw) else { continue }
+            guard let tld = raw.split(separator: ".").last,
+                  knownTlds.contains(tld.lowercased()),
+                  isPayable(raw) else { continue }
             anyFound = true
             let r = match.range
             if r.location > lastEnd {

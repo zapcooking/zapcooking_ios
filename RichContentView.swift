@@ -88,6 +88,9 @@ struct RichContentView: View {
     /// through one post-wide pager so the user can swipe between every
     /// piece of media regardless of layout style.
     @State private var fullScreenStart: Int? = nil
+    /// Addresses in this note confirmed payable since it appeared. Setting it
+    /// redraws the note with its Lightning pills.
+    @State private var confirmedAddresses: Set<String> = []
 
     /// Process-wide segment cache. `ContentParser.parse` runs an expensive
     /// combined regex over the note's content + reads every imeta tag — at
@@ -103,7 +106,12 @@ struct RichContentView: View {
     /// they aren't part of the key.
     private final class SegmentBox {
         let segments: [ContentSegment]
-        init(_ segments: [ContentSegment]) { self.segments = segments }
+        /// Every `name@domain.tld` in the text, lowercased, in order.
+        let handles: [String]
+        init(_ segments: [ContentSegment], handles: [String]) {
+            self.segments = segments
+            self.handles = handles
+        }
     }
     private static let parseCache: NSCache<NSString, SegmentBox> = {
         let cache = NSCache<NSString, SegmentBox>()
@@ -111,7 +119,7 @@ struct RichContentView: View {
         return cache
     }()
 
-    private func memoizedParse() -> [ContentSegment] {
+    private func memoizedParse(payable: [String] = []) -> SegmentBox {
         let generation = emojiRepo.generation
         // `linksAreInline` is part of the key because the same content
         // produces different segments when the host folds `.link` into inline
@@ -125,8 +133,8 @@ struct RichContentView: View {
         // the published note then rendered from the stale segments and lost
         // its imeta-derived metadata (alt badge gone, mime fallback).
         let tagsKey = tags.map { $0.joined(separator: "\u{1F}") }.joined(separator: "\u{1E}")
-        let key = "\(generation)|\(showLinkPreviews ? 1 : 0)|\(tagsKey)|\(content)" as NSString
-        if let box = Self.parseCache.object(forKey: key) { return box.segments }
+        let key = "\(generation)|\(showLinkPreviews ? 1 : 0)|\(payable.joined(separator: ","))|\(tagsKey)|\(content)" as NSString
+        if let box = Self.parseCache.object(forKey: key) { return box }
         let signpostState = Signposts.render.beginInterval("parseCacheMiss")
         defer { Signposts.render.endInterval("parseCacheMiss", signpostState) }
         #if DEBUG
@@ -139,6 +147,7 @@ struct RichContentView: View {
         for (shortcode, url) in ContentParser.parseEmojiTags(tags) {
             merged[shortcode] = url
         }
+        var handles: [String] = []
         let segments = ContentParser.parse(
             content: content,
             tags: tags,
@@ -147,14 +156,42 @@ struct RichContentView: View {
             // folded back into inline text below — tell the parser so its
             // pass-4 blank-line trim treats them as inline neighbors and
             // doesn't eat the separator newlines between adjacent URLs.
-            linksAreInline: !showLinkPreviews
+            linksAreInline: !showLinkPreviews,
+            isPayableAddress: { raw in
+                let handle = raw.lowercased()
+                if !handles.contains(handle) { handles.append(handle) }
+                return payable.contains(handle)
+            }
         )
-        Self.parseCache.setObject(SegmentBox(segments), forKey: key)
-        return segments
+        let box = SegmentBox(segments, handles: handles)
+        Self.parseCache.setObject(box, forKey: key)
+        return box
+    }
+
+    /// Looks up the note's handles and records the payable ones.
+    private func confirmAddresses(_ handles: [String]) async {
+        guard !handles.isEmpty else { return }
+        if isPreview {
+            // Still being typed: wait for a pause, so each keystroke of a
+            // domain isn't its own lookup.
+            try? await Task.sleep(for: .milliseconds(800))
+        }
+        for handle in handles {
+            guard !Task.isCancelled else { return }
+            if await LightningAddressDirectory.shared.verdict(for: handle) == .payable {
+                confirmedAddresses.insert(handle)
+            }
+        }
     }
 
     var body: some View {
-        let segments = memoizedParse()
+        // Handles stay text until their domain confirms they take payments.
+        let plain = memoizedParse()
+        let handles = Array(plain.handles.prefix(LightningAddressDirectory.maxLookupsPerNote))
+        let payable = handles.filter {
+            confirmedAddresses.contains($0) || LightningAddressDirectory.shared.cached($0) == .payable
+        }
+        let segments = payable.isEmpty ? plain.segments : memoizedParse(payable: payable).segments
         let allGroups = groupSegments(segments, gridLayout: settings.mediaLayoutStyle == .grid)
         let groups = filteredGroups(allGroups)
         // Post-wide list of every image / video / unknown-media segment, in
@@ -168,6 +205,7 @@ struct RichContentView: View {
                 renderGroup(group, allMediaItems: allMediaItems)
             }
         }
+        .task(id: handles) { await confirmAddresses(handles) }
         .fullScreenCover(item: Binding(
             get: { fullScreenStart.map { PagerSelection(index: $0) } },
             set: { fullScreenStart = $0?.index }
