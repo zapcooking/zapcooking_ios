@@ -8,8 +8,9 @@ struct RecipePickerView: View {
     let recipes: RecipeRepository
     let bookmarks: RecipeBookmarkRepository
     var onPick: (PlannerRecipe) -> Void
-    var onBrowseRecipes: () -> Void
-    var onCreateRecipe: () -> Void
+    /// Without these, an empty list has no button.
+    var onBrowseRecipes: (() -> Void)?
+    var onCreateRecipe: (() -> Void)?
 
     private enum Source: String, CaseIterable, Identifiable {
         case saved = "Saved"
@@ -133,10 +134,10 @@ struct RecipePickerView: View {
         .accessibilityLabel(recipe.title)
     }
 
-    private func message(_ text: String, _ button: String? = nil, _ action: @escaping () -> Void = {}) -> some View {
+    private func message(_ text: String, _ button: String? = nil, _ action: (() -> Void)? = nil) -> some View {
         VStack(spacing: 8) {
             Text(text).font(PlannerFont.body).foregroundStyle(Color.wispOnSurface)
-            if let button {
+            if let button, let action {
                 Button(action: action) {
                     Text(button)
                         .font(PlannerFont.body.weight(.medium))

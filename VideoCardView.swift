@@ -1,7 +1,8 @@
 import SwiftUI
 
 /// The loaded body of a NIP-71 video card: poster (imeta `image`) with play
-/// affordance and duration badge, SHORT/VIDEO badge + title, author footer.
+/// affordance and duration badge, or the player for a video with no page of
+/// its own, SHORT/VIDEO badge + title, author footer.
 /// Mirrors `ArticleCardView`'s card shape.
 ///
 /// Two callers:
@@ -34,14 +35,33 @@ struct VideoCardContent: View {
         .padding(.vertical, 6)
     }
 
+    /// A video with no page of its own (kinds 21 and 22) has nowhere else to play.
+    static func playsInPlace(_ event: NostrEvent) -> Bool {
+        Nip71.isVideoKind(event.kind) && VideoRoute(event: event) == nil
+    }
+
     private var profile: ProfileData? {
         profiles[event.pubkey] ?? ProfileRepository.shared.get(event.pubkey)
     }
 
     private var card: some View {
+        let covered = SensitivePosts.shared.isCovered(event)
         let meta = Nip71.metadata(of: event)
         return VStack(alignment: .leading, spacing: 0) {
-            poster(meta)
+            if covered {
+                // Show is on the clip's own page, which the card opens.
+                Image(systemName: "eye.slash")
+                    .font(.title2)
+                    .foregroundStyle(Color.wispOnSurfaceVariant)
+                    .frame(maxWidth: .infinity, minHeight: 120)
+                    .background(Color.wispSurfaceVariant.opacity(0.4))
+                    .accessibilityHidden(true)
+            } else if let meta, Self.playsInPlace(event) {
+                InlineVideoView(meta: meta.primary)
+                    .modifier(AltAccessibilityLabel(label: meta.alt ?? meta.title ?? "Video"))
+            } else {
+                poster(meta)
+            }
             VStack(alignment: .leading, spacing: 0) {
                 HStack(alignment: .center, spacing: 8) {
                     Text(badge(meta))
@@ -50,7 +70,7 @@ struct VideoCardContent: View {
                         .padding(.horizontal, 6)
                         .padding(.vertical, 2)
                         .background(Color.zapSubtleFill, in: RoundedRectangle(cornerRadius: 4))
-                    Text(meta?.title ?? "Video")
+                    Text(covered ? SensitivePosts.label : meta?.title ?? "Video")
                         .font(AppFont.scaled(14, weight: .semibold))
                         .foregroundStyle(Color.wispOnSurface)
                         .lineLimit(2)
@@ -196,6 +216,7 @@ struct VideoCardView: View {
                     profiles: profiles,
                     onProfileTap: onProfileTap
                 )
+                .onAppear { if BitePage.isClip(event) { BiteTrail.shared.link(to: event, names: relayHints) } }
             } else if loaded {
                 missingCard
             } else {

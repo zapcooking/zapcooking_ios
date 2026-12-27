@@ -38,6 +38,7 @@ enum AccountLogout {
         AccountDeletion.sweepDefaults(pubkey: pubkey)
         if usesSpark { WalletMode.save(.spark, for: pubkey) }
         AccountDeletion.removeSocialGraphFiles(pubkey: pubkey)
+        BiteShots.forget(pubkey)
         await DmStore.shared.deleteAllForOwner(pubkey)
         await GroupStore.shared.wipe(ownerPubkey: pubkey)
     }

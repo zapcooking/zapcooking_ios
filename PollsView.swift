@@ -185,7 +185,10 @@ private struct PollSummaryRow: View {
         return "\(tally.totalVotes) \(tally.totalVotes == 1 ? "vote" : "votes")"
     }
 
+    private var isCovered: Bool { SensitivePosts.shared.isCovered(poll) }
+
     private var question: String {
+        if isCovered { return SensitivePosts.label }
         let trimmed = poll.content.trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty ? "(no question)" : trimmed
     }
@@ -218,7 +221,7 @@ private struct PollSummaryRow: View {
                         .lineLimit(1)
                 }
             }
-            optionsPreview
+            if !isCovered { optionsPreview }
             HStack(spacing: 6) {
                 Text(totalsText)
                     .font(.caption)

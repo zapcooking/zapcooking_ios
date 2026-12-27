@@ -116,6 +116,8 @@ final class ProfileViewModel {
     @ObservationIgnored private var safetyObserver: NSObjectProtocol?
     @ObservationIgnored private var followsObserver: NSObjectProtocol?
     @ObservationIgnored private var hideObserver: NSObjectProtocol?
+    @ObservationIgnored private var deletedPosts: DeletedPosts?
+    @ObservationIgnored private let query: AskRelays
 
     private static let indexerRelays = RelayDefaults.indexers
 
@@ -124,7 +126,12 @@ final class ProfileViewModel {
     static var harnessFollowsYou = false
     #endif
 
-    init(pubkey: String, activeUserPubkey: String) {
+    /// `query`: what the shared conversation asks.
+    init(
+        pubkey: String, activeUserPubkey: String,
+        query: @escaping AskRelays = { await RelayPool.query(relays: $0, filter: $1, timeout: $2) }
+    ) {
+        self.query = query
         self.pubkey = pubkey
         self.activeUserPubkey = activeUserPubkey
         #if DEBUG
@@ -163,6 +170,17 @@ final class ProfileViewModel {
         // Registered here rather than in `start()` so a block or report made
         // while the first load is in flight still lands.
         observeContentHidden()
+        deletedPosts = DeletedPosts { [weak self] isDeleted in self?.drop(isDeleted) }
+    }
+
+    /// From every tab, and from what is about to be added to one.
+    private func drop(_ isDeleted: (NostrEvent) -> Bool) {
+        for list in [
+            \.rootNotes, \.replies, \.sortedNotes, \.sortedReplies, \.galleryPosts, \.comments, \.conversationNotes,
+            \.notesPending, \.repliesPending, \.galleryPending, \.commentsPending,
+        ] as [ReferenceWritableKeyPath<ProfileViewModel, [NostrEvent]>] {
+            self[keyPath: list].removeAll(where: isDeleted)
+        }
     }
 
     private func observeContentHidden() {
@@ -405,8 +423,8 @@ final class ProfileViewModel {
             limit: 100
         )
         if gen == notesQueryGen {
-            let cachedNotes = cached
-                .filter { isRootOrRepost($0) && !SafetyFilter.shared.shouldDrop(event: $0, context: .feed) }
+            let cachedNotes = Nip09.withoutOldVersions(cached
+                .filter { isRootOrRepost($0) && !SafetyFilter.shared.shouldDrop(event: $0, context: .feed) })
                 .sorted { $0.createdAt > $1.createdAt }
                 .prefix(100)
             if !cachedNotes.isEmpty {
@@ -453,7 +471,7 @@ final class ProfileViewModel {
         notesPending.removeAll(keepingCapacity: true)
         guard !batch.isEmpty else { return }
         let sortedBatch = batch.sorted { $0.createdAt > $1.createdAt }
-        rootNotes = Array(FeedViewModel.mergeSortedDesc(rootNotes, sortedBatch).prefix(100))
+        rootNotes = Array(Nip09.withoutOldVersions(FeedViewModel.mergeSortedDesc(rootNotes, sortedBatch)).prefix(100))
         oldestNoteTs = rootNotes.last?.createdAt
         Task { await EventPersistQueue.shared.enqueue(batch) }
     }
@@ -540,8 +558,9 @@ final class ProfileViewModel {
             && !SafetyFilter.shared.shouldDrop(event: $0, context: .feed)
         }
         let merged = (rootNotes + extra).sorted { $0.createdAt > $1.createdAt }
-        rootNotes = merged
-        oldestNoteTs = merged.last?.createdAt
+        rootNotes = Nip09.withoutOldVersions(merged)
+        // Also when a page had only old versions, or the next one would be the same.
+        oldestNoteTs = min(until, merged.last?.createdAt ?? until)
         await persistKnownKinds(events)
     }
 
@@ -946,16 +965,16 @@ final class ProfileViewModel {
         let mine = NostrFilter(kinds: [1], authors: [activeUserPubkey], pTags: [pubkey], limit: 100)
 
         var collected: [NostrEvent] = []
-        await withTaskGroup(of: [NostrEvent].self) { group in
-            group.addTask { await RelayPool.query(relays: relays, filter: theirs, timeout: 12) }
-            group.addTask { await RelayPool.query(relays: relays, filter: mine, timeout: 12) }
+        await withTaskGroup(of: [NostrEvent].self) { [query = self.query] group in
+            group.addTask { await query(relays, theirs, 12) }
+            group.addTask { await query(relays, mine, 12) }
             for await batch in group {
                 collected.append(contentsOf: batch)
             }
         }
 
         var byId: [String: NostrEvent] = [:]
-        for event in collected where event.kind == 1 {
+        for event in collected where event.kind == 1 && !DeletedPosts.wasDeleted(event) {
             byId[event.id] = event
         }
         conversationNotes = byId.values.sorted { $0.createdAt > $1.createdAt }
@@ -994,15 +1013,16 @@ final class ProfileViewModel {
             } else {
                 target = event
             }
+            let covered = SensitivePosts.shared.isCovered(target)
             for seg in ContentParser.parse(content: target.content, tags: target.tags) {
                 switch seg {
                 case .image(let m), .unknownMedia(let m):
                     if seen.insert(m.url).inserted {
-                        items.append(MediaItem(url: m.url, isVideo: false, sourceEventId: target.id))
+                        items.append(MediaItem(url: m.url, isVideo: false, sourceEventId: target.id, isCovered: covered))
                     }
                 case .video(let m):
                     if seen.insert(m.url).inserted {
-                        items.append(MediaItem(url: m.url, isVideo: true, sourceEventId: target.id))
+                        items.append(MediaItem(url: m.url, isVideo: true, sourceEventId: target.id, isCovered: covered))
                     }
                 default: break
                 }
@@ -1178,6 +1198,7 @@ struct MediaItem: Hashable {
     let url: String
     let isVideo: Bool
     let sourceEventId: String
+    let isCovered: Bool
 }
 
 struct SimpleGroup: Hashable {

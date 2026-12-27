@@ -621,7 +621,12 @@ actor EventStore {
     /// `loadEmojiPacksByAddress`. Replaceable events can have several versions
     /// on disk (each has a distinct event id), so the max `createdAt` wins.
     func loadAddressable(kind: Int, author: String, dTag: String) -> NostrEvent? {
-        guard let box = ensureBox() else { return nil }
+        loadVersions(kind: kind, author: author, dTag: dTag).max(by: { $0.createdAt < $1.createdAt })
+    }
+
+    /// Every persisted version of an addressable event.
+    func loadVersions(kind: Int, author: String, dTag: String) -> [NostrEvent] {
+        guard let box = ensureBox() else { return [] }
         do {
             let query = try box.query {
                 EventEntity.kind == kind && EventEntity.pubkey == author
@@ -632,9 +637,8 @@ actor EventStore {
                 .filter { event in
                     event.tags.first(where: { $0.count >= 2 && $0[0] == "d" })?[1] == dTag
                 }
-                .max(by: { $0.createdAt < $1.createdAt })
         } catch {
-            return nil
+            return []
         }
     }
 

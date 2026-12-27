@@ -22,11 +22,19 @@ final class NoteListFeedViewModel {
     @ObservationIgnored private var sweepSourceId: UUID?
     @ObservationIgnored private let eventStore = EventStore.shared
     @ObservationIgnored private let profileRepo = ProfileRepository.shared
-    @ObservationIgnored private let listRepo = NoteListRepository.shared
+    @ObservationIgnored private let listRepo: NoteListRepository
+    @ObservationIgnored private let query: AskRelays
+    @ObservationIgnored private var deletedPosts: DeletedPosts?
 
     private static let indexerRelays = RelayDefaults.indexers
 
-    init(keypair: Keypair, dTag: String) {
+    init(
+        keypair: Keypair, dTag: String, listRepo: NoteListRepository? = nil,
+        query: @escaping AskRelays = { await RelayPool.query(relays: $0, filter: $1, timeout: $2) }
+    ) {
+        let listRepo = listRepo ?? .shared
+        self.listRepo = listRepo
+        self.query = query
         self.keypair = keypair
         self.dTag = dTag
         self.displayTitle = listRepo.list(dTag: dTag)?.name ?? "Bookmarks"
@@ -41,6 +49,7 @@ final class NoteListFeedViewModel {
 
     func start() async {
         ensureProfileUpdatesSubscription()
+        deletedPosts = DeletedPosts { [weak self] isDeleted in self?.events.removeAll(where: isDeleted) }
         guard !isLoading, events.isEmpty else { return }
         await load()
     }
@@ -86,7 +95,7 @@ final class NoteListFeedViewModel {
 
         // Seed from cache for instant display.
         let cached = await eventStore.eventsByIds(ids)
-        for event in cached {
+        for event in cached where !DeletedPosts.wasDeleted(event) {
             if seenIds.insert(event.id).inserted {
                 events.append(event)
             }
@@ -102,16 +111,12 @@ final class NoteListFeedViewModel {
         // Query in batches — many relays cap `ids` filter sizes around 200-500.
         var fetched: [NostrEvent] = []
         for batch in missing.chunked(into: 200) {
-            let results = await RelayPool.query(
-                relays: queryRelays,
-                filter: NostrFilter(ids: batch, limit: batch.count),
-                timeout: 10
-            )
+            let results = await query(queryRelays, NostrFilter(ids: batch, limit: batch.count), 10)
             fetched.append(contentsOf: results)
         }
 
         var added: [NostrEvent] = []
-        for event in fetched {
+        for event in fetched where !DeletedPosts.wasDeleted(event) {
             if seenIds.insert(event.id).inserted {
                 events.append(event)
                 added.append(event)

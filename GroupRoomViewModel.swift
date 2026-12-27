@@ -191,7 +191,8 @@ final class GroupRoomViewModel: EmojiComposing {
             return
         }
 
-        let result = await pool.publish(event, to: relayUrl)
+        // Right after the app opens, the relay may refuse a message that comes before the login.
+        let result = await pool.publishWithAuthRetry(event, to: relayUrl)
         switch result {
         case .ok, .duplicate, .timeout:
             // Optimistic local insert.
@@ -199,8 +200,9 @@ final class GroupRoomViewModel: EmojiComposing {
                                    content: text, createdAt: event.createdAt,
                                    replyToId: replyInfo?.id, emojiTags: emojiMap)
             repository.addMessage(msg, relayUrl: relayUrl, groupId: groupId)
-            messageText = ""
-            replyTarget = nil
+            // Sending can take a while, so what was typed or chosen in the meantime stays.
+            if messageText.trimmingCharacters(in: .whitespacesAndNewlines) == text { messageText = "" }
+            if replyTarget?.id == replyInfo?.id { replyTarget = nil }
         case .rejected(let m):
             sendError = m
         case .authRequired:

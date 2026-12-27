@@ -105,7 +105,8 @@ struct RemoteSignerCreatedAtTests {
     /// relay I/O, so this stays hermetic.
     @Test func refusalReadsAsItsDescriptionInTheMediaServersStatus() async throws {
         try await withRemoteAccount(createdAtShift: 7) { keypair, _ in
-            let vm = MediaServersViewModel(pubkey: keypair.pubkey)
+            let vm = MediaServersViewModel(pubkey: keypair.pubkey, read: { _ in .noList })
+            await vm.load()
             await vm.publish(keypair: keypair)
             #expect(vm.publishState == .failed("Signing failed: Malformed signer response"))
         }

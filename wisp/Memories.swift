@@ -37,6 +37,10 @@ nonisolated struct MemoryGroup: Sendable {
     /// EOSE, so an empty result may just mean "relays didn't answer" — used by
     /// `shouldCacheMemories` to decide whether an empty day is cacheable.
     let resolvedVia: MemoryResolved
+
+    func without(_ isDeleted: (NostrEvent) -> Bool) -> MemoryGroup {
+        MemoryGroup(yearsAgo: yearsAgo, dateSec: dateSec, events: events.filter { !isDeleted($0) }, resolvedVia: resolvedVia)
+    }
 }
 
 // MARK: - Date windows (pure)

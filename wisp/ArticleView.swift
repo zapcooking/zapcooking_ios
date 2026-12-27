@@ -19,6 +19,8 @@ struct ArticleView: View {
         NostrKey.isWatchOnly(pubkey: keypair.pubkey)
     }
 
+    private var isCovered: Bool { viewModel.article.map(SensitivePosts.shared.isCovered) ?? false }
+
     /// Article-declared NIP-30 emojis merged under the user's resolved packs —
     /// resolved packs win on collision, matching Android's
     /// `articleEmojiMap + resolvedEmojis`.
@@ -51,7 +53,7 @@ struct ArticleView: View {
     private var topBar: some View {
         HStack(spacing: 12) {
             BackChevronButton { dismiss() }
-            Text(viewModel.title ?? "Article")
+            Text((isCovered ? nil : viewModel.title) ?? "Article")
                 .font(AppFont.titleMedium)
                 .foregroundStyle(Color.wispOnSurface)
                 .lineLimit(1)
@@ -89,8 +91,10 @@ struct ArticleView: View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
                     header(article)
-                    ForEach(Array(viewModel.blocks.enumerated()), id: \.offset) { _, block in
-                        blockView(block, article: article)
+                    if !isCovered {
+                        ForEach(Array(viewModel.blocks.enumerated()), id: \.offset) { _, block in
+                            blockView(block, article: article)
+                        }
                     }
                     if !activeUserIsWatchOnly {
                         Divider()
@@ -117,52 +121,10 @@ struct ArticleView: View {
     @ViewBuilder
     private func header(_ article: NostrEvent) -> some View {
         VStack(alignment: .leading, spacing: 0) {
-            if let cover = viewModel.coverImage, let coverUrl = URL(string: cover) {
-                RetryingAsyncImage(
-                    url: coverUrl,
-                    content: { image in
-                        image
-                            .resizable()
-                            .scaledToFit()
-                            .clipShape(RoundedRectangle(cornerRadius: 12))
-                    },
-                    loading: {
-                        RoundedRectangle(cornerRadius: 12)
-                            .fill(Color.wispSurfaceVariant.opacity(0.4))
-                            .frame(height: 180)
-                            .overlay(ProgressView().controlSize(.small))
-                    },
-                    failure: { EmptyView() }
-                )
-                .padding(.top, 8)
-                Spacer().frame(height: 16)
-            }
-
-            ArticleInlineText(
-                text: viewModel.title ?? "Untitled",
-                emojiMap: emojiMap,
-                profiles: viewModel.profiles,
-                onProfileTap: { path.append(ProfileRoute(pubkey: $0)) },
-                onHashtagTap: { path.append(HashtagFeedRoute(tag: $0)) },
-                font: scaledUIFont(28, .semibold),
-                color: UIColor(Color.wispOnSurface)
-            )
-
-            // The author's own standfirst. Feeds already show it on the
-            // article card, so a reader who tapped in from one arrived at a
-            // page that had dropped the line that made them tap.
-            if let summary = viewModel.summary?.trimmingCharacters(in: .whitespacesAndNewlines),
-               !summary.isEmpty {
-                Spacer().frame(height: 10)
-                ArticleInlineText(
-                    text: summary,
-                    emojiMap: emojiMap,
-                    profiles: viewModel.profiles,
-                    onProfileTap: { path.append(ProfileRoute(pubkey: $0)) },
-                    onHashtagTap: { path.append(HashtagFeedRoute(tag: $0)) },
-                    font: scaledUIFont(17, .regular),
-                    color: UIColor(Color.wispOnSurfaceVariant)
-                )
+            if isCovered {
+                SensitiveCover(event: article).padding(.top, 8)
+            } else {
+                opening
             }
 
             Spacer().frame(height: 12)
@@ -238,6 +200,58 @@ struct ArticleView: View {
         .padding(.horizontal, 16)
     }
 
+    /// The cover picture, title and standfirst.
+    @ViewBuilder
+    private var opening: some View {
+        if let cover = viewModel.coverImage, let coverUrl = URL(string: cover) {
+            RetryingAsyncImage(
+                url: coverUrl,
+                content: { image in
+                    image
+                        .resizable()
+                        .scaledToFit()
+                        .clipShape(RoundedRectangle(cornerRadius: 12))
+                },
+                loading: {
+                    RoundedRectangle(cornerRadius: 12)
+                        .fill(Color.wispSurfaceVariant.opacity(0.4))
+                        .frame(height: 180)
+                        .overlay(ProgressView().controlSize(.small))
+                },
+                failure: { EmptyView() }
+            )
+            .padding(.top, 8)
+            Spacer().frame(height: 16)
+        }
+
+        ArticleInlineText(
+            text: viewModel.title ?? "Untitled",
+            emojiMap: emojiMap,
+            profiles: viewModel.profiles,
+            onProfileTap: { path.append(ProfileRoute(pubkey: $0)) },
+            onHashtagTap: { path.append(HashtagFeedRoute(tag: $0)) },
+            font: scaledUIFont(28, .semibold),
+            color: UIColor(Color.wispOnSurface)
+        )
+
+        // The author's own standfirst. Feeds already show it on the
+        // article card, so a reader who tapped in from one arrived at a
+        // page that had dropped the line that made them tap.
+        if let summary = viewModel.summary?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !summary.isEmpty {
+            Spacer().frame(height: 10)
+            ArticleInlineText(
+                text: summary,
+                emojiMap: emojiMap,
+                profiles: viewModel.profiles,
+                onProfileTap: { path.append(ProfileRoute(pubkey: $0)) },
+                onHashtagTap: { path.append(HashtagFeedRoute(tag: $0)) },
+                font: scaledUIFont(17, .regular),
+                color: UIColor(Color.wispOnSurfaceVariant)
+            )
+        }
+    }
+
     /// "MMM d, yyyy" — matches Android's `formatArticleDate`.
     static func formatArticleDate(_ epoch: Int) -> String {
         let formatter = DateFormatter()
@@ -266,6 +280,7 @@ struct ArticleView: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityLabel(ActionRowName.moreOptions.spoken())
         .popover(isPresented: $showOverflowMenu) {
             VStack(spacing: 0) {
                 articleMenuItem(title: "Share", systemImage: "square.and.arrow.up") {
@@ -684,20 +699,23 @@ struct ArticleActionBar: View {
                 actionItem(icon: "bubble.right", count: replyCount)
             }
             .buttonStyle(.plain)
+            .actionRowName(ActionRowName.reply.spoken(replyCount))
             Spacer(minLength: 0)
 
             // React
+            let reacted = !myReactedKeys.isEmpty
+            let reactions = max(box.counts.reactions, box.counts.reactors.count)
             Button {
                 showReactionPicker = true
             } label: {
-                let reacted = !myReactedKeys.isEmpty
                 actionItem(
                     icon: reacted ? "heart.fill" : "heart",
-                    count: max(box.counts.reactions, box.counts.reactors.count),
+                    count: reactions,
                     tint: reacted ? Color.wispPrimary : nil
                 )
             }
             .buttonStyle(.plain)
+            .actionRowName(ActionRowName.like.spoken(reactions), isOn: reacted)
             .popover(isPresented: $showReactionPicker) {
                 EmojiReactionPicker(
                     reactedKeys: myReactedKeys,
@@ -727,6 +745,7 @@ struct ArticleActionBar: View {
                 )
             }
             .buttonStyle(.plain)
+            .actionRowName(ActionRowName.repost.spoken(box.counts.reposts), isOn: iReposted)
             .confirmationDialog("", isPresented: $showRepostDialog) {
                 Button("Repost") { sendRepost() }
                 Button("Quote") { composePresenter?.openQuote(article) }
@@ -735,6 +754,7 @@ struct ArticleActionBar: View {
 
             // Zap — post-level, so gated by the §4.8 kill switch.
             if zapsOnPosts {
+                let sats = box.counts.zapSats
                 Button {
                     let outcome = ZapRoute.open(
                         ZapSheetRequest(
@@ -748,7 +768,6 @@ struct ArticleActionBar: View {
                     )
                     if outcome == .walletSetupNeeded { showWalletSetupPrompt = true }
                 } label: {
-                    let sats = box.counts.zapSats
                     actionItem(
                         icon: "bolt",
                         label: sats > 0 ? CurrencyFormatter.short(sats: sats) : "0",
@@ -756,6 +775,7 @@ struct ArticleActionBar: View {
                     )
                 }
                 .buttonStyle(.plain)
+                .actionRowName(ActionRowName.zap.spoken(sats > 0 ? CurrencyFormatter.full(sats: sats) : nil), isOn: iZapped)
                 Spacer(minLength: 0)
             }
 
@@ -791,7 +811,7 @@ struct ArticleActionBar: View {
                 )
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("Add to List")
+            .actionRowName(ActionRowName.addToList.spoken(), isOn: isNoteBookmarked)
         }
     }
 

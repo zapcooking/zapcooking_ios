@@ -3,6 +3,7 @@ import UIKit
 
 @main
 struct wispApp: App {
+    @UIApplicationDelegateAdaptor private var delegate: WispAppDelegate
     @State private var settings = AppSettings.shared
     @State private var powPrefs = PowPreferences.shared
     @State private var audioPlayer = AudioPlayerStore.shared

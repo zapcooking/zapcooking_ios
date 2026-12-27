@@ -242,6 +242,7 @@ struct QuotedNoteView: View {
                 safetyHiddenCard
             } else if let event {
                 noteCard(event)
+                    .onAppear { if BitePage.isClip(event) { BiteTrail.shared.link(to: event, names: relayHints) } }
             } else if loaded {
                 missingCard
             } else {
@@ -584,6 +585,8 @@ struct QuotedNoteView: View {
                         onProfileTap: onProfileTap,
                         linked: false
                     )
+                } else if SensitivePosts.shared.isCovered(event) {
+                    SensitiveCover(event: event)
                 } else {
                     // "Long" for an embedded preview is text past the threshold,
                     // rendered height overflowing the collapsed cap, OR any

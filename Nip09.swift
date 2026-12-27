@@ -16,6 +16,60 @@ nonisolated enum Nip09 {
         [["a", "\(kind):\(pubkey):\(dTag)"], ["k", String(kind)]]
     }
 
+    // MARK: - Every version of an article
+
+    /// What an edited event keeps from version to version. Nil for one that can't be edited, and
+    /// for one with a blank `d`: posts from different apps could share that without being the same.
+    static func address(_ event: NostrEvent) -> String? {
+        guard Nip18.isAddressable(kind: event.kind),
+              let dTag = event.tags.first(where: { $0.count >= 2 && $0[0] == "d" })?[1],
+              !dTag.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        return "\(event.kind):\(event.pubkey):\(dTag)"
+    }
+
+    /// Delete `event`, and all of its versions if it can be edited: by address, and by the ids of
+    /// the `known` ones for apps and relays that only look at ids.
+    static func deletionTags(for event: NostrEvent, known: [NostrEvent]) -> [[String]] {
+        var tags = deletionTagsForEvent(id: event.id, kind: event.kind)
+        guard let address = self.address(event) else { return tags }
+        tags.insert(["a", address], at: 1)
+        var named: Set = [event.id]
+        for other in known where named.count < mostVersions && self.address(other) == address && named.insert(other.id).inserted {
+            tags.append(["e", other.id])
+        }
+        return tags
+    }
+
+    /// The article's real versions among these, each once.
+    static func versions(of event: NostrEvent, in found: [NostrEvent]) -> [NostrEvent] {
+        guard let address = self.address(event) else { return [] }
+        var seen: Set<String> = []
+        return found.filter { self.address($0) == address && !seen.contains($0.id) && $0.hasValidSignature() && seen.insert($0.id).inserted }
+    }
+
+    /// Relays refuse very long requests.
+    private static let mostVersions = 100
+
+    /// An address only covers versions up to the date of the request, so not one that another
+    /// phone dated a little ahead. Relays refuse dates that are much further ahead.
+    static func deletionDate(for event: NostrEvent, known: [NostrEvent], now: Int) -> Int {
+        guard let address = self.address(event) else { return now }
+        let newest = known.filter { self.address($0) == address }.map(\.createdAt).max() ?? 0
+        return min(max(now, newest, event.createdAt), now + 300)
+    }
+
+    /// The list without versions that a newer one in it replaces. The order stays.
+    static func withoutOldVersions(_ events: [NostrEvent]) -> [NostrEvent] {
+        var newest: [String: NostrEvent] = [:]
+        for event in events {
+            guard let address = self.address(event) else { continue }
+            // On the same second, the lower id wins (NIP-01).
+            if let held = newest[address], (held.createdAt, event.id) >= (event.createdAt, held.id) { continue }
+            newest[address] = event
+        }
+        return events.filter { event in self.address(event).map { newest[$0]?.id == event.id } ?? true }
+    }
+
     // MARK: - Reading deletion requests
 
     /// Filter for the deletion requests targeting `eventId`.

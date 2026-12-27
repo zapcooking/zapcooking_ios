@@ -3,9 +3,16 @@ import SwiftUI
 
 struct BitesRoute: Hashable {}
 
+extension View {
+    /// `inFront`: whether the tab with this stack is what the cook sees.
+    func bitesNavigation(keypair: Keypair, inFront: Bool, path: Binding<NavigationPath>) -> some View {
+        navigationDestination(for: BitesRoute.self) { _ in BitesView(keypair: keypair, inFront: inFront, path: path) }
+    }
+}
+
 /// Short cooking videos, one at a time. Swipe up for the next one.
 ///
-/// Off until `FeatureFlags.bitesEnabled`. It's pushed on the feed's stack, so profiles, recipes
+/// Off until `FeatureFlags.bitesEnabled`. It's pushed on a tab's stack, so profiles, recipes
 /// and the report sheet open as they do from the feed.
 struct BitesView: View {
     let keypair: Keypair
@@ -20,6 +27,10 @@ struct BitesView: View {
     @State private var isShowing = false
     /// The share sheet is up. It opens inside the app, so nothing else here says so.
     @State private var sharing = false
+    @State private var making = false
+    /// Shots that weren't posted yet.
+    @State private var waiting = false
+    @State private var isTooSoon = false
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var phase
 
@@ -40,7 +51,7 @@ struct BitesView: View {
     }
 
     private var onScreen: Bool {
-        isShowing && inFront && !sharing && phase == .active && ReportPresenter.shared.target == nil
+        isShowing && inFront && !sharing && !making && !BiteDelete.shared.isOpen && phase == .active && ReportPresenter.shared.target == nil
     }
 
     var body: some View {
@@ -78,11 +89,19 @@ struct BitesView: View {
         .overlay(alignment: .topLeading) { topBar }
         .background(Color.wispBackground)
         .toolbar(.hidden, for: .navigationBar)
+        .fullScreenCover(isPresented: $making) {
+            lookForDraft()
+        } content: {
+            BiteMakerView(keypair: keypair)
+        }
+        .alert(BitesText.stillPosting, isPresented: $isTooSoon) { Button(BitesText.ok) {} }
+        .onChange(of: BitePosting.shared.isBusy) { lookForDraft() }
         .task { await connection.watch() }
         .task { await model.open() }
         .onAppear {
             isShowing = true
             sharing = false
+            lookForDraft()
             // A video in its own small window would talk over this one.
             VideoPiPCoordinator.shared.activePlayer?.pause()
         }
@@ -98,6 +117,7 @@ struct BitesView: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: .contentHidden)) { _ in model.refresh() }
         .onReceive(NotificationCenter.default.publisher(for: .safetyFilterChanged)) { _ in model.refresh() }
+        .onReceive(NotificationCenter.default.publisher(for: .eventDeletionRecorded)) { _ in model.refresh() }
     }
 
     private var topBar: some View {
@@ -111,8 +131,29 @@ struct BitesView: View {
                     .padding(.vertical, 8)
                     .background(.black.opacity(0.75), in: RoundedRectangle(cornerRadius: 12))
             }
+            Spacer(minLength: 0)
+            if !keypair.isWatchOnly {
+                BiteButton(icon: "camera.fill", label: waiting ? BitesText.finish : BitesText.make, action: make)
+                    .overlay(alignment: .topTrailing) {
+                        if waiting { Circle().fill(Color.wispPrimary).frame(width: 14, height: 14).allowsHitTesting(false) }
+                    }
+            }
         }
         .padding(12)
+    }
+
+    private func make() {
+        guard !BitePosting.shared.isBusy else { return isTooSoon = true }
+        // It would take the draft of the deleted Bite with it, or give it a new address.
+        guard !BiteDelete.shared.isOpen else { return }
+        // From here on the draft is this screen's.
+        BitePosting.shared.release()
+        making = true
+    }
+
+    /// One that's being posted isn't waiting for anything.
+    private func lookForDraft() {
+        waiting = !BitePosting.shared.isBusy && BiteShots.isWaiting(in: BiteShots.folder(for: keypair.pubkey))
     }
 
     /// After the last clip.
@@ -232,7 +273,16 @@ private struct BiteCard: View {
                 sharing = ShareSheetPresenter.present(url: url.absoluteString, message: title) { sharing = false }
             }
         }
-        if event.pubkey != keypair.pubkey {
+        if event.pubkey == keypair.pubkey {
+            if BiteDelete.isOffered(event, to: keypair) {
+                Menu {
+                    Button(role: .destructive) { BiteDelete.shared.open(event, seenOn: bite.relays, by: keypair) } label: {
+                        Label(BitesText.delete, systemImage: "trash")
+                    }
+                } label: { BiteIcon(name: "ellipsis") }
+                .accessibilityLabel(BitesText.options)
+            }
+        } else {
             Menu {
                 Button { ReportPresenter.shared.present(BitesList.report(event)) } label: {
                     Label("Report", systemImage: "flag")
@@ -289,7 +339,7 @@ private struct BiteCaption: View {
     }
 }
 
-private struct BiteButton: View {
+struct BiteButton: View {
     let icon: String
     let label: String
     let action: () -> Void
@@ -300,7 +350,7 @@ private struct BiteButton: View {
     }
 }
 
-private struct BiteIcon: View {
+struct BiteIcon: View {
     let name: String
 
     var body: some View {

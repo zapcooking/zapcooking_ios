@@ -118,13 +118,13 @@ final class GroupListViewModel {
     private func unsubscribeFromGroup(relayUrl: String, groupId: String) async {
         let key = "\(relayUrl)|\(groupId)"
         if let ids = subIds.removeValue(forKey: key) {
-            for sid in ids { await pool.cancelSubscription(relayUrl: relayUrl, subId: sid) }
+            for sid in ids { await pool.cancelSubscription(relayUrl: relayUrl, subId: sid, ownedBy: keypair.pubkey) }
         }
         if let tasks = groupTasks.removeValue(forKey: key) { for t in tasks { t.cancel() } }
         // If no other group on this relay, release it.
         let stillUsed = repository.joinedGroups.contains { $0.relayUrl == relayUrl && $0.groupId != groupId }
         if !stillUsed {
-            await pool.releaseRelay(relayUrl)
+            await pool.releaseRelay(relayUrl, ownedBy: keypair.pubkey)
         }
     }
 
@@ -314,7 +314,7 @@ final class GroupListViewModel {
 
     private func releaseRelayIfUnused(_ relayUrl: String) async {
         let stillUsed = repository.joinedGroups.contains { $0.relayUrl == relayUrl }
-        if !stillUsed { await pool.releaseRelay(relayUrl) }
+        if !stillUsed { await pool.releaseRelay(relayUrl, ownedBy: keypair.pubkey) }
     }
 
     // MARK: - Leave / delete
