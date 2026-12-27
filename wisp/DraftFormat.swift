@@ -10,8 +10,8 @@ import Foundation
 enum DraftFormat {
     static let pollEndsTag = "zc-ends"
     /// Who the note is for: "all", "pantry", or "relays" and their addresses.
-    static let sendTag = "zapcooking-send"
-    static let sensitiveTag = "zapcooking-sensitive"
+    nonisolated static let sendTag = "zapcooking-send"
+    nonisolated static let sensitiveTag = "zapcooking-sensitive"
 
     // MARK: - Words and attachments
 

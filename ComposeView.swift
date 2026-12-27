@@ -389,6 +389,7 @@ struct ComposeView: View {
             guard viewModel.hasUnsavedContent,
                   viewModel.publishedEventId == nil,
                   !viewModel.explicitlyDiscarded,
+                  !viewModel.isAlreadySaved,
                   !viewModel.draftSaved else { return }
             let vm = viewModel
             Task {

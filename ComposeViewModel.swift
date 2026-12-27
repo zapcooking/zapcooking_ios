@@ -118,6 +118,23 @@ final class ComposeViewModel {
     /// Set when the composer is opened from an existing draft. Reused on
     /// subsequent saves so the same `d` tag updates the same draft.
     var currentDraftId: String?
+    /// The saved draft that the text restored from the local autosave belongs
+    /// to. Saving again updates that draft and posting deletes it. Without it,
+    /// every close of a restored composer saved one more copy, and posting left
+    /// the draft in the list.
+    @ObservationIgnored private(set) var autosaveDraftId: String?
+    /// The autosave's contents as last saved to that draft, and when.
+    @ObservationIgnored private var savedAutosave: NSDictionary?
+    @ObservationIgnored private var autosaveSavedAt = 0
+    /// When the opened draft was last saved.
+    @ObservationIgnored private var openedDraftSavedAt = 0
+    @ObservationIgnored private var openedDraftKind: Int?
+    /// Kept between tries, so saving twice at once can't make two drafts.
+    @ObservationIgnored private var newDraftId = Nip37.newDraftId()
+    /// Older copies of the opened draft (`Nip37.Draft.olderCopies`).
+    @ObservationIgnored private var olderCopies: [Nip37.Draft.Ref] = []
+    /// Test seam.
+    @ObservationIgnored var draftRelays = DraftRelays.live
     /// When non-nil, publish goes to the scheduler API (`ScheduleApi`) with
     /// this as the event's `created_at`.
     var scheduleAt: Date?
@@ -279,6 +296,8 @@ final class ComposeViewModel {
         if isPrivate { return }
         guard let payload = autosavePayload() else {
             UserDefaults.standard.removeObject(forKey: autosaveKey)
+            // Emptied: what is typed next is another post, not the saved draft.
+            unlinkAutosave()
             return
         }
         UserDefaults.standard.set(payload, forKey: autosaveKey)
@@ -335,7 +354,85 @@ final class ComposeViewModel {
         if !attachmentDicts.isEmpty {
             payload["attachments"] = attachmentDicts
         }
+        if let autosaveDraftId {
+            let changed = savedAutosave.map { !$0.isEqual(to: payload) } ?? true
+            payload["draftId"] = autosaveDraftId
+            payload["draftSavedAt"] = autosaveSavedAt
+            if changed { payload["draftChanged"] = true }
+        }
         return payload
+    }
+
+    // MARK: - The autosave's saved draft
+
+    /// The `d` tag to save under: the opened draft's, else the one the restored
+    /// autosave was saved as, else a new one. An autosave belongs to the active
+    /// account, so signing as another account starts a new draft.
+    func draftIdForSave() -> String {
+        currentDraftId ?? (signingKeypair.pubkey == keypair.pubkey ? autosaveDraftId : nil) ?? newDraftId
+    }
+
+    /// Restored from a saved draft and not changed since: saving it again would
+    /// only risk replacing a newer version from another device.
+    var isAlreadySaved: Bool {
+        guard currentDraftId == nil, autosaveDraftId != nil, let payload = autosavePayload() else { return false }
+        return payload["draftChanged"] == nil
+    }
+
+    private func linkAutosave(toDraft dTag: String, savedAt: Int) {
+        guard !isPrivate, signingKeypair.pubkey == keypair.pubkey else { return }
+        autosaveTask?.cancel()
+        let before = autosavePayload()
+        markAutosaveSaved(as: dTag, savedAt: savedAt)
+        // The save took a moment. A post started in a new composer meanwhile
+        // has the slot now, and one that was sent or discarded has emptied it.
+        guard let before, let payload = autosavePayload(),
+              (UserDefaults.standard.dictionary(forKey: autosaveKey) as NSDictionary?)?.isEqual(to: before) == true
+        else { return }
+        UserDefaults.standard.set(payload, forKey: autosaveKey)
+    }
+
+    private func markAutosaveSaved(as dTag: String, savedAt: Int) {
+        autosaveDraftId = nil
+        savedAutosave = autosavePayload().map { $0 as NSDictionary }
+        autosaveDraftId = dTag
+        autosaveSavedAt = savedAt
+    }
+
+    private func unlinkAutosave() {
+        autosaveDraftId = nil
+        autosaveSavedAt = 0
+        savedAutosave = nil
+    }
+
+    /// Remove the account's autosaves of these drafts, which were deleted.
+    static func forgetAutosave(draftIds: Set<String>, pubkey: String, defaults: UserDefaults = .standard) {
+        for (key, payload) in autosaves(pubkey: pubkey, defaults: defaults) {
+            guard let id = payload["draftId"] as? String, draftIds.contains(id) else { continue }
+            defaults.removeObject(forKey: key)
+        }
+    }
+
+    /// Drop the account's autosaves of drafts that have a newer version, from
+    /// here or another device: restored, one would replace the newer text with
+    /// the old. One with changes that were never saved is kept as a post of its
+    /// own.
+    static func forgetOutdatedAutosaves(newest: [String: Int], pubkey: String, defaults: UserDefaults = .standard) {
+        for (key, payload) in autosaves(pubkey: pubkey, defaults: defaults) {
+            guard let id = payload["draftId"] as? String, let changedAt = newest[id],
+                  changedAt > payload["draftSavedAt"] as? Int ?? 0 else { continue }
+            if payload["draftChanged"] == nil {
+                defaults.removeObject(forKey: key)
+            } else {
+                defaults.set(payload.filter { !$0.key.hasPrefix("draft") }, forKey: key)
+            }
+        }
+    }
+
+    private static func autosaves(pubkey: String, defaults: UserDefaults) -> [(key: String, payload: [String: Any])] {
+        ["new", "reply", "quote"].flatMap { mode in
+            defaults.dictionaryRepresentation().filter { $0.key.hasPrefix("compose_autosave_\(mode)_\(pubkey)") }
+        }.compactMap { key, value in (value as? [String: Any]).map { (key, $0) } }
     }
 
     /// Debounced entry point for the per-keystroke autosave triggers. The
@@ -364,6 +461,12 @@ final class ComposeViewModel {
     func clearLocalAutosave() {
         autosaveTask?.cancel()
         autosaveTask = nil
+        // With a draft open, the autosave holds some other unsent post, unless
+        // it is this draft's.
+        if let currentDraftId {
+            Self.forgetAutosave(draftIds: [currentDraftId], pubkey: keypair.pubkey)
+            return
+        }
         UserDefaults.standard.removeObject(forKey: autosaveKey)
     }
 
@@ -418,6 +521,15 @@ final class ComposeViewModel {
         if let pow = payload["powEnabled"] as? Bool { powEnabled = pow }
         if let ts = payload["scheduleAt"] as? TimeInterval {
             restoreSchedule(savedAt: ts)
+        }
+        if let id = payload["draftId"] as? String {
+            let savedAt = payload["draftSavedAt"] as? Int ?? 0
+            if payload["draftChanged"] == nil {
+                markAutosaveSaved(as: id, savedAt: savedAt)
+            } else {
+                autosaveDraftId = id
+                autosaveSavedAt = savedAt
+            }
         }
     }
 
@@ -1377,6 +1489,14 @@ final class ComposeViewModel {
     func loadDraft(_ draft: Nip37.Draft) {
         guard Self.canReopen(draft, recipeComments: recipeComments) else { return }
         currentDraftId = draft.dTag
+        openedDraftSavedAt = draft.createdAt
+        openedDraftKind = draft.innerKind
+        olderCopies = draft.olderCopies
+        // The composer started from the autosave, which is another post.
+        unlinkAutosave()
+        mentions = []
+        scheduleAt = nil
+        scheduleNotice = nil
         explicit = draft.tags.contains { $0.first == "content-warning" }
         explicitReason = draft.tagValue("content-warning") ?? ""
         explicitChangedAt = draft.tags.first { $0.first == DraftFormat.sensitiveTag && $0.count >= 3 }.flatMap { Int($0[2]) } ?? 0
@@ -1717,13 +1837,15 @@ final class ComposeViewModel {
         // private reply explicitly opted out of that — refuse to save a draft
         // whose intent was to never touch public infrastructure.
         if isPrivate { return nil }
+        flushLocalAutosave()
         let tagHints = await resolveTagRelayHints()
         guard let (innerKind, materialized, innerTags) = draftNote(relayHints: tagHints) else { return nil }
 
-        let dTag = currentDraftId ?? Nip37.newDraftId()
-        currentDraftId = dTag
+        let openedDraft = currentDraftId != nil
+        let dTag = draftIdForSave()
 
-        let now = NostrClock.now()
+        // Of two versions saved in the same second, relays may keep the older.
+        let now = max(NostrClock.now(), (openedDraft ? openedDraftSavedAt : autosaveSavedAt) + 1)
         let innerJSON = Nip37.serializeInner(
             pubkeyHex: signingKeypair.pubkey, innerKind: innerKind,
             content: materialized, tags: innerTags, createdAt: now
@@ -1742,7 +1864,7 @@ final class ComposeViewModel {
             lastError = "Failed to encrypt draft."
             return nil
         }
-        let wrapperTags = Nip37.wrapperTags(dTag: dTag, innerKind: innerKind)
+        let wrapperTags = Nip37.wrapperTags(dTag: dTag, innerKind: innerKind, createdAt: now)
         let wrapper: NostrEvent
         do {
             wrapper = try await Signer.sign(
@@ -1757,12 +1879,24 @@ final class ComposeViewModel {
             return nil
         }
 
-        let relays = topWriteRelays()
-        let succeeded = await RelayPool.publish(event: wrapper, to: relays, timeout: 8)
+        let succeeded = await draftRelays.publish(wrapper, await draftRelays.saveRelays(signingKeypair))
         guard !succeeded.isEmpty else {
             lastError = "Couldn't reach a relay to save the draft."
             return nil
         }
+        DraftCopies.keep([wrapper], signingKeypair.pubkey)
+        if openedDraft {
+            Self.forgetOutdatedAutosaves(newest: [dTag: now], pubkey: keypair.pubkey)
+            // They were copies of what this save replaced.
+            await draftRelays.delete(olderCopies, keypair: signingKeypair)
+            olderCopies = []
+            openedDraftSavedAt = now
+        } else {
+            linkAutosave(toDraft: dTag, savedAt: now)
+            currentDraftId = dTag
+            openedDraftSavedAt = now
+        }
+        openedDraftKind = innerKind
         draftSaved = true
         return Nip37.Draft(
             dTag: dTag,
@@ -1774,29 +1908,25 @@ final class ComposeViewModel {
         )
     }
 
-    /// Mark the active draft as deleted by publishing an empty-content NIP-37
-    /// replacement under the same `d` tag. Called after a successful publish
-    /// of the underlying note so the draft doesn't linger.
+    /// Delete the draft this post came from. Called once the post is out.
     private func clearDraftOnPublish() async {
-        guard let dTag = currentDraftId else { return }
-        currentDraftId = nil
-        let now = NostrClock.now()
-        let innerJSON = Nip37.serializeInner(
-            pubkeyHex: signingKeypair.pubkey, innerKind: 1, content: "", tags: [], createdAt: now
-        )
-        guard let cipher = try? await Signer.nip44Encrypt(
-            keypair: signingKeypair,
-            peerPubkey: signingKeypair.pubkey,
-            plaintext: innerJSON
-        ) else { return }
-        guard let wrapper = try? await Signer.sign(
-            keypair: signingKeypair,
-            kind: Nip37.kindDraft,
-            tags: Nip37.wrapperTags(dTag: dTag, innerKind: 1),
-            content: cipher,
-            createdAt: now
-        ) else { return }
-        _ = await RelayPool.publish(event: wrapper, to: topWriteRelays(), timeout: 6)
+        await draftRelays.delete(takeDraftsToClear(), keypair: signingKeypair)
+    }
+
+    /// The opened or restored draft and its older copies, and no longer this
+    /// composer's.
+    func takeDraftsToClear() -> [Nip37.Draft.Ref] {
+        let own = currentDraftId ?? (signingKeypair.pubkey == keypair.pubkey ? autosaveDraftId : nil)
+        defer {
+            currentDraftId = nil
+            openedDraftKind = nil
+            olderCopies = []
+            unlinkAutosave()
+        }
+        guard let own else { return [] }
+        // Its time too: a delete older than the draft would do nothing.
+        let savedAt = currentDraftId != nil ? openedDraftSavedAt : autosaveSavedAt
+        return [.init(dTag: own, kind: openedDraftKind ?? determineKind(), createdAt: savedAt)] + olderCopies
     }
 
     // MARK: - Scheduling
@@ -1951,6 +2081,11 @@ final class ComposeViewModel {
         // put the composer back the way the user left it.
         let createdAt = NostrClock.now()
         let relayTargets = await resolvePublishRelays(tags: tags)
+        let snapshot = autosaveRestoreSnapshot()
+        // Empty the bucket here rather than in the sheet's `onDisappear`: the
+        // publisher can fail (and restore the draft) before the dismissal
+        // animation finishes, and a later clear would wipe the restore.
+        clearLocalAutosave()
         let draft = PreparedDraft(
             kind: kind,
             tags: tags,
@@ -1961,14 +2096,9 @@ final class ComposeViewModel {
             powDifficulty: powDifficulty,
             relays: relayTargets,
             autosaveKey: autosaveKey,
-            autosaveSnapshot: autosaveRestoreSnapshot(),
-            draftIdToClear: currentDraftId
+            autosaveSnapshot: snapshot,
+            draftsToClear: takeDraftsToClear()
         )
-        currentDraftId = nil
-        // Empty the bucket here rather than in the sheet's `onDisappear`: the
-        // publisher can fail (and restore the draft) before the dismissal
-        // animation finishes, and a later clear would wipe the restore.
-        clearLocalAutosave()
         // Stand up the optimistic feed row before handing off — the sheet
         // dismisses immediately after this call, so the row needs to be in
         // the store by the time the home feed re-renders. The row dissolves

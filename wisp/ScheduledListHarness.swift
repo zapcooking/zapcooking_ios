@@ -23,6 +23,8 @@ struct ScheduledListHarness: View {
         let vm = DraftsViewModel(keypair: Keypair(privkey: Hex.encode(priv), pubkey: pub))
         let empty = UserDefaults.standard.bool(forKey: "ScheduledListHarnessEmpty")
         vm.scheduledListing = ScriptedScheduler(privkey: priv, pubkey: pub, empty: empty)
+        vm.draftRelays.homes = { _ in ["wss://harness.invalid"] }
+        vm.draftRelays.publish = { _, relays in relays }
         if UserDefaults.standard.bool(forKey: "DraftsHarness") {
             let events = Self.savedDrafts(privkey: priv, pubkey: pub)
             vm.draftRelays.query = { _, _ in events }
@@ -56,7 +58,7 @@ struct ScheduledListHarness: View {
             guard let cipher = try? Nip44.encrypt(plaintext: json, conversationKey: key) else { return nil }
             return try? NostrEvent.sign(
                 privkey32: privkey, pubkey: pubkey, kind: Nip37.kindDraft, createdAt: at,
-                tags: Nip37.wrapperTags(dTag: "draft-\(index)", innerKind: draft.kind), content: cipher
+                tags: Nip37.wrapperTags(dTag: "draft-\(index)", innerKind: draft.kind, createdAt: at), content: cipher
             )
         }
     }
