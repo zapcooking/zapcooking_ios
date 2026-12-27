@@ -7,7 +7,8 @@ import SwiftUI
 /// network. `-ScheduledListHarnessEmpty YES` starts with nothing scheduled.
 ///
 /// `-DraftsHarness YES` opens on the Drafts tab instead, with one draft of each
-/// shape its rows show, for `DraftsListScreenshotsUITests`.
+/// shape its rows show, for `DraftsListScreenshotsUITests`. With
+/// `-DraftsHarnessOffline YES` one of them has edits no relay takes.
 ///
 /// The scripted list holds one post of each shape the row has to preview (a
 /// note with a picture, a poll, a picture post, a reply, a video) and one
@@ -28,6 +29,14 @@ struct ScheduledListHarness: View {
         if UserDefaults.standard.bool(forKey: "DraftsHarness") {
             let events = Self.savedDrafts(privkey: priv, pubkey: pub)
             vm.draftRelays.query = { _, _ in events }
+            if UserDefaults.standard.bool(forKey: "DraftsHarnessOffline") {
+                vm.draftRelays.publish = { _, _ in [] }
+                WaitingDrafts.keep(
+                    .init(dTag: "draft-4", kind: 1, content: "Sunday roast, step by step. Start the potatoes first, then the beef.",
+                          createdAt: NostrClock.now(), base: NostrClock.now()),
+                    on: .saves, pub
+                )
+            }
         } else {
             vm.draftRelays.query = { _, _ in [] }
             vm.selectedTab = .scheduled

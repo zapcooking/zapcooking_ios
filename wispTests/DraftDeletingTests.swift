@@ -487,8 +487,7 @@ struct DraftDeletingTests {
         let vm = composer(me, relays)
         vm.content = "Sunday roast"
         let id = vm.draftIdForSave()
-        #expect(await vm.saveDraft() == nil)
-        vm.flushLocalAutosave()
+        #expect(await vm.saveDraft()?.isWaiting == true)
         #expect(composer(me, relays).content == "Sunday roast")
         relays.refuses = false
         #expect(await vm.saveDraft()?.dTag == id)

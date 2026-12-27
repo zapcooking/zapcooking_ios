@@ -233,6 +233,7 @@ struct MainView: View {
                 FeedTabRouting.resumeOnlyFoodIfActive(kind: viewModel.currentKind, onlyFood: onlyfoodFeedVM)
                 FeedTabRouting.freshDidBecomeActive(fresh: freshFeedVM)
                 PlannerSession.shared.appDidBecomeActive()
+                Task { await DraftRelays.live.sendWaiting(for: keypair, askSigner: false) }
                 // Coming back from the background re-enters the feed: bars up.
                 showFeedBarsOnReentry()
             default:
@@ -393,7 +394,8 @@ struct MainView: View {
                 // instead of waiting for the user to land on it before kicking off the
                 // 3-8s Spark SDK init or NWC relay handshake.
                 async let wallet: Void = walletStore.startIfConfigured()
-                _ = await (feed, messages, notifications, groups, emoji, hashtagSets, peopleLists, noteLists, relaySettings, wallet)
+                async let drafts: Void = DraftRelays.live.sendWaiting(for: keypair, askSigner: false)
+                _ = await (feed, messages, notifications, groups, emoji, hashtagSets, peopleLists, noteLists, relaySettings, wallet, drafts)
             }
         }
         // A list from another device, or a move to another inbox, arrives after the start.
@@ -589,7 +591,7 @@ struct MainView: View {
             guard dTag != nil, let draft = draftToast.pendingDraft else { return }
             draftToast.pendingDraft = nil
             SuccessToast.shared.show(
-                "Draft saved",
+                draft.isWaiting ? "Draft saved on this phone" : "Draft saved",
                 icon: "tray.and.arrow.down.fill",
                 duration: 3.5
             ) {

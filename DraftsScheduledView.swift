@@ -293,6 +293,11 @@ private struct DraftRow: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
+                if draft.isWaiting {
+                    Label("Only on this phone so far", systemImage: "iphone")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
                 if draft.isLongForm {
                     longFormContent
                 } else {

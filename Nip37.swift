@@ -27,6 +27,10 @@ nonisolated enum Nip37 {
         /// list. Deleting or posting the draft deletes them too, or the next
         /// one would show up in its place.
         var olderCopies: [Ref] = []
+        /// Only on this phone so far (`WaitingDrafts`).
+        var isWaiting = false
+        /// While it is waiting: the relays' version it was made from, 0 for none.
+        var base: Int?
 
         var id: String { dTag }
 
