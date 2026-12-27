@@ -47,6 +47,10 @@ final class ProfileEditViewModel {
 
     @ObservationIgnored private var existingTags: [[String]] = []
     @ObservationIgnored private var existingJson: [String: Any] = [:]
+    /// Whether any relay answered the last kind-0 fetch, even with nothing.
+    @ObservationIgnored private var relaysAnswered = false
+    /// The form as it was filled in, to tell which fields the user changed.
+    @ObservationIgnored private var loadedFields: [String: String] = [:]
     @ObservationIgnored private var blossomServers: [String] = [BlossomServerList.defaultServer]
 
     private static let indexerRelays = RelayDefaults.indexers
@@ -65,26 +69,41 @@ final class ProfileEditViewModel {
         isLoading = true
         defer { isLoading = false }
 
-        async let kind0: [NostrEvent] = RelayPool.query(
+        async let baseline = loadBaseline()
+        async let _ = refreshBlossomServers()
+
+        // Not while saving: the changes being saved are read from the form.
+        if let best = await baseline,
+           let updated = ProfileRepository.shared.updateFromEvent(best),
+           !isSaving {
+            applyProfile(updated)
+        }
+    }
+
+    /// Fetch the newest kind-0 for `save()` to merge onto.
+    @discardableResult
+    private func loadBaseline(waitForAllRelays: Bool = false) async -> NostrEvent? {
+        let reply = await RelayPool.queryReportingAuth(
             relays: Self.indexerRelays,
             filter: NostrFilter(kinds: [0], authors: [keypair.pubkey], limit: 5),
             timeout: 8,
+            waitForAllRelays: waitForAllRelays,
             reconnectNow: true
         )
-        async let _ = refreshBlossomServers()
-
-        let results = await kind0
-        if let best = results.filter({ $0.kind == 0 }).max(by: { $0.createdAt < $1.createdAt }) {
-            hasNetworkBaseline = true
-            existingTags = best.tags
-            if let data = best.content.data(using: .utf8),
-               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
-                existingJson = json
-            }
-            if let updated = ProfileRepository.shared.updateFromEvent(best) {
-                applyProfile(updated)
-            }
+        relaysAnswered = reply.relaysResponded > 0
+        guard let best = reply.events.filter({ $0.kind == 0 }).max(by: { $0.createdAt < $1.createdAt }),
+              let data = best.content.data(using: .utf8),
+              var json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+        // The relays can be behind this device, e.g. right after a save. Then
+        // the fields this app knows come from its own, newer copy.
+        if best.createdAt < ProfileRepository.shared.storedCreatedAt(keypair.pubkey),
+           let cached = ProfileRepository.shared.get(keypair.pubkey) {
+            for (key, value) in Self.fields(of: cached) { Self.applyField(&json, key: key, value: value) }
         }
+        existingTags = best.tags
+        existingJson = json
+        hasNetworkBaseline = true
+        return best
     }
 
     private func refreshBlossomServers() async {
@@ -102,6 +121,21 @@ final class ProfileEditViewModel {
         banner = p.banner ?? ""
         nip05 = p.nip05 ?? ""
         lud16 = p.lud16 ?? ""
+        loadedFields = editedFields
+    }
+
+    private var editedFields: [String: String] {
+        [
+            "display_name": displayName, "name": name, "about": about,
+            "picture": picture, "banner": banner, "nip05": nip05, "lud16": lud16,
+        ]
+    }
+
+    private static func fields(of p: ProfileData) -> [String: String] {
+        [
+            "display_name": p.displayName ?? "", "name": p.name ?? "", "about": p.about ?? "",
+            "picture": p.picture ?? "", "banner": p.banner ?? "", "nip05": p.nip05 ?? "", "lud16": p.lud16 ?? "",
+        ]
     }
 
     // MARK: - Image pickers
@@ -167,14 +201,17 @@ final class ProfileEditViewModel {
         isSaving = true
         defer { isSaving = false }
 
-        var merged = existingJson
-        applyField(&merged, key: "display_name", value: displayName)
-        applyField(&merged, key: "name", value: name)
-        applyField(&merged, key: "about", value: about)
-        applyField(&merged, key: "picture", value: picture)
-        applyField(&merged, key: "banner", value: banner)
-        applyField(&merged, key: "nip05", value: nip05)
-        applyField(&merged, key: "lud16", value: lud16)
+        let edited = editedFields
+        if !hasNetworkBaseline { await loadBaseline(waitForAllRelays: true) }
+        // Without the current profile, publishing would erase everything the
+        // user didn't just type. The exception is an account with none: this
+        // device never saw one, and the relays answered that they have none.
+        let hasNoProfile = relaysAnswered && ProfileRepository.shared.storedCreatedAt(keypair.pubkey) == 0
+        guard hasNetworkBaseline || hasNoProfile else {
+            lastError = "Couldn't load your current profile, so nothing was changed. Check your connection and try again."
+            return nil
+        }
+        let merged = Self.merge(edited, loadedFields, onto: existingJson)
 
         guard let contentData = try? JSONSerialization.data(withJSONObject: merged, options: [.sortedKeys]),
               let content = String(data: contentData, encoding: .utf8) else {
@@ -221,10 +258,32 @@ final class ProfileEditViewModel {
         let updated = ProfileRepository.shared.updateFromEvent(event)
         existingTags = event.tags
         existingJson = merged
+        loadedFields = edited
         return updated
     }
 
-    private func applyField(_ dict: inout [String: Any], key: String, value: String) {
+    /// Apply the fields the user changed (`edited` differs from `loaded`) to a
+    /// kind-0's JSON. Everything else stays as it was.
+    ///
+    /// The deprecated `displayName` key follows `display_name` when the profile
+    /// has it, and is never added. Some clients read it first, so a stale copy
+    /// would keep showing the old name. The web app does the same
+    /// (`PROFILE_FIELD_ALIASES` in `ownKind0.ts`).
+    static func merge(_ edited: [String: String], _ loaded: [String: String], onto json: [String: Any]) -> [String: Any] {
+        var merged = json
+        for (key, value) in edited where value != loaded[key, default: ""] {
+            applyField(&merged, key: key, value: value)
+            if key == "display_name", json["displayName"] != nil {
+                applyField(&merged, key: "displayName", value: value)
+            }
+        }
+        if merged["displayName"] != nil, let name = merged["display_name"] as? String, !name.isEmpty {
+            merged["displayName"] = name
+        }
+        return merged
+    }
+
+    private static func applyField(_ dict: inout [String: Any], key: String, value: String) {
         let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty {
             dict.removeValue(forKey: key)
