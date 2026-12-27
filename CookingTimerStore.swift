@@ -119,9 +119,14 @@ final class CookingTimerStore {
     static let persistKey = "cooking_timers_v1"
     static let maxMinutes = 999
     static let notificationPrefix = "cooking.timer."
+    /// A timer that ended longer ago than this ended while the app was closed
+    /// or in the background, where its notification already rang.
+    static let ringWindow: TimeInterval = 5
 
     private(set) var timers: [CookingTimer] = []
-    private(set) var completion: CookingTimer?
+    private(set) var completion: CookingTimer? {
+        didSet { if completion == nil { bell?.stop() } }
+    }
     private(set) var authorization: CookingTimerAuthorization = .notDetermined
 
     var hasActiveTimers: Bool { timers.contains { $0.status != .done } }
@@ -147,6 +152,7 @@ final class CookingTimerStore {
     @ObservationIgnored private let scheduler: CookingTimerScheduling
     @ObservationIgnored private let authorizer: CookingTimerAuthorizing
     @ObservationIgnored private let defaults: UserDefaults
+    @ObservationIgnored private let bell: CookingTimerRinging?
     @ObservationIgnored private var watchTask: Task<Void, Never>?
     #if canImport(UserNotifications)
     @ObservationIgnored private var notificationDelegate: CookingTimerNotificationDelegate?
@@ -158,6 +164,7 @@ final class CookingTimerStore {
             scheduler: UserNotificationCookingTimerScheduler(),
             authorizer: UserNotificationCookingTimerAuthorizer(),
             defaults: .standard,
+            bell: CookingTimerBell(),
             installNotificationDelegate: true
         )
     }
@@ -167,12 +174,14 @@ final class CookingTimerStore {
         scheduler: CookingTimerScheduling,
         authorizer: CookingTimerAuthorizing,
         defaults: UserDefaults,
+        bell: CookingTimerRinging? = nil,
         installNotificationDelegate: Bool = false
     ) {
         self.clock = clock
         self.scheduler = scheduler
         self.authorizer = authorizer
         self.defaults = defaults
+        self.bell = bell
         timers = Self.load(from: defaults)
         markElapsed()
         persist()
@@ -226,7 +235,7 @@ final class CookingTimerStore {
             timer.pausedRemaining = nil
             timer.pausedBySystem = false
             timers[index] = timer
-            presentCompletion(timer)
+            presentCompletion(timer, ring: true)
             persist()
             return
         }
@@ -283,6 +292,7 @@ final class CookingTimerStore {
     func markElapsed() {
         let now = clock.now
         var newly: [CookingTimer] = []
+        var justEnded = false
         timers = timers.map { timer in
             guard timer.status == .running, let endsAt = timer.endsAt, now >= endsAt else {
                 return timer
@@ -293,11 +303,12 @@ final class CookingTimerStore {
             done.pausedRemaining = nil
             done.pausedBySystem = false
             newly.append(done)
+            if now.timeIntervalSince(endsAt) < Self.ringWindow { justEnded = true }
             return done
         }
         if let last = newly.last {
             for timer in newly { scheduler.cancel(id: timer.id) }
-            presentCompletion(last)
+            presentCompletion(last, ring: justEnded)
             persist()
         }
     }
@@ -336,6 +347,7 @@ final class CookingTimerStore {
     func onBackground() {
         watchTask?.cancel()
         watchTask = nil
+        bell?.stop()
         if authorization != .authorized {
             pauseRunningForBackground()
         }
@@ -388,8 +400,9 @@ final class CookingTimerStore {
         scheduler.schedule(id: timer.id, label: timer.label, fireAt: endsAt)
     }
 
-    private func presentCompletion(_ timer: CookingTimer) {
+    private func presentCompletion(_ timer: CookingTimer, ring: Bool) {
         completion = timer
+        if ring { bell?.ring() }
         #if canImport(UIKit)
         Haptics.shared.success()
         #endif
@@ -449,7 +462,7 @@ final class UserNotificationCookingTimerScheduler: CookingTimerScheduling {
         let content = UNMutableNotificationContent()
         content.title = "Timer done!"
         content.body = "\(label) is ready"
-        content.sound = .default
+        content.sound = UNNotificationSound(named: UNNotificationSoundName(CookingTimerBell.fileName))
         content.interruptionLevel = .timeSensitive
         let trigger = UNTimeIntervalNotificationTrigger(
             timeInterval: max(1, interval),
@@ -495,8 +508,8 @@ final class UserNotificationCookingTimerAuthorizer: CookingTimerAuthorizing {
     }
 }
 
-/// Foreground: suppress the system banner — the in-app overlay owns that
-/// moment. Background: banner + sound + Notification Center.
+/// Foreground: suppress the system banner — the in-app overlay and bell own
+/// that moment. Background: banner + sound + Notification Center.
 final class CookingTimerNotificationDelegate: NSObject, UNUserNotificationCenterDelegate {
     func userNotificationCenter(
         _ center: UNUserNotificationCenter,
