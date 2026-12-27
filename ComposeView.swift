@@ -1529,10 +1529,14 @@ struct ComposeView: View {
             isPresented: $showCancelConfirm
         ) {
             Button("Save Draft") {
+                viewModel.cancelPublish()
                 Task {
-                    await viewModel.saveDraft()
-                    viewModel.cancelPublish()
-                    dismiss()
+                    // Said only when it isn't the save that was asked for.
+                    if let draft = await viewModel.saveDraft(), draft.isWaiting {
+                        DraftSavedToastStore.shared.pendingDraft = draft
+                    }
+                    // Saving closes it already.
+                    if !viewModel.draftSaved { dismiss() }
                 }
             }
             Button("Discard", role: .destructive) {

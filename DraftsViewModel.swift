@@ -34,6 +34,8 @@ final class DraftsViewModel {
     @ObservationIgnored var scheduledListing: (any ScheduledListing)?
     /// Where drafts are read from. Test and harness seam.
     @ObservationIgnored var draftRelays = DraftRelays.live
+    /// Read by tests.
+    @ObservationIgnored private(set) var sendingWaiting: Task<Void, Never>?
     @ObservationIgnored private var scheduledLoadGeneration = 0
     var isLoadingDrafts: Bool = false
     var isLoadingScheduled: Bool = false
@@ -53,13 +55,20 @@ final class DraftsViewModel {
         errorMessage = nil
         defer { isLoadingDrafts = false }
 
-        let copies = DraftCopies.all(keypair.pubkey)
-        let newest = DraftCopies.adding(copies, to: await draftRelays.newestWrappers(for: keypair), author: keypair.pubkey)
+        // What is only on this phone shows at once, connected or not.
+        let me = keypair.pubkey
+        func waiting() -> [Nip37.Draft] { WaitingDrafts.newest(me).values.filter { !$0.isDelete }.map(\.draft) }
+        if drafts.isEmpty { drafts = Nip37.foldCopies(waiting()) }
+        let copies = DraftCopies.all(me)
+        let newest = DraftCopies.adding(copies, to: await draftRelays.newestWrappers(for: keypair), author: me)
         // Asked while the drafts are being decrypted.
-        async let retracted = draftRelays.retractions(of: newest.keys.sorted(), keypair: keypair)
+        async let retracted = draftRelays.retractions(
+            of: Set(newest.keys).union(WaitingDrafts.newest(me).keys).sorted(), keypair: keypair
+        )
 
         guard Signer.canSign(keypair) else {
             _ = await retracted
+            drafts = Nip37.foldCopies(waiting())
             errorMessage = "Couldn't derive draft encryption key."
             return
         }
@@ -84,11 +93,28 @@ final class DraftsViewModel {
         let gone = await retracted
         deleted += parsed.filter { $0.createdAt <= gone[$0.dTag] ?? 0 }.map(\.dTag)
         parsed.removeAll { $0.createdAt <= gone[$0.dTag] ?? 0 }
-        DraftCopies.remove(deleted, keypair.pubkey)
-        DraftCopies.keep(parsed.compactMap { newest[$0.dTag] }, keypair.pubkey)
+        DraftCopies.remove(deleted, me)
+        for dTag in WaitingDrafts.newest(me).keys {
+            WaitingDrafts.settle(dTag, with: newest[dTag], retractedAt: gone[dTag] ?? 0, me)
+        }
+        // What this phone has yet to send replaces the relays' version.
+        let left = WaitingDrafts.newest(me)
+        parsed.removeAll { left[$0.dTag] != nil }
+        DraftCopies.keep(parsed.compactMap { newest[$0.dTag] }, me)
+        parsed += waiting()
         let changedAt = newest.mapValues(\.createdAt).merging(gone, uniquingKeysWith: max)
+            .merging(left.mapValues(\.createdAt), uniquingKeysWith: max)
         ComposeViewModel.forgetOutdatedAutosaves(newest: changedAt, pubkey: keypair.pubkey)
         drafts = Nip37.foldCopies(parsed)
+        let relays = draftRelays, keypair = keypair
+        sendingWaiting = Task { [weak self] in
+            await relays.sendWaiting(for: keypair, askSigner: true, settled: true)
+            guard let self else { return }
+            let left = WaitingDrafts.newest(keypair.pubkey)
+            for i in drafts.indices where drafts[i].isWaiting && left[drafts[i].dTag] == nil {
+                drafts[i].isWaiting = false
+            }
+        }
     }
 
     /// Take the draft off the list, then delete it and its older copies on the

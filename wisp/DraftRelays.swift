@@ -119,27 +119,28 @@ struct DraftRelays {
         var seen = Set<String>()
         let drafts = drafts.filter { seen.insert($0.dTag).inserted }
         guard !drafts.isEmpty else { return }
-        DraftCopies.remove(drafts.map(\.dTag), keypair.pubkey)
-        let relays = await homes(keypair)
         let now = NostrClock.now()
-        // Newer than the draft even if it was saved this second.
-        let dates = drafts.map { max(now, $0.createdAt + 1) }
-        for (draft, date) in zip(drafts, dates) {
-            guard let blank = try? await Signer.sign(
-                keypair: keypair, kind: Nip37.kindDraft,
-                tags: Nip37.wrapperTags(dTag: draft.dTag, innerKind: draft.kind, draftType: draft.draftType, createdAt: date), content: "",
-                createdAt: date
-            ) else { continue }
-            _ = await publish(blank, relays)
+        // All of them are written down before the first one is sent, so closing
+        // the app can't bring any back.
+        let deletes = drafts.map { draft in
+            // Newer than the draft even if it was saved this second.
+            WaitingDrafts.keep(
+                .init(dTag: draft.dTag, kind: draft.kind, draftType: draft.draftType,
+                      createdAt: max(now, draft.createdAt + 1), isDelete: true),
+                on: .saves, keypair.pubkey
+            )
         }
+        DraftCopies.remove(drafts.map(\.dTag), keypair.pubkey)
+        for entry in deletes { WaitingDrafts.remove(entry.dTag, from: [.edits], keypair.pubkey) }
+        for entry in deletes { await send(entry, keypair: keypair) }
         guard retract, let request = try? await Signer.sign(
             keypair: keypair, kind: Nip09.kindDeletion,
             tags: drafts.map { ["a", "\(Nip37.kindDraft):\(keypair.pubkey):\($0.dTag)"] } + [["k", String(Nip37.kindDraft)]],
             // Every version up to the draft's own, but not the empty copy: a
             // relay that keeps it tells apps that don't read these requests.
-            content: "", createdAt: (dates.max() ?? now) - 1
+            content: "", createdAt: (deletes.map(\.createdAt).max() ?? now) - 1
         ) else { return }
-        _ = await publish(request, relays)
+        _ = await publish(request, await homes(keypair))
     }
 }
 

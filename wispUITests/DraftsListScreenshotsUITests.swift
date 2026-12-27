@@ -10,9 +10,9 @@ final class DraftsListScreenshotsUITests: XCTestCase {
         continueAfterFailure = false
     }
 
-    private func launch() -> XCUIApplication {
+    private func launch(_ extra: String...) -> XCUIApplication {
         let app = XCUIApplication()
-        app.launchArguments = ["-ScheduledListHarness", "-DraftsHarness", "YES"]
+        app.launchArguments = ["-ScheduledListHarness", "-DraftsHarness", "YES"] + extra
         app.launch()
         return app
     }
@@ -37,6 +37,14 @@ final class DraftsListScreenshotsUITests: XCTestCase {
         attachScreen("drafts-not-editable")
         app.alerts.buttons["OK"].tap()
         XCTAssertFalse(app.navigationBars["New Post"].exists)
+    }
+
+    func testEditsNoRelayHasYet_saySo() {
+        let app = launch("-DraftsHarnessOffline", "YES")
+        XCTAssertTrue(app.staticTexts["Peposo alla fornacina"].waitForExistence(timeout: 15), app.debugDescription)
+        let labels = app.descendants(matching: .staticText).matching(NSPredicate(format: "label == 'Only on this phone so far'"))
+        XCTAssertEqual(labels.count, 1)
+        attachScreen("drafts-only-on-this-phone")
     }
 
     func testAPollOpensWithItsOptions() {
