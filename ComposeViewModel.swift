@@ -19,7 +19,20 @@ final class ComposeViewModel {
 
     var content: String = ""
     var galleryMode: Bool = false
-    var explicit: Bool = false
+    var explicit: Bool = false {
+        didSet {
+            guard explicit != oldValue else { return }
+            explicitChangedAt = NostrClock.now() * 1_000
+            if !explicit { explicitReason = "" }
+        }
+    }
+    /// The words of the content warning, from a draft made in another app.
+    @ObservationIgnored private(set) var explicitReason = ""
+    /// When the flag was last set or cleared, in milliseconds. Drafts keep it:
+    /// of two devices' choices, the later one stands.
+    @ObservationIgnored private var explicitChangedAt = 0
+    /// The opened draft's tags that this composer has no control for.
+    @ObservationIgnored private(set) var carriedTags: [[String]] = []
     /// Settings → Proof of Work decides; there is no per-post control any
     /// more (the composer's shield was inherited Wisp chrome nobody could
     /// name, and note PoW now defaults off).
@@ -58,6 +71,21 @@ final class ComposeViewModel {
     /// again. Preset `nil` with `pollDurationIsCustom == false` is ∞.
     var pollDurationPreset: PollDurationPreset? = .oneDay
     var pollDurationIsCustom = false
+    /// A length from an opened draft that isn't one of the presets, in seconds.
+    var pollOtherLength: Int?
+    /// ∞ was tapped while `pollOtherLength` is on offer.
+    var pollIsOpenEnded = false
+
+    /// How long the poll stays open once posted; nil for ∞ or a picked date.
+    var pollLength: Int? {
+        if pollDurationIsCustom { return nil }
+        if let pollDurationPreset { return Int(pollDurationPreset.seconds) }
+        return pollIsOpenEnded ? nil : pollOtherLength
+    }
+
+    var hasPollOptions: Bool {
+        pollEnabled && pollOptions.contains { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    }
     var pollCustomEndDate = Date().addingTimeInterval(24 * 3_600)
 
     // MARK: - Autocomplete state
@@ -131,7 +159,7 @@ final class ComposeViewModel {
     /// still autosave the draft even if the user hasn't typed anything yet.
     var hasUnsavedContent: Bool {
         if !content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return true }
-        return attachments.contains { $0.url != nil }
+        return hasPollOptions || attachments.contains { $0.url != nil }
     }
 
     // MARK: - Private
@@ -1306,12 +1334,53 @@ final class ComposeViewModel {
 
     // MARK: - Drafts
 
+    static let draftNotEditableMessage =
+        "This kind of draft can't be edited here yet. Open it in the app you wrote it in."
+
+    /// Whether the composer can save `draft` back as what it is. Saving reuses
+    /// the draft's `d` tag, so opening anything else would replace it: an
+    /// article became a plain note without its title, image and tags.
+    static func canReopen(_ draft: Nip37.Draft, recipeComments: Bool = FeatureFlags.recipeCommentsEnabled) -> Bool {
+        // A private reply whose parent isn't named would open as a public post.
+        if draft.tags.contains(where: { $0.first == Nip37.privateReplyTag }), draft.tagValue("e") == nil { return false }
+        switch draft.innerKind {
+        case 1, Nip88.kindPoll:
+            return true
+        case Nip69.kindZapPoll:
+            // The composer has no field for it, so a save would drop it.
+            return draft.tagValue("consensus_threshold") == nil
+        case Nip22.kindComment:
+            if recipeComments, recipeStandIn(draftTags: draft.tags) != nil { return true }
+            // Otherwise only an answer to another comment can be rebuilt from
+            // its tags. A comment on a post, an article or a web page would
+            // come back as an answer to a comment.
+            guard ["E", "A", "I"].contains(where: { draft.tagValue($0) != nil }),
+                  draft.tagValue("e") != nil else { return false }
+            return (draft.tagValue("k") ?? String(Nip22.kindComment)) == String(Nip22.kindComment)
+        case Nip68.kindPicture, Nip71.kindVideoHorizontal, Nip71.kindVideoVertical:
+            // Gallery posts written here have no title; one from another app
+            // would lose it. The media decides the kind on save.
+            return draft.tagValue("title") == nil
+                && galleryKind(for: parseImetaAttachments(tags: draft.tags)) == draft.innerKind
+        default:
+            return false
+        }
+    }
+
     /// Hydrate the composer from a previously saved draft. Reply context is
     /// reconstructed from the draft's `e` and `p` tags — when the parent event
     /// isn't in cache we synthesize a stub `NostrEvent` with id+pubkey only,
     /// matching the Android client's behavior.
+    ///
+    /// Does nothing for a draft the composer can't save back (`canReopen`);
+    /// the Drafts list says so before it gets here.
     func loadDraft(_ draft: Nip37.Draft) {
+        guard Self.canReopen(draft, recipeComments: recipeComments) else { return }
         currentDraftId = draft.dTag
+        explicit = draft.tags.contains { $0.first == "content-warning" }
+        explicitReason = draft.tagValue("content-warning") ?? ""
+        explicitChangedAt = draft.tags.first { $0.first == DraftFormat.sensitiveTag && $0.count >= 3 }.flatMap { Int($0[2]) } ?? 0
+        restorePoll(from: draft)
         // Restore the composer mode from the draft's inner kind. Kind 20
         // (NIP-68 picture) and 21 / 22 (NIP-71 short-form video) round-trip
         // as gallery posts; kind 1 stays in text mode. Without this, a
@@ -1323,25 +1392,20 @@ final class ComposeViewModel {
         if isGalleryKind && mode.allowsGalleryToggle {
             galleryMode = true
         }
-        let imetaAttachments = Self.parseImetaAttachments(tags: draft.tags)
-        if !imetaAttachments.isEmpty {
-            // Imeta tags carry full attachment metadata (mime, dim, hash,
-            // alt), so the round-trip is exact. Some clients (and this
-            // app's own pre-slot drafts) also splice the URLs into the
-            // body — strip those boundary occurrences or publishing
-            // appends them a second time. URLs a person wrote inside a
-            // sentence survive; an untouched body stays verbatim.
-            let imetaUrls = imetaAttachments.compactMap(\.url)
-            let stripped = AttachmentModel.stripBoundaryAttachmentLines(content: draft.content, urls: imetaUrls)
-            content = stripped == draft.content ? draft.content : Self.trimTrailingBlankLines(stripped)
-            attachments = imetaAttachments
+        // The links follow the words, each described by its `imeta` if there is
+        // one. Galleries, and drafts older versions of these apps saved, have
+        // them in `imeta` only.
+        let described = Self.parseImetaAttachments(tags: draft.tags)
+        if isGalleryKind {
+            content = draft.content
+            attachments = described
         } else {
-            // Legacy drafts (saved before the imeta round-trip landed, or by other
-            // clients) put the URLs at the end of the body — peel them back off.
-            let (body, restoredAttachments) = Self.splitDraftBody(draft.content)
-            content = body
-            attachments = restoredAttachments
+            let (text, urls) = DraftFormat.split(draft.content, described: Set(described.compactMap(\.url)))
+            content = text
+            attachments = urls.map { url in described.first { $0.url == url } ?? Self.attachment(url: url) }
+                + described.filter { !draft.content.contains($0.url ?? "") }
         }
+        restoreQuotes(from: draft)
         recomputeHashtags()
 
         // Mentions persist in the body as `nostr:nprofile1...` URIs. Convert
@@ -1413,7 +1477,7 @@ final class ComposeViewModel {
                 $0.count >= 4 && $0[0] == "e" && $0[3] == "root"
             })
             let parentTag = replyTag ?? rootTag ?? draft.tags.first(where: {
-                $0.count >= 2 && $0[0] == "e"
+                $0.count >= 2 && $0[0] == "e" && !($0.count >= 4 && $0[3] == "mention")
             })
             if let parentTag, parentTag.count >= 2 {
                 let parentId = parentTag[1]
@@ -1472,7 +1536,7 @@ final class ComposeViewModel {
                     createdAt: 0, tags: parentStubTags, content: "", sig: ""
                 )
                 mode = .reply(parent: parentStub, root: rootStub)
-            } else if let quoteTag = draft.tags.first(where: { $0.count >= 2 && $0[0] == "q" }) {
+            } else if let quoteTag = Self.quoteShownAsCard(in: draft) {
                 let quotedId = quoteTag[1]
                 restoredQuoteRelayHint = quoteTag.count >= 3
                     ? RelayUrlValidator.sanitizePublicHint(quoteTag[2])
@@ -1498,6 +1562,134 @@ final class ComposeViewModel {
         if case .reply = mode, draft.tags.contains(where: { $0.first == Nip37.privateReplyTag }) {
             isPrivate = true
         }
+        carriedTags = DraftFormat.carried(
+            draft.tags,
+            rebuilt: buildBaseTags(kind: determineKind(), materializedContent: materializeMentions(content)),
+            isPoll: pollEnabled, hashtags: hashtags
+        )
+    }
+
+    /// The quote the composer shows as a card and adds to the end of the post
+    /// by itself. One written inside a sentence, a second one, or one in a
+    /// reply stays a link in the text.
+    private static func quoteShownAsCard(in draft: Nip37.Draft) -> [String]? {
+        guard let tag = draft.tags.first(where: { $0.count >= 2 && $0[0] == "q" }),
+              Hex.decode(tag[1])?.count == 32 else { return nil }
+        let names = quoteNames(tag, in: draft)
+        let isInText = !DraftFormat.quotes(in: draft.content).isDisjoint(with: names)
+        let isAParagraph = draft.content.components(separatedBy: "\n\n").contains { DraftFormat.quotedNote($0).map(names.contains) ?? false }
+        return !isInText || isAParagraph ? tag : nil
+    }
+
+    /// An article is quoted by its id here and linked by its address.
+    private static func quoteNames(_ tag: [String], in draft: Nip37.Draft) -> Set<String> {
+        let address = draft.tags.first { $0.count >= 2 && $0[0] == "a" && Nip18.parseCoordinate($0[1]) != nil }?[1]
+        return Set([tag[1], address].compactMap { $0 })
+    }
+
+    /// The card's link leaves the text, and a quote named only in a tag gets one.
+    private func restoreQuotes(from draft: Nip37.Draft) {
+        guard !galleryMode else { return }
+        let isReply = draft.tags.contains { $0.count >= 2 && $0[0] == "e" && !($0.count >= 4 && $0[3] == "mention") }
+        let card = isReply || draft.innerKind == Nip22.kindComment ? nil : Self.quoteShownAsCard(in: draft)
+        if let card {
+            let names = Self.quoteNames(card, in: draft)
+            var paragraphs = content.components(separatedBy: "\n\n")
+            if let at = paragraphs.lastIndex(where: { DraftFormat.quotedNote($0).map(names.contains) ?? false }) {
+                paragraphs.remove(at: at)
+                content = paragraphs.joined(separator: "\n\n")
+            }
+        }
+        for tag in draft.tags where tag.count >= 2 && tag[0] == "q" && tag != card {
+            guard DraftFormat.quotes(in: draft.content).isDisjoint(with: Self.quoteNames(tag, in: draft)), let link = DraftFormat.link(forQuote: tag) else { continue }
+            content = DraftFormat.paragraphs(content, link)
+        }
+    }
+
+    private static func attachment(url: String) -> ComposeAttachment {
+        let isVideo = ["mp4", "mov", "webm", "m3u8", "m4v"].contains(URL(string: url)?.pathExtension.lowercased() ?? "")
+        return ComposeAttachment(
+            id: UUID(), url: url, mime: isVideo ? "video/mp4" : "image/jpeg", dim: .zero,
+            durationSec: nil, sha256Hex: nil, localBytes: nil
+        )
+    }
+
+    /// What goes in the draft: the note as posting would write it, with the tags
+    /// only drafts have. Nil when there is nothing to save.
+    func draftNote(relayHints: ResolvedTagHints?) -> (kind: Int, content: String, tags: [[String]])? {
+        let uploaded = attachments.filter { $0.url != nil }
+        guard !content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !uploaded.isEmpty || hasPollOptions else { return nil }
+        let kind = determineKind()
+        let words = materializeMentions(content)
+        var body = words.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !galleryMode {
+            body = AttachmentModel.composeNoteContent(text: body, media: uploaded)
+            if case .quote(let event) = mode, !isQuoted(event, in: body) {
+                let hints = quoteRelayHintsForUri(primaryHint: (relayHints ?? cachedTagRelayHints()).quoteHint)
+                body = DraftFormat.paragraphs(body, Nip18.appendQuoteUri(content: "", quoting: event, relayHints: hints))
+            }
+        }
+        // `imeta` for every attachment, described or not, so that all its details come back.
+        var tags = buildBaseTags(kind: kind, materializedContent: words, relayHints: relayHints, forDraft: true)
+            .filter { !["client", "imeta"].contains($0.first) }
+        tags.append(contentsOf: AttachmentModel.draftImetaTags(for: uploaded))
+        if explicitChangedAt > 0 {
+            tags.append([DraftFormat.sensitiveTag, explicit ? "on" : "off", String(explicitChangedAt)])
+        }
+        return (kind, body, DraftFormat.adding(carriedTags, to: tags, content: body))
+    }
+
+    private func isQuoted(_ event: NostrEvent, in body: String) -> Bool {
+        let quoted = DraftFormat.quotes(in: body)
+        return quoted.contains(event.id) || Nip18.coordinate(of: event).map(quoted.contains) == true
+    }
+
+    /// Put a saved poll's settings back. Without them the composer opened on the
+    /// question alone, and saving again turned the poll into a note.
+    private func restorePoll(from draft: Nip37.Draft, now: Int = NostrClock.now()) {
+        let isZap = draft.innerKind == Nip69.kindZapPoll
+        pollEnabled = isZap || draft.innerKind == Nip88.kindPoll
+        guard pollEnabled else { return }
+        let poll = NostrEvent(
+            id: "", pubkey: "", kind: draft.innerKind, createdAt: draft.createdAt, tags: draft.tags, content: "", sig: ""
+        )
+        isZapPoll = isZap
+        let options = isZap
+            ? Nip69.parseZapPollOptions(poll).sorted { $0.index < $1.index }.map(\.label)
+            : Nip88.parsePollOptions(poll).map(\.label)
+        // The editor always shows at least two fields; blank ones aren't saved.
+        pollOptions = options + Array(repeating: "", count: max(0, 2 - options.count))
+        pollType = isZap ? .singlechoice : Nip88.parsePollType(poll)
+        zapPollMinSats = isZap ? Nip69.parseValueMinimum(poll) : nil
+        zapPollMaxSats = isZap ? Nip69.parseValueMaximum(poll) : nil
+        pollOtherLength = nil
+        pollIsOpenEnded = false
+        switch DraftFormat.PollEnds(tags: draft.tags) {
+        case .after(let seconds):
+            pollDurationPreset = PollDurationPreset.allCases.first { Int($0.seconds) == seconds }
+            pollDurationIsCustom = false
+            pollOtherLength = pollDurationPreset == nil ? seconds : nil
+            pollEndsAt = now + seconds
+        case .at(let time) where time > now:
+            pollDurationPreset = nil
+            pollDurationIsCustom = true
+            pollEndsAt = time
+            pollCustomEndDate = Date(timeIntervalSince1970: TimeInterval(time))
+        case .at:
+            // It would be over before it was posted: back to the default length.
+            pollDurationPreset = .oneDay
+            pollDurationIsCustom = false
+            pollEndsAt = now + Int(PollDurationPreset.oneDay.seconds)
+        case .never:
+            pollDurationPreset = nil
+            pollDurationIsCustom = false
+            pollEndsAt = nil
+        }
+    }
+
+    private var pollEndsForDraft: DraftFormat.PollEnds {
+        if let pollLength { return .after(seconds: pollLength) }
+        return pollDurationIsCustom ? pollEndsAt.map { .at($0) } ?? .never : .never
     }
 
     /// The recipe a saved comment answers, rebuilt from the comment's own tags. Unsigned:
@@ -1525,38 +1717,11 @@ final class ComposeViewModel {
         // private reply explicitly opted out of that — refuse to save a draft
         // whose intent was to never touch public infrastructure.
         if isPrivate { return nil }
-        let trimmed = content.trimmingCharacters(in: .whitespacesAndNewlines)
-        let uploaded = attachments.filter { $0.url != nil }
-        guard !trimmed.isEmpty || !uploaded.isEmpty else { return nil }
+        let tagHints = await resolveTagRelayHints()
+        guard let (innerKind, materialized, innerTags) = draftNote(relayHints: tagHints) else { return nil }
 
         let dTag = currentDraftId ?? Nip37.newDraftId()
         currentDraftId = dTag
-
-        let materialized = materializeMentions(content)
-        // Inner kind matches the post the draft will publish as: 1 for a
-        // text post, 20 (NIP-68 picture) or 21 / 22 (NIP-71 horizontal /
-        // vertical short-form video) for a gallery post. The wrapper's
-        // `["k", ...]` tag preserves it across the round-trip so
-        // `loadDraft` can restore the correct composer mode (text vs
-        // gallery) instead of silently dropping the gallery state.
-        // **Android counterpart needed**: Android's draft save currently
-        // hard-codes kind-1; needs the same treatment to keep gallery
-        // drafts round-trippable across clients.
-        let innerKind = determineKind()
-        let tagHints = await resolveTagRelayHints()
-        var innerTags: [[String]] = buildBaseTags(
-            kind: innerKind,
-            materializedContent: materialized,
-            relayHints: tagHints
-        )
-        // Strip `client` and the publish-time `imeta`; we rebuild `imeta` below from the
-        // composer's `attachments` so reopening the draft restores the thumbnail row —
-        // descriptions included, because `alt` hangs off the same slot.
-        innerTags = innerTags.filter { tag in
-            guard let key = tag.first else { return false }
-            return key != "client" && key != "imeta"
-        }
-        innerTags.append(contentsOf: AttachmentModel.draftImetaTags(for: uploaded))
 
         let now = NostrClock.now()
         let innerJSON = Nip37.serializeInner(
@@ -1652,8 +1817,7 @@ final class ComposeViewModel {
     var pollEndsAtForPublish: Int? {
         guard let scheduleAt else { return pollEndsAt }
         if pollDurationIsCustom { return pollEndsAt }
-        guard let preset = pollDurationPreset else { return nil }
-        return Int(scheduleAt.timeIntervalSince1970) + Int(preset.seconds)
+        return pollLength.map { Int(scheduleAt.timeIntervalSince1970) + $0 }
     }
 
     /// A scheduled poll must stay open more than 60 s after it publishes
@@ -1701,6 +1865,7 @@ final class ComposeViewModel {
     // MARK: - Internals
 
     private func validate() -> String? {
+        if let message = DraftFormat.audienceMessage(carriedTags) { return message }
         if pollEnabled {
             let nonBlank = pollOptions
                 .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -1722,6 +1887,12 @@ final class ComposeViewModel {
             if trimmed.isEmpty && attachments.isEmpty { return "Type something first." }
         }
         return nil
+    }
+
+    /// What the opened draft carried goes out with the post, except the tags
+    /// that are only for drafts.
+    func tagsForPublish(_ tags: [[String]], content: String) -> [[String]] {
+        DraftFormat.published(DraftFormat.adding(carriedTags, to: tags, content: content))
     }
 
     private func runPublishPipeline() async {
@@ -1751,9 +1922,13 @@ final class ComposeViewModel {
         let kind = determineKind()
         let materialized = materializeMentions(content)
         let tagHints = await resolveTagRelayHints()
-        let tags = buildBaseTags(kind: kind, materializedContent: materialized, relayHints: tagHints)
+        // A length counts from now, not from when it was picked or the draft opened.
+        if let pollLength { pollEndsAt = NostrClock.now() + pollLength }
         let quoteHints = quoteRelayHintsForUri(primaryHint: tagHints.quoteHint)
         let postContent = bodyForPublish(kind: kind, materialized: materialized, quoteRelayHints: quoteHints)
+        let tags = tagsForPublish(
+            buildBaseTags(kind: kind, materializedContent: materialized, relayHints: tagHints), content: postContent
+        )
 
         // Scheduled posts go to the scheduler API synchronously — the sheet
         // stays open until it answers. PoW + scheduling don't mix (mining
@@ -1897,6 +2072,7 @@ final class ComposeViewModel {
     }
 
     var publishRoute: PublishRoute {
+        if let message = DraftFormat.audienceMessage(carriedTags) { return .blocked(message) }
         if case .reply = mode, isPrivate {
             // Never "send it now anyway": the person asked for a later time.
             return scheduleAt == nil ? .privateReply : .blocked(Self.privateScheduleConflictMessage)
@@ -1981,7 +2157,7 @@ final class ComposeViewModel {
                 parent: parent,
                 root: root,
                 content: body,
-                extraTags: extras
+                extraTags: tagsForPublish(extras, content: body)
             )
             clearLocalAutosave()
             // Drafts and private replies don't mix — but if a user toggled
@@ -2033,15 +2209,13 @@ final class ComposeViewModel {
         // stay kind-1111 so it keeps the parent's root scope — the thing
         // every comment-aware client uses to find the branch again.
         if nip22ReplyTags() != nil { return Nip22.kindComment }
-        guard galleryMode else { return 1 }
-        if attachments.contains(where: { $0.isVideo }) {
-            // Pick orientation from the first video.
-            if let video = attachments.first(where: { $0.isVideo }) {
-                return Nip71.kindFor(width: Int(video.dim.width), height: Int(video.dim.height))
-            }
-            return Nip71.kindVideoVertical
-        }
-        return Nip68.kindPicture
+        return galleryMode ? Self.galleryKind(for: attachments) : 1
+    }
+
+    /// Pictures, or a video whose orientation comes from the first one.
+    private static func galleryKind(for attachments: [ComposeAttachment]) -> Int {
+        guard let video = attachments.first(where: { $0.isVideo }) else { return Nip68.kindPicture }
+        return Nip71.kindFor(width: Int(video.dim.width), height: Int(video.dim.height))
     }
 
     /// For regular notes the body is `AttachmentModel.composeNoteContent` —
@@ -2135,56 +2309,11 @@ final class ComposeViewModel {
         }
     }
 
-    /// Inverse of `AttachmentModel.composeNoteContent` for legacy drafts whose
-    /// attachments were spliced into the body as trailing URLs. Drafts written
-    /// by the current code path use imeta tags instead, but this fallback keeps
-    /// older drafts (and any cross-client drafts that put media URLs at the end
-    /// of the body) loading correctly.
-    static func splitDraftBody(_ source: String) -> (body: String, attachments: [ComposeAttachment]) {
-        let imageExts: Set<String> = ["jpg", "jpeg", "png", "gif", "webp", "heic", "heif", "avif", "svg"]
-        let videoExts: Set<String> = ["mp4", "mov", "webm", "m3u8"]
-        var lines = source.components(separatedBy: "\n")
-        var trailing: [(url: String, isVideo: Bool)] = []
-        while let last = lines.last {
-            let trimmed = last.trimmingCharacters(in: .whitespaces)
-            guard let url = URL(string: trimmed),
-                  let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" else {
-                break
-            }
-            let ext = url.pathExtension.lowercased()
-            if imageExts.contains(ext) {
-                trailing.insert((trimmed, false), at: 0)
-                lines.removeLast()
-            } else if videoExts.contains(ext) {
-                trailing.insert((trimmed, true), at: 0)
-                lines.removeLast()
-            } else {
-                break
-            }
-        }
-        let attachments: [ComposeAttachment] = trailing.map { entry in
-            ComposeAttachment(
-                id: UUID(),
-                url: entry.url,
-                mime: entry.isVideo ? "video/mp4" : "image/jpeg",
-                dim: .zero,
-                durationSec: nil,
-                sha256Hex: nil,
-                localBytes: nil
-            )
-        }
-        // Drop trailing blank lines left behind once URLs are removed.
-        while lines.last?.trimmingCharacters(in: .whitespaces).isEmpty == true {
-            lines.removeLast()
-        }
-        return (lines.joined(separator: "\n"), attachments)
-    }
-
     /// In `.quote` mode the embedded `nostr:nevent…` reference is hidden from the
     /// editor and spliced onto the end of the body at publish time, so the user
     /// types their commentary in an empty composer instead of around a 60-char URI.
     private func appendQuoteUri(to body: String, quoteRelayHints: [String] = []) -> String {
-        guard case .quote(let event) = mode else { return body }
+        guard case .quote(let event) = mode, !isQuoted(event, in: body) else { return body }
         return Nip18.appendQuoteUri(content: body, quoting: event, relayHints: quoteRelayHints)
     }
 
@@ -2394,7 +2523,8 @@ final class ComposeViewModel {
     func buildBaseTags(
         kind: Int,
         materializedContent: String,
-        relayHints: ResolvedTagHints? = nil
+        relayHints: ResolvedTagHints? = nil,
+        forDraft: Bool = false
     ) -> [[String]] {
         let effectiveHints = relayHints ?? cachedTagRelayHints()
         var tags: [[String]] = []
@@ -2452,7 +2582,9 @@ final class ComposeViewModel {
             let nonBlank = pollOptions
                 .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
                 .filter { !$0.isEmpty }
-            let pollRelays = topWriteRelays()
+            // Where to vote and the closing time are settled when it is posted.
+            let pollRelays = forDraft ? [] : topWriteRelays()
+            let closesAt = forDraft ? nil : pollEndsAtForPublish
             if isZapPoll {
                 let opts = nonBlank.enumerated().map { Nip69.ZapPollOption(index: $0.offset, label: $0.element) }
                 tags.append(contentsOf: Nip69.buildZapPollTags(
@@ -2460,22 +2592,25 @@ final class ComposeViewModel {
                     valueMinimum: zapPollMinSats,
                     valueMaximum: zapPollMaxSats,
                     consensusThreshold: nil,
-                    closedAt: pollEndsAtForPublish,
+                    closedAt: closesAt,
                     relayUrls: pollRelays
                 ))
             } else {
-                let opts = nonBlank.map { Nip88.PollOption(id: Nip88.generateOptionId(), label: $0) }
+                let opts = nonBlank.enumerated().map {
+                    Nip88.PollOption(id: forDraft ? "o\($0.offset + 1)" : Nip88.generateOptionId(), label: $0.element)
+                }
                 tags.append(contentsOf: Nip88.buildPollTags(
                     options: opts,
                     pollType: pollType,
-                    endsAt: pollEndsAtForPublish,
+                    endsAt: closesAt,
                     relayUrls: pollRelays
                 ))
             }
+            if forDraft { tags.append(pollEndsForDraft.tag) }
             // Poll bodies splice attachment URLs like text notes, so described
             // attachments carry their imeta `alt` the same way.
             tags.append(contentsOf: AttachmentModel.imetaTags(for: attachments))
-            if explicit { tags.append(["content-warning", ""]) }
+            if explicit { tags.append(["content-warning", explicitReason]) }
             tags.append(contentsOf: EmojiShortcode.emojiTags(in: materializedContent))
             if let clientTag = NostrEvent.clientTagIfEnabled() { tags.append(clientTag) }
             return tags
@@ -2494,7 +2629,7 @@ final class ComposeViewModel {
                     title: nil,
                     media: imeta,
                     hashtags: [],
-                    contentWarning: explicit ? "" : nil
+                    contentWarning: explicit ? explicitReason : nil
                 )
                 tags.append(contentsOf: extra)
             case Nip71.kindVideoHorizontal, Nip71.kindVideoVertical:
@@ -2507,7 +2642,7 @@ final class ComposeViewModel {
                     title: nil,
                     media: videos,
                     hashtags: [],
-                    contentWarning: explicit ? "" : nil
+                    contentWarning: explicit ? explicitReason : nil
                 )
                 tags.append(contentsOf: extra)
             default:
@@ -2520,7 +2655,7 @@ final class ComposeViewModel {
             // worse than a note carrying nothing.
             tags.append(contentsOf: AttachmentModel.imetaTags(for: attachments))
             if explicit {
-                tags.append(["content-warning", ""])
+                tags.append(["content-warning", explicitReason])
             }
         }
 

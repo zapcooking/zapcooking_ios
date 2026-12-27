@@ -21,8 +21,43 @@ nonisolated enum Nip37 {
         let tags: [[String]]      // inner tags (e/p/imeta/etc.)
         let createdAt: Int        // inner created_at (epoch seconds)
         let wrapperEventId: String
+        /// "recipe" or "article", on the wrapper of the website's drafts: both are kind 30023.
+        var draftType: String?
 
         var id: String { dTag }
+
+        /// First value of the first `name` tag that isn't blank.
+        func tagValue(_ name: String) -> String? {
+            tags.first { $0.count >= 2 && $0[0] == name && !$0[1].trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }?[1]
+        }
+
+        /// An article or a recipe (NIP-23): published, or its draft kind.
+        var isLongForm: Bool { innerKind == 30023 || innerKind == 30024 }
+
+        /// By tag alone, unlike `RecipeParser.isRecipe`: a recipe still being
+        /// written doesn't have every section yet.
+        var isRecipe: Bool {
+            guard isLongForm else { return false }
+            if let draftType { return draftType == "recipe" }
+            return tags.contains {
+                $0.count >= 2 && $0[0] == "t" && RecipeParser.recipeHashtags.contains($0[1].lowercased())
+            }
+        }
+
+        /// What a poll offers.
+        var pollOptions: [String] {
+            tags.filter { $0.count >= 3 && ($0[0] == "option" || $0[0] == "poll_option") }.map { $0[2] }
+        }
+
+        /// Nothing to show or save: no text, no attachments, no title on an
+        /// article and no options in a poll. Deletes from older versions of this app look like this
+        /// once decrypted.
+        var isBlank: Bool {
+            content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                && !tags.contains { $0.first == "imeta" }
+                && !(isLongForm && tagValue("title") != nil)
+                && !pollOptions.contains { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
+        }
     }
 
     static func newDraftId() -> String {
@@ -76,7 +111,10 @@ nonisolated enum Nip37 {
               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
         let dTag = wrapper.tags.first { $0.count >= 2 && $0[0] == "d" }?[1]
         guard let dTag else { return nil }
-        let innerKind = (obj["kind"] as? Int) ?? 1
+        // A draft without a kind inside may still name it outside. Taking it for
+        // a note would let the composer save an article back as one.
+        let wrapperKind = wrapper.tags.first { $0.count >= 2 && $0[0] == "k" }.flatMap { Int($0[1]) }
+        let innerKind = (obj["kind"] as? Int) ?? wrapperKind ?? 1
         let content = (obj["content"] as? String) ?? ""
         let createdAt = (obj["created_at"] as? Int) ?? wrapper.createdAt
         let rawTags = obj["tags"] as? [[Any]] ?? []
@@ -87,7 +125,8 @@ nonisolated enum Nip37 {
             content: content,
             tags: tags,
             createdAt: createdAt,
-            wrapperEventId: wrapper.id
+            wrapperEventId: wrapper.id,
+            draftType: wrapper.tags.first { $0.count >= 2 && $0[0] == "draft-type" }?[1]
         )
     }
 

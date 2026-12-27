@@ -32,6 +32,8 @@ final class DraftsViewModel {
     private(set) var cancellingIds: Set<String> = []
     /// Test and harness seam; nil means `ScheduledPostsApi.live`.
     @ObservationIgnored var scheduledListing: (any ScheduledListing)?
+    /// Where drafts are read from. Test and harness seam.
+    @ObservationIgnored var draftRelays = DraftRelays.live
     @ObservationIgnored private var scheduledLoadGeneration = 0
     var isLoadingDrafts: Bool = false
     var isLoadingScheduled: Bool = false
@@ -57,7 +59,7 @@ final class DraftsViewModel {
         filter.authors = [keypair.pubkey]
         filter.limit = 200
 
-        let events = await RelayPool.query(relays: relays, filter: filter, timeout: 8)
+        let events = await draftRelays.query(relays, filter)
 
         // Latest wrapper per `d` tag.
         var latestByDTag: [String: NostrEvent] = [:]
@@ -82,14 +84,7 @@ final class DraftsViewModel {
             // Empty plaintext from a successfully decrypted but empty payload is also a tombstone.
             if plaintext.isEmpty { continue }
             guard let draft = Nip37.parseDraft(wrapper: wrapper, decryptedJSON: plaintext) else { continue }
-            // Drop drafts with no salvageable payload — empty text AND no
-            // imeta attachments. Gallery drafts may legitimately have an
-            // empty caption but still hold images / videos in their imeta
-            // tags, so we keep those. Tombstones are already detected
-            // upstream as empty wrapper content (line ~69).
-            let trimmed = draft.content.trimmingCharacters(in: .whitespacesAndNewlines)
-            let hasImeta = draft.tags.contains { $0.first == "imeta" }
-            if trimmed.isEmpty && !hasImeta { continue }
+            if draft.isBlank { continue }
             parsed.append(draft)
         }
 
@@ -214,4 +209,14 @@ final class DraftsViewModel {
         }
         return ["wss://relay.primal.net", "wss://nos.lol"]
     }
+}
+
+/// The relay calls drafts need, as values, so tests and the DEBUG harness can
+/// answer them from memory.
+struct DraftRelays {
+    var query: (_ relays: [String], _ filter: NostrFilter) async -> [NostrEvent]
+
+    static let live = DraftRelays(
+        query: { await RelayPool.query(relays: $0, filter: $1, timeout: 8) }
+    )
 }
