@@ -176,10 +176,16 @@ struct RichContentView: View {
             // domain isn't its own lookup.
             try? await Task.sleep(for: .milliseconds(800))
         }
-        for handle in handles {
-            guard !Task.isCancelled else { return }
-            if await LightningAddressDirectory.shared.verdict(for: handle) == .payable {
-                confirmedAddresses.insert(handle)
+        guard !Task.isCancelled else { return }
+        // All at once, so one slow domain doesn't hold up the others.
+        await withTaskGroup(of: String?.self) { group in
+            for handle in handles {
+                group.addTask {
+                    await LightningAddressDirectory.shared.verdict(for: handle) == .payable ? handle : nil
+                }
+            }
+            for await handle in group {
+                if let handle { confirmedAddresses.insert(handle) }
             }
         }
     }

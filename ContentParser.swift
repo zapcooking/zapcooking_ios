@@ -754,6 +754,15 @@ enum ContentParser {
         return result
     }
 
+    /// Whether the character at `index` is a period followed by whitespace or
+    /// the end of the text.
+    private static func endsSentence(_ text: NSString, at index: Int) -> Bool {
+        guard index < text.length, text.character(at: index) == 0x2E else { return false }
+        guard index + 1 < text.length else { return true }
+        guard let next = Unicode.Scalar(text.character(at: index + 1)) else { return false }
+        return CharacterSet.whitespacesAndNewlines.contains(next)
+    }
+
     /// Splits a text run on the lightning addresses `isPayable` vouches for,
     /// emitting a `.lightningAddress` segment for each. Emails and NIP-05
     /// handles have the same shape, so any other match stays in the text.
@@ -780,6 +789,8 @@ enum ContentParser {
             }
             result.append(.lightningAddress(raw))
             lastEnd = r.location + r.length
+            // The period of a sentence the address ends would sit alone under the pill.
+            if endsSentence(ns, at: lastEnd) { lastEnd += 1 }
         }
         if !anyFound { return [.text(text)] }
         if lastEnd < ns.length {

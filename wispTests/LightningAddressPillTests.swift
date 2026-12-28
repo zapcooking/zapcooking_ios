@@ -37,6 +37,18 @@ struct LightningAddressPillTests {
         ])
     }
 
+    @Test func theSentencesPeriodGoesWithTheAddress() {
+        func parse(_ content: String) -> [ContentSegment] {
+            ContentParser.parse(content: content, tags: [], isPayableAddress: { $0 == "b@getalby.com" })
+        }
+        let start: [ContentSegment] = [.text("Tips to "), .lightningAddress("b@getalby.com")]
+        #expect(parse("Tips to b@getalby.com.") == start)
+        #expect(parse("Tips to b@getalby.com. Thanks") == start + [.text(" Thanks")])
+        #expect(parse("Tips to b@getalby.com...") == start + [.text("...")])
+        // Not payable: the text is untouched.
+        #expect(parse("Email a@example.com.") == [.text("Email a@example.com.")])
+    }
+
     @Test func privateHostsAreNeverAskedAbout() {
         var asked: [String] = []
         _ = ContentParser.parse(
