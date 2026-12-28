@@ -148,6 +148,11 @@ struct wispApp: App {
                 ListRefusalHarness()
             } else if ProcessInfo.processInfo.arguments.contains("-LeaveGroupHarness") {
                 LeaveGroupHarness()
+            } else if ProcessInfo.processInfo.arguments.contains("-AddressPillHarness") {
+                AddressPillHarness()
+                    .environment(settings)
+                    .environment(powPrefs)
+                    .environment(audioPlayer)
             } else if ProcessInfo.processInfo.arguments.contains("-VideoCardHarness") {
                 VideoCardHarness()
                     .environment(settings)

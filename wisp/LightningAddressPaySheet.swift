@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// Inline "Zap" pill rendered for a lightning address (`user@domain.tld`) found
-/// in note content. Self-contained (mirrors `NofferButton` from the CLINK offer
+/// in note content, once `LightningAddressDirectory` has confirmed it is payable. Self-contained (mirrors `NofferButton` from the CLINK offer
 /// flow): it grabs the wallet from the environment and presents its own pay
 /// sheet, so no tap callback has to be threaded through every content-rendering
 /// call site.
@@ -42,6 +42,7 @@ struct LightningAddressButton: View {
             .contentShape(Capsule())
         }
         .buttonStyle(.plain)
+        .accessibilityIdentifier("lightning-address-pill")
         .sheet(isPresented: $showPaySheet) {
             if let store = walletStore {
                 NavigationStack {
