@@ -177,6 +177,11 @@ enum DmGiftWrapIngestor {
             return nil
         }
         let convKey = DmRepository.conversationKey(participants: participants + [keypair.pubkey])
+        // Sent again later in a new gift wrap, to someone who had it after all.
+        if repo.hasMessage(checkedId: rumor.id, from: rumor.pubkey, in: convKey, notFrom: event.id) {
+            repo.markGiftWrapRefused(event.id) // remembered, so it isn't opened again at every start
+            return nil
+        }
         // Prefer the NIP-10 "reply"-marked e-tag, falling back to the first e-tag.
         let replyTo = rumor.tags.first { $0.count >= 4 && $0[0] == "e" && $0[3] == "reply" }?[1]
             ?? rumor.tags.first { $0.count >= 2 && $0[0] == "e" }?[1]
@@ -204,7 +209,8 @@ enum DmGiftWrapIngestor {
             participants: participants,
             relayUrls: relayUrl.isEmpty ? [] : [relayUrl],
             emojiMap: emojiMap,
-            fileMetadata: fileMeta
+            fileMetadata: fileMeta,
+            checkedId: rumor.id
         )
         repo.addMessage(msg, conversationKey: convKey)
         return DmIngestResult(conversationKey: convKey, participants: participants, senderPubkey: rumor.pubkey)

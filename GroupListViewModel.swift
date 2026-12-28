@@ -18,6 +18,10 @@ final class GroupListViewModel {
     @ObservationIgnored private var groupTasks: [String: [Task<Void, Never>]] = [:]
     @ObservationIgnored private var subIds: [String: [String]] = [:]
     @ObservationIgnored private var started = false
+    /// After an account switch, what is still running must not connect again.
+    @ObservationIgnored private var isStopped = false
+    /// The relays of joins that wait for an answer. They need the connection before the room is added.
+    @ObservationIgnored private var relaysOfJoins: [String] = []
 
     /// Surface for UI toasts on join/admin failures.
     var lastJoinError: JoinError?
@@ -39,10 +43,17 @@ final class GroupListViewModel {
         "wss://relay.nostr.band"
     ]
 
-    init(keypair: Keypair, pool: GroupRelayPool = .shared,
+    /// How long a relay gets to answer a change. Tests shorten it.
+    @ObservationIgnored private let answerTimeout: TimeInterval
+
+    /// New rooms the relay was asked for without answering, so it may have made them.
+    @ObservationIgnored private var unansweredRooms: Set<String> = []
+
+    init(keypair: Keypair, pool: GroupRelayPool = .shared, answerTimeout: TimeInterval = 10,
          sendList: @escaping (NostrEvent, [String]) async -> Void = { _ = await RelayPool.publish(event: $0, to: $1) }) {
         self.keypair = keypair
         self.pool = pool
+        self.answerTimeout = answerTimeout
         self.sendList = sendList
         self.repository = GroupRepository(ownerPubkey: keypair.pubkey)
     }
@@ -52,6 +63,7 @@ final class GroupListViewModel {
     func start() async {
         guard !started else { return }
         started = true
+        isStopped = false
         await repository.seedFromDisk()
         // Subscribe to every cached group.
         for room in repository.joinedGroups {
@@ -65,16 +77,20 @@ final class GroupListViewModel {
         for tasks in groupTasks.values { for t in tasks { t.cancel() } }
         groupTasks.removeAll()
         subIds.removeAll()
-        Task { await pool.shutdownAll() }
+        Task { [pool, pubkey = keypair.pubkey] in await pool.shutdownAll(ownedBy: pubkey) }
         started = false
+        isStopped = true
     }
 
     // MARK: - Per-group subscriptions
 
     private func ensureRelayAndSubscribe(relayUrl: String, groupId: String) async {
+        guard !isStopped else { return }
         await pool.ensureRelay(relayUrl, keypair: keypair)
         subscribeToGroup(relayUrl: relayUrl, groupId: groupId)
     }
+
+    private static func subId(_ suffix: String, groupId: String) -> String { "grp-\(suffix)-\(groupId.prefix(12))" }
 
     private func subscribeToGroup(relayUrl: String, groupId: String) {
         let key = "\(relayUrl)|\(groupId)"
@@ -84,11 +100,11 @@ final class GroupListViewModel {
         var tasks: [Task<Void, Never>] = []
 
         func add(filter: NostrFilter, suffix: String) {
-            let subId = "grp-\(suffix)-\(groupId.prefix(12))"
+            let subId = Self.subId(suffix, groupId: groupId)
             ids.append(subId)
             let task = Task { [weak self] in
                 guard let self else { return }
-                let stream = await self.pool.subscribe(relayUrl: relayUrl, filter: filter, subId: subId)
+                let stream = await self.pool.subscribe(relayUrl: relayUrl, filter: filter, subId: subId, ownedBy: self.keypair.pubkey)
                 for await item in stream {
                     switch item {
                     case .event(let event):
@@ -115,17 +131,18 @@ final class GroupListViewModel {
         groupTasks[key] = tasks
     }
 
+    /// For a room that is no longer on the list.
     private func unsubscribeFromGroup(relayUrl: String, groupId: String) async {
+        await endSubscriptions(relayUrl: relayUrl, groupId: groupId)
+        await releaseRelayIfUnused(relayUrl)
+    }
+
+    private func endSubscriptions(relayUrl: String, groupId: String) async {
         let key = "\(relayUrl)|\(groupId)"
         if let ids = subIds.removeValue(forKey: key) {
             for sid in ids { await pool.cancelSubscription(relayUrl: relayUrl, subId: sid, ownedBy: keypair.pubkey) }
         }
         if let tasks = groupTasks.removeValue(forKey: key) { for t in tasks { t.cancel() } }
-        // If no other group on this relay, release it.
-        let stillUsed = repository.joinedGroups.contains { $0.relayUrl == relayUrl && $0.groupId != groupId }
-        if !stillUsed {
-            await pool.releaseRelay(relayUrl, ownedBy: keypair.pubkey)
-        }
     }
 
     private func handleIncoming(event: NostrEvent, relayUrl: String, groupId: String) async {
@@ -184,11 +201,11 @@ final class GroupListViewModel {
 
     // MARK: - Create
 
-    func createGroup(relayUrl: String, name: String,
+    /// `groupId` comes from `NewRoomIds`, so trying again asks for the same room.
+    func createGroup(relayUrl: String, groupId: String, name: String,
                      isPrivate: Bool = false, isClosed: Bool = false,
-                     isRestricted: Bool = false, isHidden: Bool = false) async -> Result<GroupRoom, AdminError> {
-        let trimmedRelay = normalizeRelay(relayUrl)
-        let groupId = Nip29.generateGroupId()
+                     isRestricted: Bool = false, isHidden: Bool = false) async -> Result<CreatedGroup, AdminError> {
+        let trimmedRelay = Self.normalizeRelay(relayUrl)
 
         // Optimistic local insert + subscribe.
         let optimisticRoom = repository.addGroup(relayUrl: trimmedRelay, groupId: groupId, name: name)
@@ -198,28 +215,19 @@ final class GroupListViewModel {
         do {
             let create = try await Signer.sign(keypair: keypair, kind: Nip29.kindCreateGroup,
                                                tags: [["h", groupId]], content: "")
-            let result = await pool.publishWithAuthRetry(create, to: trimmedRelay)
-            switch result {
-            case .ok, .duplicate:
-                break
-            case .timeout:
-                // Best-effort: assume relay accepted silently. Continue.
-                break
-            case .rejected(let msg):
+            var result = await send(create, to: trimmedRelay)
+            if result == .timeout {
+                unansweredRooms.insert(groupId)
+                // The same event again: a relay that already has it says so ("duplicate:").
+                result = await send(create, to: trimmedRelay)
+            }
+            if var error = Self.problem(result) {
+                // Only a yes or "duplicate:" settles an earlier try without an answer.
+                if unansweredRooms.contains(groupId) { error = .timeout }
                 repository.removeGroup(relayUrl: trimmedRelay, groupId: groupId)
                 await unsubscribeFromGroup(relayUrl: trimmedRelay, groupId: groupId)
-                lastAdminError = .rejected(message: msg)
-                return .failure(.rejected(message: msg))
-            case .authRequired:
-                repository.removeGroup(relayUrl: trimmedRelay, groupId: groupId)
-                await unsubscribeFromGroup(relayUrl: trimmedRelay, groupId: groupId)
-                lastAdminError = .notAuthenticated
-                return .failure(.notAuthenticated)
-            case .network:
-                repository.removeGroup(relayUrl: trimmedRelay, groupId: groupId)
-                await unsubscribeFromGroup(relayUrl: trimmedRelay, groupId: groupId)
-                lastAdminError = .network
-                return .failure(.network)
+                lastAdminError = error
+                return .failure(error)
             }
         } catch {
             repository.removeGroup(relayUrl: trimmedRelay, groupId: groupId)
@@ -227,23 +235,23 @@ final class GroupListViewModel {
             return .failure(.network)
         }
 
+        unansweredRooms.remove(groupId)
+        var settingsError: AdminError?
+
         // If any flag set, follow up with kind 9002 after a short delay to let the relay
         // bootstrap the group's metadata event (mirrors Android's 1.5s delay).
         if isPrivate || isClosed || isRestricted || isHidden || !name.isEmpty {
             try? await Task.sleep(for: .milliseconds(1500))
-            do {
-                let tags = Nip29.buildEditMetadataTags(
-                    groupId: groupId,
-                    name: name, isPrivate: isPrivate, isClosed: isClosed,
-                    isRestricted: isRestricted, isHidden: isHidden)
-                let edit = try await Signer.sign(keypair: keypair, kind: Nip29.kindEditMetadata,
-                                                 tags: tags, content: "")
-                _ = await pool.publishWithAuthRetry(edit, to: trimmedRelay)
-            } catch {}
+            if case .failure(let error) = await updateMetadataOnRelay(
+                relayUrl: trimmedRelay, groupId: groupId,
+                name: name, isPrivate: isPrivate, isClosed: isClosed,
+                isRestricted: isRestricted, isHidden: isHidden) {
+                settingsError = error
+            }
         }
 
         await publishGroupList()
-        return .success(optimisticRoom)
+        return .success(CreatedGroup(room: optimisticRoom, settingsError: settingsError))
     }
 
     // MARK: - Join
@@ -257,25 +265,38 @@ final class GroupListViewModel {
     }
 
     func joinGroup(relayUrl: String, groupId: String, code: String? = nil) async -> Result<Void, JoinError> {
-        let normalized = normalizeRelay(relayUrl)
+        let normalized = Self.normalizeRelay(relayUrl)
         if let existing = repository.getRoom(relayUrl: normalized, groupId: groupId), !existing.messages.isEmpty {
             return .success(())
         }
         isJoining = true
         defer { isJoining = false }
+        relaysOfJoins.append(normalized)
         await pool.ensureRelay(normalized, keypair: keypair)
 
         let event: NostrEvent
         do { event = try await Signer.sign(keypair: keypair, kind: Nip29.kindJoinRequest,
                                            tags: Nip29.buildJoinRequestTags(groupId: groupId, inviteCode: code),
                                            content: "") }
-        catch { lastJoinError = .network; return .failure(.network) }
+        catch {
+            lastJoinError = .network
+            endJoin(on: normalized)
+            await releaseRelayIfUnused(normalized)
+            return .failure(.network)
+        }
 
-        let result = await pool.publishWithAuthRetry(event, to: normalized)
+        let result = await send(event, to: normalized)
+        // From here to the added room nothing else can run.
+        endJoin(on: normalized)
         switch result {
-        case .ok, .duplicate, .timeout:
+        case .ok, .duplicate:
             await commitJoin(relayUrl: normalized, groupId: groupId)
             return .success(())
+        case .timeout:
+            // Trying again is safe: a relay that did take it answers "duplicate:".
+            lastJoinError = .timeout
+            await releaseRelayIfUnused(normalized)
+            return .failure(.timeout)
         case .rejected(let msg):
             // Some private relays reply with `auth-required:` as a rejection text — covered above.
             lastJoinError = .rejected(message: msg)
@@ -295,7 +316,7 @@ final class GroupListViewModel {
 
     /// Used when kind-10009 sync surfaces a group we don't yet know about (other-device join).
     func silentJoin(relayUrl: String, groupId: String, name: String? = nil) async {
-        let normalized = normalizeRelay(relayUrl)
+        let normalized = Self.normalizeRelay(relayUrl)
         if repository.getRoom(relayUrl: normalized, groupId: groupId) != nil { return }
         _ = repository.addGroup(relayUrl: normalized, groupId: groupId, name: name)
         await ensureRelayAndSubscribe(relayUrl: normalized, groupId: groupId)
@@ -306,14 +327,20 @@ final class GroupListViewModel {
         subscribeToGroup(relayUrl: relayUrl, groupId: groupId)
         await publishGroupList()
         // Re-fire REQs after 2s to handle relays that closed pre-membership REQs
-        // with `restricted: not a member`.
+        // with `restricted: not a member`. The connection stays: by now it may be another account's.
         try? await Task.sleep(for: .seconds(2))
-        await unsubscribeFromGroup(relayUrl: relayUrl, groupId: groupId)
-        await ensureRelayAndSubscribe(relayUrl: relayUrl, groupId: groupId)
+        // The room was left, or this account isn't on screen any more.
+        guard subIds["\(relayUrl)|\(groupId)"] != nil else { return }
+        await endSubscriptions(relayUrl: relayUrl, groupId: groupId)
+        subscribeToGroup(relayUrl: relayUrl, groupId: groupId)
+    }
+
+    private func endJoin(on relayUrl: String) {
+        if let index = relaysOfJoins.firstIndex(of: relayUrl) { relaysOfJoins.remove(at: index) }
     }
 
     private func releaseRelayIfUnused(_ relayUrl: String) async {
-        let stillUsed = repository.joinedGroups.contains { $0.relayUrl == relayUrl }
+        let stillUsed = repository.joinedGroups.contains { $0.relayUrl == relayUrl } || relaysOfJoins.contains(relayUrl)
         if !stillUsed { await pool.releaseRelay(relayUrl, ownedBy: keypair.pubkey) }
     }
 
@@ -327,21 +354,11 @@ final class GroupListViewModel {
                                                      tags: [["h", groupId]], content: "") else {
                 return .failure(.network)
             }
-            let wasLoggedIn = await pool.authState(relayUrl: relayUrl) == .authenticated
-            switch await pool.publishWithAuthRetry(event, to: relayUrl) {
-            case .ok, .duplicate, .timeout:
-                break
-            case .rejected(let message):
-                // Pantry refuses with "restricted:" while the login isn't done, for example just
-                // after a reconnect. Any other refusal is final, such as "not a member" when the
-                // room was deleted: keeping that room would leave no way to remove it.
-                if !wasLoggedIn && message.hasPrefix("restricted:") {
-                    return .failure(.rejected(message: message))
-                }
-            case .authRequired:
-                return .failure(.notAuthenticated)
-            case .network:
-                return .failure(.network)
+            if let error = Self.problem(await send(event, to: relayUrl)) {
+                // Pantry's answer when the room was deleted or an admin removed you: nothing to leave.
+                // After any other refusal, Room info offers to take the room off the list.
+                guard case .rejected(let message) = error,
+                      message.lowercased().contains("not a member") else { return .failure(error) }
             }
         }
         await removeFromList(relayUrl: relayUrl, groupId: groupId)
@@ -355,22 +372,17 @@ final class GroupListViewModel {
         await publishGroupList()
     }
 
+    /// The room leaves the phone only when the relay says it's deleted.
     func deleteGroup(relayUrl: String, groupId: String) async -> Result<Void, AdminError> {
         guard let event = try? await Signer.sign(keypair: keypair, kind: Nip29.kindDeleteGroup,
                                                  tags: [["h", groupId]], content: "") else {
             return .failure(.network)
         }
-        let res = await pool.publishWithAuthRetry(event, to: relayUrl)
-        switch res {
-        case .ok, .duplicate, .timeout:
-            repository.removeGroup(relayUrl: relayUrl, groupId: groupId)
-            await unsubscribeFromGroup(relayUrl: relayUrl, groupId: groupId)
-            await publishGroupList()
-            return .success(())
-        case .rejected(let msg): return .failure(.rejected(message: msg))
-        case .authRequired: return .failure(.notAuthenticated)
-        case .network: return .failure(.network)
+        if let error = Self.problem(await send(event, to: relayUrl)) {
+            return .failure(error)
         }
+        await removeFromList(relayUrl: relayUrl, groupId: groupId)
+        return .success(())
     }
 
     // MARK: - Admin actions
@@ -387,7 +399,7 @@ final class GroupListViewModel {
                                                  tags: tags, content: "") else {
             return .failure(.network)
         }
-        return await runAdmin(event: event, relayUrl: relayUrl)
+        return await runAdmin(event: event, relayUrl: relayUrl, groupId: groupId)
     }
 
     func createInvite(relayUrl: String, groupId: String) async -> Result<String, AdminError> {
@@ -396,7 +408,7 @@ final class GroupListViewModel {
                                                  tags: [["h", groupId], ["code", code]], content: "") else {
             return .failure(.network)
         }
-        let res = await runAdmin(event: event, relayUrl: relayUrl)
+        let res = await runAdmin(event: event, relayUrl: relayUrl, groupId: groupId)
         switch res {
         case .success: return .success(code)
         case .failure(let e): return .failure(e)
@@ -415,16 +427,16 @@ final class GroupListViewModel {
                  roles: [String] = []) async -> Result<Void, AdminError> {
         await runAdmin(kind: Nip29.kindPutUser,
                        tags: [["h", groupId], ["p", targetPubkey] + roles],
-                       relayUrl: relayUrl)
+                       relayUrl: relayUrl, groupId: groupId)
     }
 
     func removeUser(relayUrl: String, groupId: String, targetPubkey: String) async -> Result<Void, AdminError> {
         await runAdmin(kind: Nip29.kindRemoveUser,
                        tags: [["h", groupId], ["p", targetPubkey]],
-                       relayUrl: relayUrl)
+                       relayUrl: relayUrl, groupId: groupId)
     }
 
-    private func runAdmin(kind: Int, tags: [[String]], relayUrl: String) async -> Result<Void, AdminError> {
+    private func runAdmin(kind: Int, tags: [[String]], relayUrl: String, groupId: String) async -> Result<Void, AdminError> {
         let event: NostrEvent
         do {
             event = try await Signer.sign(keypair: keypair, kind: kind, tags: tags, content: "")
@@ -432,23 +444,40 @@ final class GroupListViewModel {
             lastAdminError = .notAuthenticated
             return .failure(.notAuthenticated)
         }
-        return await runAdmin(event: event, relayUrl: relayUrl)
+        return await runAdmin(event: event, relayUrl: relayUrl, groupId: groupId)
     }
 
-    private func runAdmin(event: NostrEvent, relayUrl: String) async -> Result<Void, AdminError> {
-        let res = await pool.publishWithAuthRetry(event, to: relayUrl)
-        switch res {
-        case .ok, .duplicate, .timeout: return .success(())
-        case .rejected(let msg): lastAdminError = .rejected(message: msg); return .failure(.rejected(message: msg))
-        case .authRequired: lastAdminError = .notAuthenticated; return .failure(.notAuthenticated)
-        case .network: lastAdminError = .network; return .failure(.network)
+    private func runAdmin(event: NostrEvent, relayUrl: String, groupId: String) async -> Result<Void, AdminError> {
+        let error = Self.problem(await send(event, to: relayUrl))
+        if error == nil || error == .timeout {
+            // It worked, or it may have. Pantry doesn't send its new lists by itself, so ask what it holds now.
+            let ids = ["meta", "admins", "members"].map { Self.subId($0, groupId: groupId) }
+            await pool.askAgain(relayUrl: relayUrl, subIds: ids)
+        }
+        guard let error else { return .success(()) }
+        lastAdminError = error
+        return .failure(error)
+    }
+
+    private func send(_ event: NostrEvent, to relayUrl: String) async -> GroupRelayPool.PublishResult {
+        await pool.publishWithAuthRetry(event, to: relayUrl, publishTimeout: answerTimeout)
+    }
+
+    /// Nil only when the relay took the change. No answer means unknown, never done.
+    private static func problem(_ result: GroupRelayPool.PublishResult) -> AdminError? {
+        switch result {
+        case .ok, .duplicate: return nil
+        case .rejected(let message): return .rejected(message: message)
+        case .authRequired: return .notAuthenticated
+        case .timeout: return .timeout
+        case .network: return .network
         }
     }
 
     // MARK: - Group preview / discovery
 
     func fetchGroupPreview(relayUrl: String, groupId: String) async -> GroupPreview? {
-        let normalized = normalizeRelay(relayUrl)
+        let normalized = Self.normalizeRelay(relayUrl)
         let metaFilter = NostrFilter(kinds: [Nip29.kindGroupMetadata], dTags: [groupId])
         let memFilter = NostrFilter(kinds: [Nip29.kindGroupMembers], dTags: [groupId])
         async let metaEvents = RelayPool.query(relays: [normalized], filter: metaFilter, timeout: 6)
@@ -546,14 +575,14 @@ final class GroupListViewModel {
         defer { profileFetchInFlight.remove(pubkey) }
         let filter = NostrFilter(kinds: [0], authors: [pubkey], limit: 5)
         let events = await RelayPool.query(relays: Self.listLookupRelays, filter: filter, timeout: 6)
-        if let best = events.filter({ $0.kind == 0 }).max(by: { $0.createdAt < $1.createdAt }) {
+        if let best = CheckedEvents.newest(events, kind: 0, by: pubkey) {
             _ = ProfileRepository.shared.updateFromEvent(best)
         }
     }
 
     // MARK: - Helpers
 
-    private func normalizeRelay(_ url: String) -> String {
+    static func normalizeRelay(_ url: String) -> String {
         var s = url.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         while s.hasSuffix("/") { s.removeLast() }
         if !s.hasPrefix("wss://") && !s.hasPrefix("ws://") { s = "wss://" + s }

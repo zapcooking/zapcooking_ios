@@ -20,6 +20,7 @@ struct MessagesView: View {
     /// this tab to root like every other tab.
     @Binding var path: NavigationPath
     @State private var showingNewDm = false
+    @State private var joinProblem: RoomNotice?
 
     var body: some View {
         NavigationStack(path: $path) {
@@ -43,11 +44,10 @@ struct MessagesView: View {
                 DmConversationView(keypair: viewModel.keypair, participants: conv.participants)
             }
             .navigationDestination(for: GroupRoom.self) { room in
-                GroupRoomView(viewModel: GroupRoomViewModel(
-                    keypair: viewModel.keypair, relayUrl: room.relayUrl,
-                    groupId: room.groupId, repository: groupListVM.repository))
+                GroupRoomDestination(keypair: viewModel.keypair, room: room, repository: groupListVM.repository)
             }
         }
+        .roomNoticeAlert($joinProblem)
         .sheet(isPresented: $showingNewDm) {
             NewDmSheet(keypair: viewModel.keypair) { recipientHex in
                 showingNewDm = false
@@ -86,7 +86,7 @@ struct MessagesView: View {
             // joinGroup is idempotent when the room is already populated;
             // for fresh joins it sends kind-9021 and adds the optimistic
             // room to the repository.
-            _ = await groupListVM.joinGroup(
+            let joined = await groupListVM.joinGroup(
                 relayUrl: dl.relayUrl, groupId: dl.groupId, code: dl.code
             )
             // The relay-side normalization in joinGroup lowercases + strips
@@ -96,6 +96,8 @@ struct MessagesView: View {
                 relayUrl: normalized, groupId: dl.groupId
             ) {
                 path.append(room)
+            } else if case .failure(let error) = joined {
+                joinProblem = GroupRoomViewModel.joinNotice(error)
             }
             groupListVM.pendingChatDeepLink = nil
         }

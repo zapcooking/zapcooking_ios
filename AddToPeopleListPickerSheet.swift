@@ -53,6 +53,8 @@ struct AddToPeopleListPickerSheet: View {
         }
         .background(Color.wispBackground.ignoresSafeArea())
         .listEditRefusalAlert($refusal)
+        .disabled(peopleRepo.changes.isChanging(dTag))
+        .overlay { if peopleRepo.changes.isChanging(dTag) { ProgressView() } }
         .navigationTitle("Add member")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {

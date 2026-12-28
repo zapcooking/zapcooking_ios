@@ -12,8 +12,9 @@ struct ReportedRepostTests {
 
     private let me = Self.person()
     private let alice = Self.person()
-    private let bob = Self.person()
-    private let carol = Self.person()
+    private let bobsKey = TestSigner(), carolsKey = TestSigner()
+    private var bob: String { bobsKey.pubkey }
+    private var carol: String { carolsKey.pubkey }
 
     /// New for every test, so nothing saved on the simulator is about them.
     private static func person() -> String {
@@ -39,10 +40,11 @@ struct ReportedRepostTests {
                     content: embedded ? String(data: data, encoding: .utf8)! : "")
     }
 
-    /// Bob's post was reported, and Carol as a person. Alice reposts all of these.
-    private var reported: NostrEvent { note("bob-reported", by: bob) }
-    private var other: NostrEvent { note("bob-other", by: bob) }
-    private var carols: NostrEvent { note("carol-1", by: carol) }
+    /// Bob's post was reported, and Carol as a person. Alice reposts all of these. They're signed:
+    /// the food feed shows no other copy.
+    private var reported: NostrEvent { bobsKey.event(tags: [["t", "foodstr"]], content: "yummy", at: 1_000) }
+    private var other: NostrEvent { bobsKey.event(tags: [["t", "foodstr"]], content: "yummy too", at: 1_000) }
+    private var carols: NostrEvent { carolsKey.event(tags: [["t", "foodstr"]], content: "yummy", at: 1_000) }
     private var reposts: [NostrEvent] {
         [("both", true, true), ("named", false, true), ("embedded", true, false)].flatMap { form, embedded, named in
             [repost("reported-\(form)", of: reported, embedded: embedded, named: named),
@@ -99,6 +101,30 @@ struct ReportedRepostTests {
             SafetyFilter.shared.installLocalState()
             #expect(shown() == kept)
             #expect(SafetyFilter.shared.dropReason(event: reposts[0], context: .feed) == .reported)
+        }
+    }
+
+    /// Either one alone hides a repost, and the other one doesn't stand in for it.
+    @Test func aReport_andTheAuthorsDeletion_areBothChecked() async {
+        await isolated { _ in
+            DeletionTracker.shared.clear()
+            defer { DeletionTracker.shared.clear() }
+            report()
+            #expect(DeletionTracker.shared.ingest(bobsKey.event(Nip09.kindDeletion, tags: [["e", other.id]])))
+            let ofReported = repost("r-1", of: reported), ofDeleted = repost("r-2", of: other), ofKept = repost("r-3", of: note("kept", by: alice))
+            #expect(SafetyFilter.shared.dropReason(event: ofReported, context: .feed) == .reported)
+            #expect(SafetyFilter.shared.dropReason(event: ofDeleted, context: .feed) == .deleted)
+            #expect(SafetyFilter.shared.dropReason(event: ofKept, context: .feed) == nil)
+
+            let reportedId = reported.id
+            let filter = OnlyFoodFilter(
+                nowSeconds: { 2_000 }, isUserBlocked: { _ in false }, containsMutedWord: { _ in false }, isThreadMuted: { _ in false },
+                isDeleted: { $0 == reportedId }, isWotFiltered: { _ in false }
+            )
+            let ofOther = repost("r-4", of: bobsKey.event(tags: [["t", "foodstr"]], content: "bread", at: 1_000))
+            #expect(filter.decideRepost(ofReported).decision == .deleted)
+            #expect(filter.decideRepost(ofDeleted).decision == .deleted)
+            #expect(filter.decideRepost(ofOther).decision == .accept)
         }
     }
 
@@ -202,17 +228,17 @@ struct ReportedRepostTests {
             }
             let open = feed(cache: [], relay: reposts)
             await open.startAndWait()
-            #expect(Set(open.notes.map(\.id)) == ["bob-reported", "carol-1", "bob-other"])
+            #expect(Set(open.notes.map(\.id)) == [reported.id, carols.id, other.id])
             report()
             await settle { open.notes.count == 1 }
-            #expect(open.notes.map(\.id) == ["bob-other"])
+            #expect(open.notes.map(\.id) == [other.id])
 
             // The same post in a repost that wasn't there before.
             let again = [repost("again-1", of: reported), repost("again-2", of: carols)]
             for (cache, relay) in [([], reposts + again), (reposts + again, [])] {
                 let vm = feed(cache: cache, relay: relay)
                 await vm.startAndWait()
-                #expect(vm.notes.map(\.id) == ["bob-other"])
+                #expect(vm.notes.map(\.id) == [other.id])
             }
         }
     }

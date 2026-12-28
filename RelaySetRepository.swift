@@ -246,8 +246,8 @@ final class RelaySetRepository {
 
     private func publishFavorites(keypair: Keypair) {
         guard Signer.canSign(keypair) else { return }
-        let now = NostrClock.now()
-        favoritesUpdatedAt = max(favoritesUpdatedAt + 1, now)
+        guard let next = CheckedEvents.date(after: favoritesUpdatedAt) else { return }
+        favoritesUpdatedAt = next
         let tags = Nip51Lists.buildFavoriteRelayTags(favoriteRelays)
         let pubkey = keypair.pubkey
         let createdAt = favoritesUpdatedAt

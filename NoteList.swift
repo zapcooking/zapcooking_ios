@@ -19,6 +19,9 @@ struct NoteList: Codable, Identifiable, Hashable {
     /// Such a copy has to be compared with the published list before it's changed.
     var mayHaveLostPrivatePart: Bool { privatePart == nil && privateNotes.isEmpty }
 
+    /// The private part is there, and the app can't take entries from it.
+    var hasUnreadPrivatePart: Bool { if case .unreadable = privatePart { true } else { false } }
+
     var id: String { dTag }
 
     var allNotes: [String] {

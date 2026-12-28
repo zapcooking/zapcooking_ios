@@ -109,6 +109,31 @@ enum AdminError: Error, Hashable {
     case network
 }
 
+/// Title and text of an alert about a room.
+struct RoomNotice: Equatable {
+    let title: String
+    let message: String
+}
+
+/// The ID a new room gets on each relay. Trying again uses the same one, so a try that
+/// worked without an answer can't leave a second room behind.
+struct NewRoomIds {
+    private var byRelay: [String: String] = [:]
+
+    mutating func id(on relay: String) -> String {
+        let key = GroupListViewModel.normalizeRelay(relay)
+        let id = byRelay[key] ?? Nip29.generateGroupId()
+        byRelay[key] = id
+        return id
+    }
+}
+
+/// A room the relay made. `settingsError` says why its name and privacy weren't saved, if they weren't.
+struct CreatedGroup {
+    let room: GroupRoom
+    let settingsError: AdminError?
+}
+
 /// `"\(ownerPubkey)|\(relayUrl)|\(groupId)"`. Stable across processes; used as
 /// the unique key in the ObjectBox `GroupMetaEntity` and `GroupMessageEntity` tables.
 nonisolated func groupRoomKey(ownerPubkey: String, relayUrl: String, groupId: String) -> String {

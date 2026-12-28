@@ -865,22 +865,7 @@ private struct ProfileHeaderView: View {
         guard !followBusy, let kp = NostrKey.load() else { return }
         followBusy = true
         defer { followBusy = false }
-        let target = viewModel.pubkey
-        let wasFollowing = viewModel.youFollow
-        // Optimistic flip — `FollowSender` writes UserDefaults eagerly so the
-        // feed-side read agrees, but `youFollow` is the row's binding for the
-        // pill state and needs to update right away too.
-        viewModel.youFollow.toggle()
-        do {
-            if wasFollowing {
-                try await FollowSender.shared.unfollow(target, keypair: kp)
-            } else {
-                try await FollowSender.shared.follow(target, keypair: kp)
-            }
-        } catch {
-            // Revert the optimistic flip on any failure.
-            viewModel.youFollow = wasFollowing
-        }
+        if let problem = await viewModel.toggleFollow(keypair: kp) { QuickFollowToast.shared.show(problem) }
     }
 
     private func toggleBlock(currentlyBlocked: Bool) {

@@ -2,8 +2,8 @@ import Foundation
 import Testing
 @testable import wisp
 
-/// A post its author deletes leaves every open list once a relay has taken the request, and
-/// stays when none did. Nobody else's request removes it.
+/// A post its author deletes leaves every open list as soon as the app hears of it: a member's own
+/// once a relay has taken the request, and it stays when none did. Nobody else's request removes it.
 ///
 /// Serialized: `DeletionTracker.shared` and the notifications are shared by the whole process.
 @Suite(.serialized)
@@ -11,7 +11,8 @@ import Testing
 struct DeletedPostsLeaveListsTests {
     private let me: Keypair
     private let key: Data
-    private let stranger = String(repeating: "c", count: 64)
+    private let somebody = TestSigner()
+    private var stranger: String { somebody.pubkey }
 
     init() throws {
         key = Schnorr.randomPrivkey()
@@ -29,10 +30,9 @@ struct DeletedPostsLeaveListsTests {
             "id": inner.id, "pubkey": inner.pubkey, "kind": inner.kind, "created_at": inner.createdAt,
             "tags": inner.tags, "content": inner.content, "sig": inner.sig,
         ])
-        return NostrEvent(
-            id: Hex.encode(Schnorr.randomPrivkey()), pubkey: stranger, kind: 6, createdAt: 1_100,
-            tags: [["e", inner.id], ["p", inner.pubkey], ["t", "foodstr"]],
-            content: String(decoding: json, as: UTF8.self), sig: ""
+        return somebody.event(
+            6, tags: [["e", inner.id], ["p", inner.pubkey], ["t", "foodstr"]],
+            content: String(decoding: json, as: UTF8.self), at: 1_100
         )
     }
 
@@ -141,7 +141,7 @@ struct DeletedPostsLeaveListsTests {
             }
             try? await Task.sleep(for: .milliseconds(100))
             #expect(lists.holding(post).count == lists.all.count)
-            #expect(!DeletionTracker.shared.isDeleted(post.id))
+            #expect(!DeletionTracker.shared.isDeleted(post))
         }
     }
 
@@ -161,18 +161,13 @@ struct DeletedPostsLeaveListsTests {
     @Test func onlyItsAuthorCanRemoveIt() async throws {
         try await cleanly {
             let post = try signed("mine")
-            let theirs = NostrEvent(
-                id: String(repeating: "e", count: 64), pubkey: stranger, kind: 5, createdAt: 1_200,
-                tags: [["e", post.id]], content: "", sig: ""
-            )
+            let theirs = somebody.event(5, tags: [["e", post.id]], at: 1_200)
             let lists = await Lists(me, holding: [post, try repost(of: post)])
             defer { lists.search.stop() }
             let before = lists.all.mapValues { $0.map(\.id) }
             NotificationCenter.default.post(
-                name: .eventDeletionRecorded, object: nil, userInfo: ["eventIds": [post.id], "author": stranger]
+                name: .eventDeletionRecorded, object: nil, userInfo: ["requests": [stranger: Set([post.id])]]
             )
-            // Without a name it's nobody's.
-            NotificationCenter.default.post(name: .eventDeletionRecorded, object: nil, userInfo: ["eventIds": [post.id]])
             lists.home.applyDeletionEvent(theirs)
             try? await Task.sleep(for: .milliseconds(100))
             #expect(lists.all.mapValues { $0.map(\.id) } == before)
@@ -181,6 +176,86 @@ struct DeletedPostsLeaveListsTests {
             let reopened = await Lists(me, holding: [post, try repost(of: post)])
             defer { reopened.search.stop() }
             #expect(reopened.global.notes.map(\.id) == [post.id])
+        }
+    }
+
+    /// Whichever screen it came in through: one request, or several at once.
+    @Test(arguments: [false, true])
+    func somebodyElsesRequest_leavesEveryListToo(inABatch: Bool) async throws {
+        try await cleanly {
+            let author = TestSigner()
+            let tags = [["t", "foodstr"]]
+            let gone = author.event(tags: tags, content: "gone", at: 1_000), kept = author.event(tags: tags, content: "kept", at: 1_000)
+            let lists = await Lists(me, holding: [gone, kept])
+            defer { lists.search.stop() }
+            #expect(lists.holding(gone).count == lists.all.count)
+
+            let request = author.event(5, tags: [["e", gone.id]], at: 1_200)
+            if inABatch {
+                let other = somebody.event(5, tags: [["e", kept.id]], at: 1_200)
+                #expect(await DeletionTracker.shared.ingestBatch([other, request]).count == 2)
+            } else {
+                #expect(DeletionTracker.shared.ingest(request))
+            }
+            await settle { lists.holding(gone).isEmpty }
+            #expect(lists.holding(gone).isEmpty)
+            #expect(lists.holding(kept).count == lists.all.count)
+        }
+    }
+
+    @Test func somebodyElsesRequest_isShownInAnOpenThread() async throws {
+        try await cleanly {
+            let post = try signed("dinner")
+            let answer = somebody.event(tags: [["e", post.id, "", "root"], ["p", me.pubkey]], content: "gone", at: 1_100)
+            let thread = ThreadViewModel(seedEventId: post.id, authorHint: me.pubkey, keypair: me)
+            thread.insertStructural(post)
+            thread.insertStructural(answer)
+            thread.rebuildSlices()
+            @MainActor func isDeleted() -> Bool? { thread.replies.first { $0.event.id == answer.id }?.isDeleted }
+            #expect(isDeleted() == false)
+            #expect(DeletionTracker.shared.ingest(somebody.event(5, tags: [["e", answer.id]], at: 1_200)))
+            await settle { isDeleted() == true }
+            #expect(isDeleted() == true && thread.focal?.isDeleted == false)
+        }
+    }
+
+    @Test func somebodyElsesRequest_leavesFresh() async throws {
+        try await cleanly {
+            let fresh = FreshFeedViewModelTests()
+            let author = try FreshFeedViewModelTests.Author()
+            let now = FreshFeedViewModelTests.now
+            let gone = try author.event(now - 100), kept = try author.event(now - 120)
+            let rig = fresh.makeRig(center: .default)
+            _ = try await fresh.start(rig, page: [gone, kept])
+            await settle { rig.vm.posts.count == 2 }
+            #expect(rig.vm.posts.map(\.id) == [gone.id, kept.id])
+
+            #expect(DeletionTracker.shared.ingest(try author.event(now, kind: 5, content: "", tags: [["e", gone.id]])))
+            await settle { rig.vm.posts.count == 1 }
+            #expect(rig.vm.posts.map(\.id) == [kept.id])
+        }
+    }
+
+    /// Deleted on another device. The Follows subscription names only the people followed.
+    @Test func followsAsksForTheMembersOwnRequests() async throws {
+        try await cleanly {
+            let (gone, kept) = (try signed("gone"), try signed("kept"))
+            let request = try signed("", kind: 5, tags: Nip09.deletionTagsForEvent(id: gone.id, kind: 1))
+            var asked: [String] = [], saved: [String] = []
+            let follows = FeedViewModel(keypair: me, services: FeedViewModel.StartupServices(
+                startLiveDiscovery: { _ in }, registerSweepSource: { _ in UUID() }, unregisterSweepSource: { _ in },
+                bootstrapRelaySets: { _ in }, pruneEventStore: { _ in }, queryIndexers: { _ in [] },
+                openFollowsSubscription: { _, id, _ in RelaySubscription(id: id) },
+                ensureProfiles: { _ in [:] }, observeMissingProfiles: { _ in },
+                persistEvents: { saved += $0.map(\.id) },
+                queryOwnDeletions: { asked.append($0); return [request] }
+            ))
+            follows.events = [gone, kept]
+            await follows.refresh()
+            await settle { follows.events.count == 1 }
+            #expect(follows.events.map(\.id) == [kept.id])
+            #expect(asked == [me.pubkey] && saved == [request.id])
+            follows.stop()
         }
     }
 
@@ -296,25 +371,25 @@ struct DeletedPostsLeaveListsTests {
         init(_ me: Keypair, with stranger: String, _ world: World, memoriesIn defaults: UserDefaults) async throws {
             // Known already, so that nobody asks a real relay who they are.
             for pubkey in [me.pubkey, stranger] {
-                ProfileRepository.shared.updateFromEvent(NostrEvent(
+                ProfileRepository.shared.showUnsigned(NostrEvent(
                     id: "", pubkey: pubkey, kind: 0, createdAt: 1, tags: [], content: #"{"name":"made up"}"#, sig: ""
                 ))
             }
             let query: AskRelays = { _, filter, _ in world.answer(filter) }
-            let silent = ListRelays(fetch: { _, _, _ in ([], true) }, publish: { _, _ in })
+            let silent = ListRelays(fetch: { _, _, _ in ([], true, true) }, publish: { _, _ in true })
 
             trending = TrendingFeedViewModel(keypair: me, query: query)
             conversation = ProfileViewModel(pubkey: stranger, activeUserPubkey: me.pubkey, query: query)
 
             let notes = NoteListRepository(relays: silent)
-            let noteList = try #require(notes.createList(name: "Saved", initialNoteId: world.note.id, keypair: me))
+            let noteList = try #require(await notes.createList(name: "Saved", with: world.note.id, keypair: me).list)
             for post in [world.kept, world.repost] {
                 await notes.addNote(post.id, to: noteList.dTag, isPrivate: false, keypair: me)
             }
             saved = NoteListFeedViewModel(keypair: me, dTag: noteList.dTag, listRepo: notes, query: query)
 
             let members = PeopleListRepository(relays: silent)
-            let peopleList = try #require(members.createList(name: "People", keypair: me))
+            let peopleList = try #require(await members.createList(name: "People", keypair: me).list)
             await members.addMember(me.pubkey, to: peopleList.dTag, isPrivate: false, keypair: me)
             people = PeopleListFeedViewModel(keypair: me, dTag: peopleList.dTag, listRepo: members, query: query)
 
@@ -356,7 +431,7 @@ struct DeletedPostsLeaveListsTests {
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer {
             defaults.removePersistentDomain(forName: suite)
-            for key in ["note_lists_", "people_lists_", "profile_", "profile_ts_"] {
+            for key in ["note_lists_", "people_lists_", "note_lists_changes_", "people_lists_changes_", "profile_", "profile_ts_"] {
                 UserDefaults.standard.removeObject(forKey: key + me.pubkey)
             }
         }
@@ -402,10 +477,7 @@ struct DeletedPostsLeaveListsTests {
     @Test func aStrangersRequestDoesNotKeepItOut() async throws {
         try await withMemories { defaults in
             let world = try madeUpWorld()
-            DeletionTracker.shared.ingest(NostrEvent(
-                id: String(repeating: "e", count: 64), pubkey: stranger, kind: 5, createdAt: 1_200,
-                tags: [["e", world.note.id], ["e", world.poll.id]], content: "", sig: ""
-            ))
+            #expect(DeletionTracker.shared.ingest(somebody.event(5, tags: [["e", world.note.id], ["e", world.poll.id]], at: 1_200)))
             let open = try await Opened(me, with: stranger, world, memoriesIn: defaults)
             #expect(open.holding(world.note) == Self.noteLists)
             #expect(open.holding(world.repost) == Self.repostLists)

@@ -22,10 +22,17 @@ final class RepostSender {
         case noRelays
         case publishFailed
         case alreadyReposted
+        /// It's private. Nothing was sent.
+        case privatePost
+        /// It's only in the Pantry, and stays there. Nothing was sent.
+        case pantryPost
     }
 
     /// Publish a kind-6 repost of `targetEvent`. Idempotent per `(reposter, targetId)`.
     func repost(_ targetEvent: NostrEvent, keypair: Keypair) async throws {
+        guard await !PrivateInteractionStore.shared.isPrivate(targetEvent.id) else { throw SendError.privatePost }
+        guard !PantryPosts.shared.holds(targetEvent.id) else { throw SendError.pantryPost }
+
         let dedupKey = "\(keypair.pubkey)|\(targetEvent.id)"
         if sent.contains(dedupKey) { throw SendError.alreadyReposted }
 

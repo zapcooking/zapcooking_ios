@@ -329,4 +329,15 @@ struct RecipeCommentsViewModelTests {
         await world.open()
         #expect(world.texts == ["mine"])
     }
+
+    /// This screen would show it without a lock, and ask relays whether it was deleted.
+    @Test func aPrivateComment_isNotShownHere() async throws {
+        let world = try CommentWorld()
+        await world.open()
+        let answer = try world.comment(world.ann, "private", at: 10)
+        PrivateInteractionStore.shared.rememberIsPrivate(answer.id)
+        world.model.published(answer)
+        await world.settle()
+        #expect(world.texts.isEmpty)
+    }
 }

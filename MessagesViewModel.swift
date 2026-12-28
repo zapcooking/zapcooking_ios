@@ -43,7 +43,6 @@ final class MessagesViewModel {
         run += 1
         let run = run
         repo.bind(activePubkey: keypair.pubkey)
-        PrivateInteractionStore.shared.bind(activePubkey: keypair.pubkey)
         isLoading = true
 
         // Hydrate persisted conversations from disk before the first snapshot so DMs

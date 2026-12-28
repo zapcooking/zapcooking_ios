@@ -270,7 +270,7 @@ struct BiteDeletionTests {
     }
 
     /// A relay can keep serving it.
-    @Test func aDeletedClipStaysOutOfBites_unlessAStrangerAskedForIt() async {
+    @Test func aDeletedClipStaysOutOfBites_unlessAStrangerAskedForIt() async throws {
         let hides = BitesModel.Sources.app.hides
         func fresh() -> NostrEvent {
             NostrEvent(
@@ -278,15 +278,16 @@ struct BiteDeletionTests {
                 createdAt: Self.now, tags: [["d", UUID().uuidString]], content: "", sig: ""
             )
         }
-        func request(_ event: NostrEvent, by keypair: Keypair) -> NostrEvent {
-            NostrEvent(
-                id: UUID().uuidString, pubkey: keypair.pubkey, kind: 5, createdAt: Self.now, tags: BiteDeletion.tags([event]), content: "", sig: ""
+        func request(_ event: NostrEvent, by keypair: Keypair) throws -> NostrEvent {
+            try NostrEvent.sign(
+                privkey32: Hex.decode(keypair.privkey) ?? Data(), pubkey: keypair.pubkey, kind: 5, createdAt: Self.now,
+                tags: BiteDeletion.tags([event]), content: ""
             )
         }
         let (mine, left) = (fresh(), fresh())
         #expect(!hides(Bite(id: BiteRules.clipKey(mine), event: mine, relays: [])))
-        DeletionTracker.shared.ingest(request(left, by: other))
-        DeletionTracker.shared.ingest(request(mine, by: me))
+        #expect(DeletionTracker.shared.ingest(try request(left, by: other)))
+        #expect(DeletionTracker.shared.ingest(try request(mine, by: me)))
         #expect(hides(Bite(id: BiteRules.clipKey(mine), event: mine, relays: [])))
         #expect(!hides(Bite(id: BiteRules.clipKey(left), event: left, relays: [])))
     }

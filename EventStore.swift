@@ -6,6 +6,35 @@ actor EventStore {
 
     private var box: Box<EventEntity>?
 
+    /// Posts only seen in the Pantry: not saved, but every read below includes them.
+    nonisolated let unsaved = UnsavedPosts()
+    private let pantryPosts: PantryPosts
+    private let kept: KeptPosts
+    private let defaults: UserDefaults
+    /// Makes `kept` able to tell, if it can. What still can't be told then is saved.
+    private let findOutWhatIsKept: @Sendable () async -> Void
+    private var isFindingOut = false
+    /// After that didn't help, it isn't asked again until then.
+    private var askAgainAt = Date.distantPast
+
+    init(pantryPosts: PantryPosts = .shared, kept: KeptPosts = .shared, defaults: UserDefaults = .standard,
+         findOutWhatIsKept: @escaping @Sendable () async -> Void = EventStore.loadSavedRecipeLists) {
+        self.pantryPosts = pantryPosts
+        self.kept = kept
+        self.defaults = defaults
+        self.findOutWhatIsKept = findOutWhatIsKept
+        pantryPosts.onPublic { [weak self] id in Task { await self?.recheckUnsaved([id]) } }
+        kept.onChange { [weak self] in Task { await self?.recheckUnsaved() } }
+    }
+
+    @Sendable static func loadSavedRecipeLists() async {
+        guard let owner = await RecipeBookmarkRepository.shared.owner else { return }
+        await RecipeBookmarkRepository.shared.load(pubkey: owner)
+    }
+
+    /// What is shown with Repost or Broadcast, of the kinds that are saved.
+    static let postKinds: Set<Int> = [1, 6, 16, 20, 21, 22, 1068, 1111, 6969, 30023, 34235, 34236]
+
     // 1068, 1018, 6969 are NIP-88 polls / poll responses and NIP-69 zap polls.
     // 10030 / 30030 are NIP-30 user emoji list / emoji set (custom emoji packs).
     // 30023 is NIP-23 long-form articles.
@@ -44,6 +73,80 @@ actor EventStore {
     /// Events this store doesn't keep don't count as a failure.
     @discardableResult
     func persist(_ events: [NostrEvent]) -> Bool {
+        write(events, evenFromPantry: false)
+    }
+
+    /// Save it if it was held back: the member uses it for something that has to work offline.
+    func keep(id: String) {
+        // The copy from here. Not one that only now arrived, which may not have been checked.
+        guard let event = unsaved.remove(id), Self.mayBeSavedLater(event) else { return }
+        _ = write([event], evenFromPantry: true)
+    }
+
+    /// Save the ones that also came from another relay, or that the member keeps now.
+    func recheckUnsaved(_ ids: [String]? = nil, saveIfUnknown: Bool = false) {
+        let events = ids.map { ids in ids.compactMap { unsaved[$0] } } ?? unsaved.all
+        for event in events where !pantryPosts.holds(event.id) || kept.has(event) ?? saveIfUnknown {
+            keep(id: event.id)
+        }
+    }
+
+    /// Whether `event` isn't to be saved now. It's kept in `unsaved` instead.
+    private func holdBack(_ event: NostrEvent) -> Bool {
+        // Without a signature it's a private reply, which is always saved.
+        guard Self.postKinds.contains(event.kind), !event.sig.isEmpty, pantryPosts.holds(event.id) else { return false }
+        let isKept = kept.has(event)
+        if isKept == true || (isKept == nil && Date() < askAgainAt) { return false }
+        unsaved.hold(event)
+        rememberNotification(event)
+        if isKept == nil { askWhatIsKept() }
+        return true
+    }
+
+    private func askWhatIsKept() {
+        guard !isFindingOut else { return }
+        isFindingOut = true
+        Task {
+            await findOutWhatIsKept()
+            isFindingOut = false
+            if unsaved.all.contains(where: { kept.has($0) == nil }) { askAgainAt = Date().addingTimeInterval(60) }
+            recheckUnsaved(saveIfUnknown: true)
+        }
+    }
+
+    /// False for one that was deleted or muted since it came.
+    private static func mayBeSavedLater(_ event: NostrEvent) -> Bool {
+        guard !DeletionTracker.shared.isDeletedForEvent(eventId: event.id, author: event.pubkey),
+              event.createdAt <= Int(Date().timeIntervalSince1970) + 30 else { return false }
+        switch SafetyFilter.shared.dropReason(event: event, context: .feed, checksDeletion: false) {
+        case .deleted, .reported, .blocked, .mutedWord, .mutedThread: return false
+        case .hellthread, .wot, nil: return true
+        }
+    }
+
+    // MARK: Notifications that aren't saved
+
+    /// How long after a restart they are asked for again.
+    private static let notificationSeconds = 7 * 86_400
+    private static func notificationKey(_ pubkey: String) -> String { "pantry_notifications_from_\(pubkey)" }
+
+    /// Only the date of the oldest, so that a restart asks for it again (`newestNotificationTimestamp`).
+    private func rememberNotification(_ event: NostrEvent) {
+        for account in defaults.stringArray(forKey: "wisp_accounts") ?? []
+        where event.tags.contains(where: { $0.count >= 2 && ($0[0] == "p" || $0[0] == "P") && $0[1] == account }) {
+            guard event.createdAt < notificationsFrom(account) ?? .max, isRecent(event.createdAt) else { continue }
+            defaults.set(event.createdAt, forKey: Self.notificationKey(account))
+        }
+    }
+
+    private func isRecent(_ date: Int) -> Bool { date > Int(Date().timeIntervalSince1970) - Self.notificationSeconds }
+
+    private func notificationsFrom(_ pubkey: String) -> Int? {
+        let date = defaults.integer(forKey: Self.notificationKey(pubkey))
+        return isRecent(date) ? date : nil
+    }
+
+    private func write(_ events: [NostrEvent], evenFromPantry: Bool) -> Bool {
         // Record quote edges before the kind filter: a quote chain is only
         // discoverable one link at a time, and the link from a note to the one
         // it quotes lives inside that note. Losing it — retracted, or on no
@@ -68,7 +171,7 @@ actor EventStore {
         }
 
         guard let box = ensureBox() else { return false }
-        let eligible = events.filter { Self.persistedKinds.contains($0.kind) }
+        let eligible = events.filter { Self.persistedKinds.contains($0.kind) && (evenFromPantry || !holdBack($0)) }
         guard !eligible.isEmpty else { return true }
 
         // Dedupe within the batch — multiple sources (live subscription, profile
@@ -125,19 +228,24 @@ actor EventStore {
 
     // MARK: - Read
 
-    /// Load persisted kind-5 deletion events so `DeletionTracker` can
-    /// re-seed its deleted-ids set on launch without waiting for the live
-    /// subscription to deliver them.
-    func loadDeletionEvents() -> [NostrEvent] {
-        guard let box = ensureBox() else { return [] }
+    /// Every read goes through here. All accounts on this phone share the saved posts, and a
+    /// private reply or reaction is only for the ones that sent or received it.
+    private nonisolated func shown(_ entity: EventEntity) -> NostrEvent? {
+        guard let event = entity.toNostrEvent(), PrivatePostAccess.shared.mayShow(event) else { return nil }
+        return event
+    }
+
+    /// All saved kind-5 deletion requests, for `DeletionTracker` at the start. Nil when they
+    /// can't be read, which doesn't mean there are none.
+    func loadDeletionEvents() -> [NostrEvent]? {
+        guard ObjectBoxSetup.store != nil, let box = ensureBox() else { return nil }
         do {
             let query = try box.query {
                 EventEntity.kind == Nip09.kindDeletion
             }.build()
-            let entities = try query.find(offset: 0, limit: 5000)
-            return entities.compactMap { $0.toNostrEvent() }
+            return try query.find().compactMap { shown($0) }
         } catch {
-            return []
+            return nil
         }
     }
 
@@ -159,7 +267,7 @@ actor EventStore {
                 .ordered(by: EventEntity.createdAt, flags: .descending)
                 .build()
             let entities = try query.find(offset: 0, limit: limit)
-            return entities.compactMap { $0.toNostrEvent() }
+            return unsaved.added(to: entities.compactMap { shown($0) }, limit: limit) { $0.kind == 30023 }
         } catch {
             return []
         }
@@ -173,11 +281,14 @@ actor EventStore {
             let query = try box.query { EventEntity.kind == 30004 }
                 .ordered(by: EventEntity.createdAt, flags: .descending)
                 .build()
-            return try query.find(offset: 0, limit: limit).compactMap { $0.toNostrEvent() }
+            return try query.find(offset: 0, limit: limit).compactMap { shown($0) }
         } catch {
             return []
         }
     }
+
+    /// The kinds `seedCache` and `loadOlder` ask for.
+    private static let feedKinds: Set<Int> = [1, 6, 20, 1068, 6969, 1111]
 
     func seedCache(limit: Int = 2000, excludingEventIds: Set<String> = []) -> [NostrEvent] {
         guard let box = ensureBox() else { return [] }
@@ -190,7 +301,7 @@ actor EventStore {
             .ordered(by: EventEntity.createdAt, flags: .descending)
             .build()
             let entities = try query.find(offset: 0, limit: limit)
-            let events = entities.compactMap { $0.toNostrEvent() }
+            let events = unsaved.added(to: entities.compactMap { shown($0) }, limit: limit) { Self.feedKinds.contains($0.kind) }
             if excludingEventIds.isEmpty { return events }
             return events.filter { !excludingEventIds.contains($0.id) }
         } catch {
@@ -214,7 +325,9 @@ actor EventStore {
             .ordered(by: EventEntity.createdAt, flags: .descending)
             .build()
             let entities = try query.find(offset: 0, limit: limit)
-            let events = entities.compactMap { $0.toNostrEvent() }
+            let events = unsaved.added(to: entities.compactMap { shown($0) }, limit: limit) {
+                Self.feedKinds.contains($0.kind) && $0.createdAt < before
+            }
             if excludingEventIds.isEmpty { return events }
             return events.filter { !excludingEventIds.contains($0.id) }
         } catch {
@@ -240,9 +353,9 @@ actor EventStore {
                     (EventEntity.kind == 6 || EventEntity.kind == 7 || EventEntity.kind == 9735)
                     && EventEntity.tags.contains(target)
                 }.build()
-                let candidates = try query.find(offset: 0, limit: 5000)
-                for entity in candidates {
-                    guard let event = entity.toNostrEvent(), !seenIds.contains(event.id) else { continue }
+                let candidates = try query.find(offset: 0, limit: 5000).compactMap { shown($0) }
+                for event in unsaved.added(to: candidates, where: { $0.kind == 6 }) {
+                    guard !seenIds.contains(event.id) else { continue }
                     let matchesTarget = event.tags.contains { tag in
                         tag.count >= 2 && tag[0] == "e" && targetIds.contains(tag[1])
                     }
@@ -278,7 +391,7 @@ actor EventStore {
                 }.build()
                 let candidates = try query.find(offset: 0, limit: 5000)
                 for entity in candidates {
-                    guard let event = entity.toNostrEvent(), !seenIds.contains(event.id) else { continue }
+                    guard let event = shown(entity), !seenIds.contains(event.id) else { continue }
                     let matches: Bool
                     if event.kind == Nip88.kindPollResponse {
                         matches = Nip88.getPollEventId(event).map { pollIds.contains($0) } ?? false
@@ -323,9 +436,9 @@ actor EventStore {
                     (EventEntity.kind == 1 || EventEntity.kind == Nip22.kindComment)
                         && EventEntity.tags.contains(target)
                 }.build()
-                let candidates = try query.find(offset: 0, limit: 5000)
-                for entity in candidates {
-                    guard let event = entity.toNostrEvent(), seenIds.insert(event.id).inserted else { continue }
+                let candidates = try query.find(offset: 0, limit: 5000).compactMap { shown($0) }
+                for event in unsaved.added(to: candidates, where: { $0.kind == 1 || $0.kind == Nip22.kindComment }) {
+                    guard seenIds.insert(event.id).inserted else { continue }
                     // A quote targeting a tracked note is not a reply.
                     let isQuote = event.tags.contains { $0.count >= 2 && $0[0] == "q" && targetIds.contains($0[1]) }
                     if isQuote { continue }
@@ -367,15 +480,18 @@ actor EventStore {
                     && EventEntity.tags.contains(rootId)
             }.build()
             let entities = try query.find(offset: 0, limit: 5000)
-            var results = entities.compactMap { $0.toNostrEvent() }
+            var results = entities.compactMap { shown($0) }
             // Also pull the root itself if it isn't matched by tag substring (i.e. it's the root note).
             if !results.contains(where: { $0.id == rootId }) {
                 let rootQuery = try box.query { EventEntity.eventId == rootId }.build()
-                if let entity = try rootQuery.findFirst(), let event = entity.toNostrEvent() {
+                if let entity = try rootQuery.findFirst(), let event = shown(entity) {
                     results.append(event)
                 }
             }
-            return results
+            return unsaved.added(to: results) { post in
+                (post.kind == 1 || post.kind == Nip22.kindComment)
+                    && (post.id == rootId || post.tags.contains { $0.contains(rootId) })
+            }
         } catch {
             return []
         }
@@ -396,11 +512,12 @@ actor EventStore {
             }
             .ordered(by: EventEntity.createdAt, flags: .descending)
             .build()
-            let candidates = try query.find(offset: 0, limit: 4000)
+            let candidates = unsaved.added(to: try query.find(offset: 0, limit: 4000).compactMap { shown($0) }) {
+                [1, 6, 16, Nip22.kindComment].contains($0.kind)
+            }
             var out: [NostrEvent] = []
             out.reserveCapacity(min(candidates.count, limit))
-            for entity in candidates {
-                guard let event = entity.toNostrEvent() else { continue }
+            for event in candidates {
                 var match = false
                 for tag in event.tags {
                     guard tag.count >= 2 else { continue }
@@ -441,7 +558,7 @@ actor EventStore {
             let candidates = try query.find(offset: 0, limit: 4000)
             var out: [NostrEvent] = []
             for entity in candidates {
-                guard let event = entity.toNostrEvent(),
+                guard let event = shown(entity),
                       let pollId = Nip88.getPollEventId(event),
                       pollIds.contains(pollId) else { continue }
                 out.append(event)
@@ -454,9 +571,11 @@ actor EventStore {
     }
 
     /// Latest createdAt across cached notification-relevant kinds for the given pubkey.
-    /// Drives the `since` cursor on the live-relay backfill query.
+    /// Drives the `since` cursor on the live-relay backfill query, so it's earlier when there
+    /// are some that aren't saved and have to come again.
     func newestNotificationTimestamp(pubkey: String, selfEventIds: Set<String>) -> Int? {
-        loadNotifications(pubkey: pubkey, selfEventIds: selfEventIds, limit: 1).first?.createdAt
+        guard let newest = loadNotifications(pubkey: pubkey, selfEventIds: selfEventIds, limit: 1).first?.createdAt else { return nil }
+        return min(newest, notificationsFrom(pubkey) ?? newest)
     }
 
     // MARK: - Author lookups
@@ -468,10 +587,55 @@ actor EventStore {
         guard let box = ensureBox(), !ids.isEmpty else { return [] }
         do {
             let query = try box.query { EventEntity.eventId.isIn(ids) }.build()
-            return try query.find().compactMap { $0.toNostrEvent() }
+            return unsaved.added(to: try query.find().compactMap { shown($0) }) { ids.contains($0.id) }
         } catch {
             return []
         }
+    }
+
+    /// The ones of `ids` saved here that someone other than `pubkey` wrote, private ones too.
+    func idsWrittenByOthers(among ids: [String], than pubkey: String) -> [String] {
+        guard let box = ensureBox(), !ids.isEmpty,
+              let query = try? box.query({ EventEntity.eventId.isIn(ids) }).build(),
+              let found = try? query.find() else { return [] }
+        return found.filter { $0.pubkey != pubkey }.map(\.eventId)
+            + ids.filter { id in unsaved[id].map { $0.pubkey != pubkey } ?? false }
+    }
+
+    /// Saved replies, comments and reactions without a signature. Only the private reply and reaction
+    /// code saves such posts, so these are private (`PrivateInteractionStore`).
+    func unsignedPostIds() -> Set<String> {
+        guard ObjectBoxSetup.store != nil, let box = ensureBox(),
+              let query = try? box.query({
+                  EventEntity.kind.isIn(PrivatePostAccess.kinds) && EventEntity.sig == ""
+              }).build(),
+              let found = try? query.find() else { return [] }
+        return Set(found.map(\.eventId))
+    }
+
+    /// The saved private replies and comments this account may see.
+    func privateAnswers() -> [NostrEvent] {
+        guard ObjectBoxSetup.store != nil, let box = ensureBox(),
+              let query = try? box.query({
+                  EventEntity.kind.isIn([1, Nip22.kindComment]) && EventEntity.sig == ""
+              }).build(),
+              let found = try? query.find() else { return [] }
+        return found.compactMap { shown($0) }
+    }
+
+    func isUnsignedPost(_ id: String) -> Bool {
+        guard ObjectBoxSetup.store != nil, let box = ensureBox(),
+              let query = try? box.query({ EventEntity.eventId == id }).build(),
+              let found = try? query.findFirst() else { return false }
+        return found.sig.isEmpty && PrivatePostAccess.kinds.contains(found.kind)
+    }
+
+    /// Removes one saved post, for a private one deleted on this phone only.
+    func remove(id: String) {
+        unsaved.remove(id)
+        guard ObjectBoxSetup.store != nil, let box = ensureBox(),
+              let query = try? box.query({ EventEntity.eventId == id }).build() else { return }
+        _ = try? query.remove()
     }
 
     /// Most-recent kind-1 events by a given author. Used by the spam scorer to feed up to N
@@ -485,7 +649,7 @@ actor EventStore {
             .ordered(by: EventEntity.createdAt, flags: .descending)
             .build()
             let entities = try query.find(offset: 0, limit: limit)
-            return entities.compactMap { $0.toNostrEvent() }
+            return unsaved.added(to: entities.compactMap { shown($0) }, limit: limit) { $0.kind == 1 && $0.pubkey == pubkey }
         } catch {
             return []
         }
@@ -505,8 +669,7 @@ actor EventStore {
                 .ordered(by: EventEntity.createdAt, flags: .descending)
                 .build()
             let entities = try query.find(offset: 0, limit: limit * 4)
-            return entities
-                .compactMap { $0.toNostrEvent() }
+            return unsaved.added(to: entities.compactMap { shown($0) }) { $0.pubkey == pubkey }
                 .filter { kindSet.contains($0.kind) }
                 .prefix(limit)
                 .map { $0 }
@@ -521,6 +684,7 @@ actor EventStore {
     /// caches, and notification hydration.
     @discardableResult
     func removeByAuthor(_ pubkey: String) -> Int {
+        unsaved.remove { $0.pubkey == pubkey || ($0.kind == 6 && SafetyFilter.repostInnerPubkey($0) == pubkey) }
         guard let box = ensureBox() else { return 0 }
         var removed = 0
         do {
@@ -573,12 +737,12 @@ actor EventStore {
             }
             .ordered(by: EventEntity.createdAt, flags: .descending)
             .build()
-            let userList = try listQuery.findFirst()?.toNostrEvent()
+            let userList = try listQuery.findFirst().flatMap { shown($0) }
 
             let packQuery = try box.query {
                 EventEntity.kind == 30030 && EventEntity.pubkey == pubkey
             }.build()
-            let ownPacks = try packQuery.find(offset: 0, limit: 200).compactMap { $0.toNostrEvent() }
+            let ownPacks = try packQuery.find(offset: 0, limit: 200).compactMap { shown($0) }
             return (userList, ownPacks)
         } catch {
             return (nil, [])
@@ -605,7 +769,7 @@ actor EventStore {
             }.build()
             let candidates = try query.find(offset: 0, limit: 1000)
             return candidates.compactMap { entity -> NostrEvent? in
-                guard let event = entity.toNostrEvent() else { return nil }
+                guard let event = shown(entity) else { return nil }
                 guard let dTag = event.tags.first(where: { $0.count >= 2 && $0[0] == "d" })?[1] else { return nil }
                 return wanted[event.pubkey]?.contains(dTag) == true ? event : nil
             }
@@ -632,8 +796,7 @@ actor EventStore {
                 EventEntity.kind == kind && EventEntity.pubkey == author
             }.build()
             let candidates = try query.find(offset: 0, limit: 500)
-            return candidates
-                .compactMap { $0.toNostrEvent() }
+            return unsaved.added(to: candidates.compactMap { shown($0) }) { $0.kind == kind && $0.pubkey == author }
                 .filter { event in
                     event.tags.first(where: { $0.count >= 2 && $0[0] == "d" })?[1] == dTag
                 }
@@ -647,6 +810,7 @@ actor EventStore {
     /// Drop every cached event. Called from `AppDataWipe` on logout. Leaves
     /// the box itself open so the next login can immediately persist again.
     func removeAll() {
+        unsaved.remove { _ in true }
         guard let box = ensureBox() else { return }
         try? box.removeAll()
     }

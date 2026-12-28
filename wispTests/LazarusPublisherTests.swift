@@ -175,7 +175,8 @@ struct LazarusPublisherTests {
             writeRelays: Self.writeRelays, answeredRelays: [],
             standIns: ["wss://default.example"], privateTags: nil, allowUnconfirmed: false
         )
-        let outcome = await LazarusPublisher(env: env).restore(request)
+        // In its own task: cancelling the test itself would count it as skipped.
+        let outcome = await Task { await LazarusPublisher(env: env).restore(request) }.value
         #expect(failure(outcome) != nil)
         #expect(trace.signCalls == 0)
         #expect(trace.published.isEmpty)

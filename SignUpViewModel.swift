@@ -534,13 +534,8 @@ final class SignUpViewModel {
     }
 
     private func latestKind0Profiles(_ events: [NostrEvent]) -> [ProfileData] {
-        var byPubkey: [String: NostrEvent] = [:]
-        for event in events where event.kind == 0 {
-            if let existing = byPubkey[event.pubkey], existing.createdAt >= event.createdAt { continue }
-            byPubkey[event.pubkey] = event
-        }
         var profiles: [ProfileData] = []
-        for event in byPubkey.values {
+        for event in CheckedEvents.newestByAuthor(events, kind: 0).values {
             guard let data = event.content.data(using: .utf8),
                   let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { continue }
             profiles.append(ProfileData(pubkey: event.pubkey, json: json))
@@ -631,7 +626,7 @@ final class SignUpViewModel {
         let pubkey = keypair.pubkey
         outboxBuilderTask = Task.detached(priority: .userInitiated) {
             let batchSize = 150
-            var bestByAuthor: [String: NostrEvent] = [:]
+            var found: [NostrEvent] = []
             for start in stride(from: 0, to: follows.count, by: batchSize) {
                 let end = min(start + batchSize, follows.count)
                 let chunk = Array(follows[start..<end])
@@ -640,14 +635,9 @@ final class SignUpViewModel {
                     filter: NostrFilter(kinds: [10002], authors: chunk),
                     timeout: 15
                 )
-                for event in events {
-                    if let existing = bestByAuthor[event.pubkey] {
-                        if event.createdAt > existing.createdAt { bestByAuthor[event.pubkey] = event }
-                    } else {
-                        bestByAuthor[event.pubkey] = event
-                    }
-                }
+                found += events
             }
+            let bestByAuthor = CheckedEvents.newestByAuthor(found, kind: 10002)
 
             await EventStore.shared.persist(Array(bestByAuthor.values))
 

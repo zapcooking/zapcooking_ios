@@ -44,6 +44,8 @@ final class ReactionSender {
         case noRelays
         case publishFailed
         case alreadyReacted
+        /// A reaction to a private reply that was taken off again.
+        case notDelivered
     }
 
     /// Send a reaction. Optimistically updates engagement counts before PoW + publish so the
@@ -57,7 +59,7 @@ final class ReactionSender {
         // Private targets route through the gift-wrap pipeline — a public kind-7
         // with an `e` tag pointing at a private rumor would leak the rumor id
         // back into publicly indexed engagement queries.
-        if PrivateInteractionStore.shared.contains(targetEvent.id) {
+        if await PrivateInteractionStore.shared.isPrivate(targetEvent.id) {
             do {
                 _ = try await PrivateReactionPublisher.react(
                     target: targetEvent,
@@ -65,12 +67,10 @@ final class ReactionSender {
                     picked: picked
                 )
                 return
-            } catch PrivateReactionPublisher.SendError.noOwnRelays {
-                throw SendError.noRelays
-            } catch PrivateReactionPublisher.SendError.publishFailed {
-                throw SendError.publishFailed
+            } catch PrivateReactionPublisher.SendError.alreadyThere {
+                throw SendError.alreadyReacted
             } catch {
-                throw SendError.publishFailed
+                throw SendError.notDelivered
             }
         }
 

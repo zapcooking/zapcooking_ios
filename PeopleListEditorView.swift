@@ -22,6 +22,7 @@ struct PeopleListEditorView: View {
                 VStack(alignment: .leading, spacing: 16) {
                     headerCard(list)
                     membersSection(list)
+                        .disabled(repo.changes.isChanging(dTag))
                     Spacer(minLength: 24)
                 }
                 .padding(20)
@@ -39,6 +40,7 @@ struct PeopleListEditorView: View {
             }
         }
         .listEditRefusalAlert($refusal)
+        .listOverruledAlert(repo.changes)
         .task {
             queueMissingProfiles()
         }
@@ -64,8 +66,10 @@ struct PeopleListEditorView: View {
                 Text("\(list.allMembers.count) member\(list.allMembers.count == 1 ? "" : "s")")
                     .font(.caption)
                     .foregroundStyle(.secondary)
+                ListWaitingLine(changes: repo.changes, dTag: dTag)
             }
             Spacer()
+            if repo.changes.isChanging(dTag) { ProgressView() }
             if let onViewFeed {
                 Button {
                     onViewFeed(list)

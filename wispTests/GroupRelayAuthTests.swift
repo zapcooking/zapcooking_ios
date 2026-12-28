@@ -226,7 +226,7 @@ private func closedFrame(_ subId: String, _ reason: String) -> String {
         #expect(await eventually { transport.opened[1].reqCount(subId: "mine") == 1 })
         #expect(transport.opened[0].reqCount(subId: "mine") == 0)
         await pool.releaseRelay(fakeRelayURL, ownedBy: second.pubkey)
-        #expect(await pool.authState(relayUrl: fakeRelayURL) == nil, "counted from one again")
+        #expect(await pool.authState(relayUrl: fakeRelayURL) == nil)
     }
 
     /// The relay's `OK true` for the retained AUTH event id — and nothing else

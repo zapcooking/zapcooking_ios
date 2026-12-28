@@ -185,11 +185,13 @@ final class EngagementRepository {
     /// callers should call `reserveReactionEventId` for belt-and-suspenders inbound dedup.
     /// The triple-key gate in `seenReactionKeys` already protects against double-counting
     /// when the same kind-7 streams back from a relay.
-    func applyOptimisticReaction(eventId: String, pubkey: String, emoji: String, customEmojiUrl: String? = nil) {
+    /// False when it was already there.
+    @discardableResult
+    func applyOptimisticReaction(eventId: String, pubkey: String, emoji: String, customEmojiUrl: String? = nil) -> Bool {
         let key = "\(eventId)|\(pubkey)|\(emoji)"
         guard seenReactionKeys.insert(key).inserted else {
             NSLog("[Reaction] applyOptimistic skipped (dedup) key=%@", key)
-            return
+            return false
         }
         NSLog("[Reaction] applyOptimistic eventId=%@ emoji=%@", eventId.prefix(8) as CVarArg, emoji)
 
@@ -204,6 +206,7 @@ final class EngagementRepository {
             current.reactors.append(reactor)
         }
         b.counts = current
+        return true
     }
 
     /// Revert a prior optimistic apply. Called when publishing fails.

@@ -126,6 +126,11 @@ nonisolated final class FollowsLoadSettle: RelayBacklogObserver, @unchecked Send
         await EventStore.shared.persist(events)
     }
 
+    /// The oldest post by someone they follow that `EventStore` doesn't save.
+    static func oldestUnsavedInStore(pubkey: String, since: Int) -> Int? {
+        EventStore.shared.unsaved.oldest(since: since, by: FollowsCache.shared.followsSet(for: pubkey))
+    }
+
     static func rejectionIsFinal(_ reason: String) -> Bool {
         let lowered = reason.lowercased()
         return finalRejectionPrefixes.contains { lowered.hasPrefix($0) }
@@ -140,6 +145,7 @@ nonisolated final class FollowsLoadSettle: RelayBacklogObserver, @unchecked Send
     private let startedAt: TimeInterval
     private let report: @Sendable (String) -> Void
     private let persist: @Sendable ([NostrEvent]) async -> Void
+    private let oldestUnsaved: @Sendable (_ pubkey: String, _ since: Int) -> Int?
 
     private let lock = NSLock()
     private var answeredRelays: Set<String> = []
@@ -160,7 +166,9 @@ nonisolated final class FollowsLoadSettle: RelayBacklogObserver, @unchecked Send
          defaults: UserDefaults = .standard,
          uptime: @escaping @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
          report: @escaping @Sendable (String) -> Void = FollowsLoadReport.log,
-         persist: @escaping @Sendable ([NostrEvent]) async -> Void = FollowsLoadSettle.persistToStore) {
+         persist: @escaping @Sendable ([NostrEvent]) async -> Void = FollowsLoadSettle.persistToStore,
+         oldestUnsaved: @escaping @Sendable (_ pubkey: String, _ since: Int) -> Int? = FollowsLoadSettle.oldestUnsavedInStore) {
+        self.oldestUnsaved = oldestUnsaved
         self.pubkey = pubkey
         self.askedRelays = askedRelays
         self.followListStamp = FollowsCache.shared.storedCreatedAt(for: pubkey)
@@ -273,6 +281,9 @@ nonisolated final class FollowsLoadSettle: RelayBacklogObserver, @unchecked Send
     }
 
     private func recordCursor(_ newest: Int) {
+        // Posts that aren't saved have to come again after a restart, so not past those.
+        let unsaved = oldestUnsaved(pubkey, now() - FollowsSince.window(followCount: 0))
+        let newest = min(newest, unsaved ?? newest)
         // Under the follow cache's lock: `update` can't swap the list (and
         // clear the cursor) between the stamp check and this write.
         FollowsCache.shared.ifFollowListUnchanged(pubkey: pubkey, stamp: followListStamp) {

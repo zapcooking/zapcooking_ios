@@ -38,9 +38,12 @@ final class InboxMover {
         var canSign: (Keypair) -> Bool
         /// A signer app may ask the person to approve each request.
         var isRemote: (Keypair) -> Bool
-        /// The list this app is using now. It may never have been published. `createdAt` 0: no date known.
+        /// The list this app is using now. It may never have been published. `createdAt` 0: it isn't
+        /// known to be a checked one, so nothing is decided from it or signed over it.
         /// Only for the active account, so check `isActive` after every wait first. Nil is no list.
         var localList: (_ pubkey: String) -> List?
+        /// They removed every inbox in a version that didn't check lists. Same rule as `localList`.
+        var emptiedBefore: (_ pubkey: String) -> Bool
         var writeRelays: (_ pubkey: String) async -> RelayListRepository.WriteRelayLookup
         /// Where this app has published lists before.
         var listRelays: (_ pubkey: String) -> [String]
@@ -68,6 +71,11 @@ final class InboxMover {
                     guard NostrKey.load()?.pubkey == pubkey else { return nil }
                     RelaySettingsRepository.shared.ensureLoaded(pubkey: pubkey)
                     return RelaySettingsRepository.shared.ownListSnapshot(kind: Nip51Lists.kindDmRelays, pubkey: pubkey)
+                },
+                emptiedBefore: { pubkey in
+                    guard NostrKey.load()?.pubkey == pubkey else { return false }
+                    RelaySettingsRepository.shared.ensureLoaded(pubkey: pubkey)
+                    return RelaySettingsRepository.shared.dmListWasEmptied(pubkey: pubkey)
                 },
                 writeRelays: { await RelayListRepository.shared.lookUpWriteRelays($0) },
                 listRelays: { RelaySettingsRepository.shared.publishTargets(pubkey: $0) },
@@ -143,11 +151,10 @@ final class InboxMover {
     private func checkOnce(_ keypair: Keypair) async -> Bool {
         let pubkey = keypair.pubkey
         // The usual case. Newer lists reach the app through `RelaySettingsRepository.bootstrap`.
-        if let local = env.localList(pubkey), Self.need(of: local.tags, published: true) == .nothing,
+        if let local = env.localList(pubkey), local.createdAt > 0, Self.need(of: local.tags, published: true) == .nothing,
            !Self.relays(in: local.tags).isEmpty { return true }
         guard let read = await readList(pubkey) else { return false }
-        let list = current(read, pubkey)
-        switch Self.need(of: list.tags, published: list.published) {
+        switch current(read, pubkey).need {
         case .nothing:
             if let event = read.event, env.isActive(pubkey) { env.adopt(event) }
             return true
@@ -203,7 +210,7 @@ final class InboxMover {
         // Read just before replacing it: another app may have changed it since the check.
         guard let read = await readList(pubkey) else { return failed(.listUnknown) }
         let list = current(read, pubkey)
-        let need = Self.need(of: list.tags, published: list.published)
+        let need = list.need
         if need == .nothing || need == .newList {
             // It has no closed relay any more, so it isn't ours to change.
             if let event = read.event, env.isActive(pubkey) { env.adopt(event) }
@@ -226,7 +233,8 @@ final class InboxMover {
         var relays: [String]
     }
 
-    /// Their newest list, or none. Nil when that isn't certain: too few relays answered, or
+    /// Their newest list, or none. Nil when that isn't certain: too few relays answered, one of
+    /// them sent only something that isn't genuine, or
     /// this app has a newer list than they have. Also nil when another account is active by now.
     private func readList(_ pubkey: String) async -> Read? {
         let written: [String]
@@ -239,12 +247,13 @@ final class InboxMover {
         let extra = lookupRelays(pubkey).filter { !own.contains($0) }
         let read = await env.reader.read(
             [pubkey], prefix: "inbox-list",
-            filters: [NostrFilter(kinds: [Nip51Lists.kindDmRelays], authors: [pubkey], limit: 1)],
+            filters: [NostrFilter(kinds: [Nip51Lists.kindDmRelays], authors: [pubkey], limit: OwnEventReader.versions)],
             relays: PlannerRelays(own: own, extra: extra),
             item: { $0.kind == Nip51Lists.kindDmRelays && $0.pubkey == pubkey ? pubkey : nil }
         )[pubkey]
         guard let read, read.complete, env.isActive(pubkey) else { return nil }
         let event: NostrEvent? = read.events.reduce(nil) { PlannerLogic.isNewer($1, than: $0) ? $1 : $0 }
+        if event == nil, read.sentBad { return nil }
         if let event, event.createdAt < env.localList(pubkey)?.createdAt ?? 0 { return nil }
         return Read(event: event, relays: own)
     }
@@ -255,11 +264,15 @@ final class InboxMover {
             .filter { !Self.isClosing($0) && !Self.isOurs($0) }
     }
 
-    /// What the account has now: the published list, or when there is none, the one this app is using.
-    private func current(_ read: Read, _ pubkey: String) -> (tags: [[String]], published: Bool) {
-        if let event = read.event { return (event.tags, true) }
-        guard let local = env.localList(pubkey) else { return ([], false) }
-        return (local.tags, local.createdAt > 0)
+    /// What the account has now, and what it needs: the published list, or when there is none, the
+    /// one this app is using. Entries saved without a check are never signed, and what was only
+    /// saved here can't be shown to be theirs, so other inboxes in it are left as they are.
+    private func current(_ read: Read, _ pubkey: String) -> (tags: [[String]], need: Need) {
+        if let event = read.event { return (event.tags, Self.need(of: event.tags, published: true)) }
+        let local = env.localList(pubkey)
+        if let local, local.createdAt > 0 { return (local.tags, Self.need(of: local.tags, published: true)) }
+        let others = Self.relays(in: local?.tags ?? []).filter { !Self.isClosing($0) }
+        return ([], others.isEmpty && !env.emptiedBefore(pubkey) ? .newList : .nothing)
     }
 
     /// Sign and publish `tags` in place of `read`. Nil when it's saved, which takes a relay
@@ -270,9 +283,10 @@ final class InboxMover {
         guard env.isActive(pubkey) else { return .notSigned }
         // Newer than the one it replaces, even if that one is dated ahead.
         let replaced = max(read.event?.createdAt ?? 0, env.localList(pubkey)?.createdAt ?? 0)
+        guard let createdAt = CheckedEvents.date(after: replaced, now: env.now()) else { return .notSigned }
         let event: NostrEvent
         do {
-            event = try await env.sign(keypair, tags, read.event?.content ?? "", max(env.now(), replaced + 1))
+            event = try await env.sign(keypair, tags, read.event?.content ?? "", createdAt)
         } catch {
             // The signer app answered no. Not answering is a different error.
             if case Nip46.NipError.rpcError = error, env.isActive(pubkey) { declined() }

@@ -84,7 +84,8 @@ import Testing
     }
 
     func makeRig(pubkey: String = String(repeating: "c", count: 64), rules: Rules = Rules(),
-                 store: Store = Store(), retry: [Duration] = [.milliseconds(30)]) -> Rig {
+                 store: Store = Store(), retry: [Duration] = [.milliseconds(30)],
+                 center: NotificationCenter = NotificationCenter()) -> Rig {
         let transport = FakeGroupTransport()
         let clientCenter = NotificationCenter()
         let client = FreshRelayClient(
@@ -92,7 +93,6 @@ import Testing
             notificationCenter: clientCenter,
             foregroundNotification: Notification.Name("FreshFeedViewModelTests.fg")
         )
-        let center = NotificationCenter()
         let vm = FreshFeedViewModel(
             pubkey: pubkey, client: client, now: { Self.now },
             rules: { rules.snapshot },
@@ -914,10 +914,10 @@ import Testing
         _ = try await start(rig, page: [keep, gone])
         #expect(await eventually { rig.vm.posts.map(\.id) == [keep.id, mine.id] })
 
-        // The user deletes their own post (DeletionSender records it, then
-        // posts .eventDeletionRecorded).
+        // The user deletes their own post (DeletionTracker keeps the request,
+        // then posts .eventDeletionRecorded).
         deleted.ids.insert(mine.id)
-        rig.center.post(name: .eventDeletionRecorded, object: nil, userInfo: ["eventIds": [mine.id]])
+        rig.center.post(name: .eventDeletionRecorded, object: nil, userInfo: ["requests": [me.pubkey: Set([mine.id])]])
         #expect(await eventually { rig.vm.posts.map(\.id) == [keep.id] })
     }
 
@@ -935,7 +935,7 @@ import Testing
         #expect(rig.vm.newPostsCount == 0)
     }
 
-    @Test("DeletionSender announces a recorded deletion with the target ids")
+    @Test("the name of the notification for a deletion")
     func deletionAnnouncementName() {
         #expect(Notification.Name.eventDeletionRecorded.rawValue == "WispEventDeletionRecorded")
     }

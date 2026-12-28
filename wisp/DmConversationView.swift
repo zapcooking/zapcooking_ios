@@ -166,6 +166,7 @@ struct DmConversationView: View {
                             senderProfile: profiles[msg.senderPubkey],
                             parent: parent,
                             parentName: parent.map { displayName(for: $0.senderPubkey) },
+                            missed: (msg.unsent?.missed ?? []).map { displayName(for: $0) },
                             localPreview: viewModel.localPreview(for: msg),
                             onReply: { viewModel.beginReply(to: msg) },
                             onReact: { picked in Task { await viewModel.react(to: msg, picked: picked) } },
@@ -287,6 +288,8 @@ struct DmMessageBubbleView: View {
     let senderProfile: ProfileData?
     let parent: DmMessage?
     let parentName: String?
+    /// Who doesn't have our message.
+    let missed: [String]
     /// Local media preview for an in-flight (`.sending`/`.failed`) file message,
     /// shown until the Blossom upload finishes and `fileMetadata` is reconciled in.
     let localPreview: DmConversationViewModel.LocalOutgoingMedia?
@@ -389,19 +392,24 @@ struct DmMessageBubbleView: View {
                     .foregroundStyle(.secondary)
                     .padding(.trailing, 2)
             case .failed:
-                Button(action: onRetry) {
-                    HStack(spacing: 3) {
-                        Image(systemName: "exclamationmark.circle.fill")
-                        Text("Not delivered — tap to retry")
-                    }
-                    .font(.caption2)
-                    .foregroundStyle(.red)
-                }
-                .buttonStyle(.plain)
+                retryLine(PrivateDelivery.notDelivered)
             case .sent:
-                EmptyView()
+                if !missed.isEmpty { retryLine(PrivateDelivery.notDelivered(to: missed)) }
             }
         }
+    }
+
+    private func retryLine(_ text: String) -> some View {
+        Button(action: onRetry) {
+            HStack(alignment: .firstTextBaseline, spacing: 3) {
+                Image(systemName: "exclamationmark.circle.fill")
+                Text(text).multilineTextAlignment(.trailing)
+            }
+            .font(.caption2)
+            .foregroundStyle(.red)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 
     private func quotedParent(_ parent: DmMessage) -> some View {

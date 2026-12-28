@@ -24,6 +24,7 @@ struct NoteListEditorView: View {
                 VStack(alignment: .leading, spacing: 16) {
                     headerCard(list)
                     notesSection(list)
+                        .disabled(repo.changes.isChanging(dTag))
                     Spacer(minLength: 24)
                 }
                 .padding(.horizontal, 16)
@@ -36,6 +37,7 @@ struct NoteListEditorView: View {
         .navigationTitle(list?.name ?? "List")
         .navigationBarTitleDisplayMode(.inline)
         .listEditRefusalAlert($refusal)
+        .listOverruledAlert(repo.changes)
         .task {
             await loadEvents()
         }
@@ -61,8 +63,10 @@ struct NoteListEditorView: View {
                 Text("\(list.allNotes.count) note\(list.allNotes.count == 1 ? "" : "s")")
                     .font(.caption)
                     .foregroundStyle(.secondary)
+                ListWaitingLine(changes: repo.changes, dTag: dTag)
             }
             Spacer()
+            if repo.changes.isChanging(dTag) { ProgressView() }
             if let onViewFeed {
                 Button {
                     onViewFeed(list)
@@ -136,6 +140,8 @@ struct NoteListEditorView: View {
                         .foregroundStyle(isPrivate ? Color.wispPrimary : .secondary)
                 }
                 .buttonStyle(.plain)
+                // A private reply can be taken out of the public part, never put in it.
+                .disabled(isPrivate && PrivateInteractionStore.shared.contains(id))
 
                 Spacer()
 
@@ -203,13 +209,7 @@ struct NoteListEditorView: View {
                     filter: NostrFilter(kinds: [0], authors: batch),
                     timeout: 8
                 )
-                var bestByAuthor: [String: NostrEvent] = [:]
-                for event in results where event.kind == 0 {
-                    if let existing = bestByAuthor[event.pubkey],
-                       event.createdAt <= existing.createdAt { continue }
-                    bestByAuthor[event.pubkey] = event
-                }
-                for (_, event) in bestByAuthor {
+                for (_, event) in CheckedEvents.newestByAuthor(results, kind: 0) {
                     if let profile = profileRepo.updateFromEvent(event) {
                         byAuthor[event.pubkey] = profile
                     }

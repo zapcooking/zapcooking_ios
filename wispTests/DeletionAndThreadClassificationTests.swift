@@ -11,10 +11,11 @@ import Testing
 @MainActor
 struct DeletionAndThreadClassificationTests {
 
-    private let me = String(repeating: "1", count: 64)
-    private let alice = String(repeating: "a", count: 64)
-    private let bob = String(repeating: "b", count: 64)
-    private let stranger = String(repeating: "f", count: 64)
+    private let keys = [TestSigner(), TestSigner(), TestSigner(), TestSigner()]
+    private var me: String { keys[0].pubkey }
+    private var alice: String { keys[1].pubkey }
+    private var bob: String { keys[2].pubkey }
+    private var stranger: String { keys[3].pubkey }
 
     private let noteId = String(repeating: "2", count: 64)
     private let replyId = String(repeating: "3", count: 64)
@@ -34,7 +35,14 @@ struct DeletionAndThreadClassificationTests {
         content: String = "hello",
         createdAt: Int = 1_700_000_000
     ) -> NostrEvent {
-        NostrEvent(
+        // Deletion requests need a real signature, a stranger's too: without one they
+        // would be ignored for that and not for who signed them.
+        if kind == Nip09.kindDeletion {
+            let signer = keys.first { $0.pubkey == pubkey }
+            #expect(signer != nil, "no key for the signer of a deletion request")
+            return (signer ?? TestSigner()).event(kind, tags: tags, content: content, at: createdAt)
+        }
+        return NostrEvent(
             id: id,
             pubkey: pubkey,
             kind: kind,
@@ -107,6 +115,23 @@ struct DeletionAndThreadClassificationTests {
         vm.reapplyWotFilter()
         #expect(vm.focal?.isDeleted == true)
         #expect(vm.focal?.isWotHidden == false)
+    }
+
+    @Test func aRepostOfADeletedPostIsDropped_exceptWhereDeletionIsCheckedApart() {
+        DeletionTracker.shared.clear()
+        SafetyFilter.shared.install(.empty)
+        defer { DeletionTracker.shared.clear() }
+        // The member's own post and someone else's, both reposted by bob.
+        for author in [keys[0], keys[1]] {
+            let post = author.event(content: "retracted")
+            let repost = keys[2].event(6, tags: [["e", post.id], ["p", post.pubkey]], content: post.toJSON())
+            DeletionTracker.shared.ingest(keys[3].event(Nip09.kindDeletion, tags: [["e", post.id], ["e", repost.id]]))
+            #expect(SafetyFilter.shared.dropReason(event: repost, context: .feed) == nil)
+            DeletionTracker.shared.ingest(author.event(Nip09.kindDeletion, tags: [["e", post.id]]))
+            #expect(SafetyFilter.shared.dropReason(event: repost, context: .feed) == .deleted)
+            #expect(SafetyFilter.shared.dropReason(event: repost, context: .feed, checksDeletion: false) == nil)
+            #expect(!SafetyFilter.shared.wotHides(repost))
+        }
     }
 
     @Test func deletedNoteFromUnqualifiedAuthorStillShowsDeletedNotWotHidden() {
@@ -267,7 +292,7 @@ struct DeletionAndThreadClassificationTests {
         let root = makeEvent(id: uniqueId(), pubkey: bob, content: "root")
         let reply = makeEvent(id: uniqueId(), pubkey: spammer, tags: [["e", root.id, "", "root"]], content: "spam")
         // A second key names the reply in a kind-5, with no author hint.
-        let forged = makeEvent(id: uniqueId(), kind: 5, pubkey: uniqueId(), tags: [["e", reply.id]])
+        let forged = makeEvent(id: uniqueId(), kind: 5, pubkey: stranger, tags: [["e", reply.id]])
 
         DeletionTracker.shared.clear()
         SafetyFilter.shared.install(SafetyFilterSnapshot(
@@ -348,7 +373,7 @@ struct DeletionAndThreadClassificationTests {
         let author = uniqueId()
         let root = makeEvent(id: uniqueId(), pubkey: bob, content: "root")
         let reply = makeEvent(id: uniqueId(), pubkey: author, tags: [["e", root.id, "", "root"]], content: "cached")
-        if isPrivate { PrivateInteractionStore.shared.markPrivate(reply.id) }
+        if isPrivate { PrivateInteractionStore.shared.markPrivate(reply.id, for: me) }
 
         DeletionTracker.shared.clear()
         SafetyFilter.shared.install(SafetyFilterSnapshot(

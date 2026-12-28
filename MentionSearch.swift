@@ -133,7 +133,7 @@ enum MentionSearch {
         // collapse to one row.
         var seen = Set<String>()
         var scored: [(MentionCandidate, Int)] = []
-        for event in events where event.kind == 0 {
+        for event in SearchViewModel.verifiedKind0Results(events) {
             let pk = canonicalPubkey(event.pubkey)
             if existing.contains(pk) || !seen.insert(pk).inserted { continue }
             let p = repo.updateFromEvent(event) ?? repo.get(pk)

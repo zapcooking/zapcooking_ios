@@ -95,6 +95,7 @@ struct InvoiceZapInsteadTests {
         #expect(InvoiceZapInstead.isDefinitive(.noLightningAddress))
         #expect(InvoiceZapInstead.isDefinitive(.nostrZapsNotSupported))
         #expect(InvoiceZapInstead.isDefinitive(.amountOutOfRange(minSats: 1, maxSats: 2)))
+        #expect(!InvoiceZapInstead.isDefinitive(.profileNotLoaded))
         #expect(!InvoiceZapInstead.isDefinitive(.lnurlUnreachable))
         #expect(!InvoiceZapInstead.isDefinitive(.invoiceFetchFailed))
         #expect(!InvoiceZapInstead.isDefinitive(.noWallet))

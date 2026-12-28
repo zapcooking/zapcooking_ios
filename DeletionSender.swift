@@ -9,52 +9,53 @@ import SwiftUI
 /// outbox sees the deletion) and any relays we've actually seen the original event on
 /// (so those relays can drop their copy).
 extension Notification.Name {
-    /// Posted by `DeletionSender` after the user's kind 5 is published and
-    /// recorded in `DeletionTracker`. `userInfo["eventIds"]` names the posts and
-    /// `userInfo["author"]` who asked. Lists drop them at once, see `DeletedPosts`.
+    /// Posted by `DeletionTracker` for every deletion request it takes in: the member's own, once
+    /// a relay has it, and other people's. Lists drop the posts, see `DeletedPosts`.
     nonisolated static let eventDeletionRecorded = Notification.Name("WispEventDeletionRecorded")
 }
 
-/// Tells a list which posts to drop once a relay has taken their deletion, for as long as the
+/// Tells a list which posts to drop when the app hears of their deletion, for as long as the
 /// list keeps this. Only the author's own request counts, also for the post inside a repost.
 nonisolated final class DeletedPosts {
     private let observer: NSObjectProtocol
 
     init(_ drop: @escaping @MainActor @Sendable (_ isDeleted: (NostrEvent) -> Bool) -> Void) {
         observer = NotificationCenter.default.addObserver(forName: .eventDeletionRecorded, object: nil, queue: .main) { note in
-            let ids = Set(note.userInfo?["eventIds"] as? [String] ?? [])
-            guard !ids.isEmpty, let author = note.userInfo?["author"] as? String else { return }
-            MainActor.assumeIsolated {
-                drop { FeedViewModel.matchesDeletion(feedEvent: $0, deletedIds: ids, deletionAuthor: author) }
-            }
+            let requests = Self.requests(in: note)
+            guard !requests.isEmpty else { return }
+            MainActor.assumeIsolated { drop { Self.names($0, in: requests) } }
         }
+    }
+
+    /// Who asked, and for which posts.
+    static func requests(in note: Notification) -> [String: Set<String>] {
+        note.userInfo?["requests"] as? [String: Set<String>] ?? [:]
+    }
+
+    /// Whether the author of `event`, or of the post inside it, asked to delete that post.
+    static func names(_ event: NostrEvent, in requests: [String: Set<String>]) -> Bool {
+        if requests[event.pubkey]?.contains(event.id) == true { return true }
+        guard event.kind == 6, let post = RepostedPost.reference(in: event), let author = post.pubkey else { return false }
+        return requests[author]?.contains(post.id) == true
     }
 
     deinit { NotificationCenter.default.removeObserver(observer) }
 
     /// Whether its author has deleted it, or the post inside it. For every load: a relay or this
     /// phone may still have a copy.
-    static func wasDeleted(_ event: NostrEvent) -> Bool {
-        if DeletionTracker.shared.isDeleted(eventId: event.id, author: event.pubkey) { return true }
-        guard event.kind == 6 else { return false }
-        let inner = FeedViewModel.repostInnerIdentity(event)
-        guard let id = inner.id else { return false }
-        return DeletionTracker.shared.isDeleted(eventId: id, author: inner.pubkey)
-    }
+    static func wasDeleted(_ event: NostrEvent) -> Bool { DeletionTracker.shared.isDeleted(event) }
 }
 
 @MainActor
 @Observable
 final class DeletionSender {
-    /// Remembers a request that a relay has taken, and tells the screens that show the posts.
+    /// Remembers a request that a relay has taken. `DeletionTracker` tells the screens.
     ///
     /// A quoted-note card elsewhere in the app should read "deleted by its author"
     /// immediately, not after some relay happens to answer a kind-5 query.
     static func record(_ deletion: NostrEvent) async {
         DeletionTracker.shared.ingest(deletion)
         await EventPersistQueue.shared.enqueue(deletion)
-        let ids = deletion.tags.filter { $0.count >= 2 && $0[0] == "e" }.map { $0[1] }
-        NotificationCenter.default.post(name: .eventDeletionRecorded, object: nil, userInfo: ["eventIds": ids, "author": deletion.pubkey])
     }
 
     static let shared = DeletionSender()
@@ -94,9 +95,27 @@ final class DeletionSender {
         case publishFailed
     }
 
+    /// A private reply or reaction is deleted on this phone only. A deletion request is public
+    /// and would tell everyone the id of something they can't see. `DeletionTracker` keeps it, so
+    /// the gift wrap doesn't bring the post back at the next start.
+    private func deleteOnThisPhone(_ eventId: String, pubkey: String) async {
+        let store = PrivateInteractionStore.shared
+        // Keeps the mark, now that the saved post won't show it any more.
+        store.markPrivate(eventId, for: pubkey)
+        DeletionTracker.shared.deleteOnThisPhone(eventId, by: pubkey)
+        await DeletionTracker.shared.save()
+        // The post may still be waiting to be saved.
+        await EventPersistQueue.shared.flush()
+        await EventStore.shared.remove(id: eventId)
+    }
+
     /// Publish a kind-5 referencing `eventId` without requiring a full `NostrEvent` object.
     /// Used by undo flows (reaction undo, repost undo) where we track only the event id.
     func deleteById(_ eventId: String, kind: Int, keypair: Keypair, reason: String = "") async throws {
+        if await PrivateInteractionStore.shared.isPrivate(eventId) {
+            return await deleteOnThisPhone(eventId, pubkey: keypair.pubkey)
+        }
+
         var tags = Nip09.deletionTagsForEvent(id: eventId, kind: kind)
         if let clientTag = NostrEvent.clientTagIfEnabled() {
             tags.append(clientTag)
@@ -137,6 +156,11 @@ final class DeletionSender {
     @discardableResult
     func delete(_ targetEvent: NostrEvent, keypair: Keypair, reason: String = "") async throws -> Bool {
         guard targetEvent.pubkey == keypair.pubkey else { throw SendError.notAuthor }
+        // Before the signature check: a private post has no signature, and nothing is sent for it.
+        if await PrivateInteractionStore.shared.isPrivate(targetEvent.id) {
+            await deleteOnThisPhone(targetEvent.id, pubkey: keypair.pubkey)
+            return true
+        }
         guard targetEvent.hasValidSignature() else { throw SendError.unchecked }
         guard begin(targetEvent) else { return false }
         defer { end(targetEvent) }

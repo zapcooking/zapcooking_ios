@@ -280,7 +280,7 @@ extension NostrEvent {
     /// uncached on every access: per-event in the feed's profile hydrate, in
     /// `MissingProfileWatcher.observe`, in the in-session block sweep, in thread
     /// rebuilds, and worst of all on every 120 s `sweep()` over the whole
-    /// ~800-event feed window. Mirrors `FeedViewModel.repostRefCache`.
+    /// ~800-event feed window. Mirrors the cache in `RepostedPost`.
     private static let referencedAuthorPubkeysCache: NSCache<NSString, AuthorPubkeysBox> = {
         let cache = NSCache<NSString, AuthorPubkeysBox>()
         cache.countLimit = 4_000

@@ -10,6 +10,8 @@ struct RelaySettingsView: View {
     @State private var tab: Tab = .general
     @State private var newUrl: String = ""
     @State private var inputError: String?
+    /// What was added last, to give back if it couldn't be saved.
+    @State private var addedUrl = ""
     @State private var toast: String?
     @State private var toastTask: Task<Void, Never>?
     @State private var syncing = false
@@ -161,6 +163,11 @@ struct RelaySettingsView: View {
         .navigationTitle("Relays")
         .navigationBarTitleDisplayMode(.inline)
         .overlay(alignment: .bottom) { toastView }
+        .onChange(of: repo.changeFailures) {
+            if newUrl.isEmpty { newUrl = addedUrl }
+            inputError = "We couldn't load your current relay list, so nothing was changed. Check your connection and try again."
+        }
+        .onChange(of: tab) { addedUrl = "" }
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Button("Done") { dismiss() }
@@ -194,10 +201,12 @@ struct RelaySettingsView: View {
                 }
                 .disabled(newUrl.trimmingCharacters(in: .whitespaces).isEmpty)
             }
+            if repo.waitingChanges > 0 { ProgressView().controlSize(.small) }
             if let inputError {
                 Text(inputError)
                     .font(.system(size: 12))
                     .foregroundStyle(.red)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
     }
@@ -216,8 +225,8 @@ struct RelaySettingsView: View {
 
             if tab == .general,
                let relay = repo.generalRelays.first(where: { $0.url == url }) {
-                chip(label: "read", on: relay.read) { repo.toggleGeneralRead(url, keypair: keypair) }
-                chip(label: "write", on: relay.write) { repo.toggleGeneralWrite(url, keypair: keypair) }
+                chip(label: "read", on: relay.read) { startChange(); repo.toggleGeneralRead(url, keypair: keypair) }
+                chip(label: "write", on: relay.write) { startChange(); repo.toggleGeneralWrite(url, keypair: keypair) }
             }
         }
         .padding(.horizontal, 14)
@@ -281,16 +290,18 @@ struct RelaySettingsView: View {
             return
         }
         inputError = nil
+        addedUrl = trimmed
+        newUrl = ""
         switch tab {
         case .general: repo.addGeneralRelay(trimmed, keypair: keypair)
         case .dm:      repo.addDmRelay(trimmed, keypair: keypair)
         case .search:  repo.addSearchRelay(trimmed, keypair: keypair)
         case .blocked: repo.addBlockedRelay(trimmed, keypair: keypair)
         }
-        newUrl = ""
     }
 
     private func deleteCurrent(url: String) {
+        startChange()
         switch tab {
         case .general: repo.removeGeneralRelay(url, keypair: keypair)
         case .dm:      repo.removeDmRelay(url, keypair: keypair)
@@ -299,7 +310,14 @@ struct RelaySettingsView: View {
         }
     }
 
+    /// A change other than adding a relay.
+    private func startChange() {
+        inputError = nil
+        addedUrl = ""
+    }
+
     private func broadcastCurrent() {
+        startChange()
         switch tab {
         case .general: repo.broadcastGeneral(keypair: keypair)
         case .dm:      repo.broadcastDm(keypair: keypair)

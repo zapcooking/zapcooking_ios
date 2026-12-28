@@ -1,7 +1,8 @@
 import Foundation
 
-/// Build + send a private reply: kind-1 rumor wrapped in two kind-1059 gift wraps
-/// (one to the parent author, one to self) and routed through both sides'
+/// Build + send a private reply: kind-1 rumor, also when it answers a comment, wrapped in two kind-1059 gift wraps
+/// (one to the parent author, or on the member's own private reply to the person that one went
+/// to, and one to self) and routed through both sides'
 /// kind-10050 DM relays. No public kind-1 is ever published. The returned
 /// synthetic `NostrEvent` carries the rumor id + tags so the caller can use it
 /// as the optimistic UI seed.
@@ -12,6 +13,8 @@ import Foundation
 @MainActor
 enum PrivateReplyPublisher {
     enum SendError: Swift.Error {
+        /// It answers a private reply of the member's own, and whom that one went to isn't certain.
+        case noCertainRecipient
         /// Recipient has no kind-10050 inbox and no NIP-65 read relays. We
         /// refuse to fall back to public infrastructure — the user opted in
         /// to private, and silently leaking the wrap to a default relay would
@@ -21,9 +24,11 @@ enum PrivateReplyPublisher {
         /// self-copy to. The self-copy is what lets the sender's other devices
         /// (or a reinstall) see what they sent privately.
         case noOwnRelays
+        /// The account holds no key that can sign.
+        case cannotSign
         case wrapFailed(Swift.Error)
-        /// All relays rejected or timed out on both the recipient wrap and
-        /// the self-copy. Carries the relay counts for diagnostic messaging.
+        /// None of the recipient's relays confirmed the wrap, or looking them up failed. The self-copy isn't sent then,
+        /// so `ownTried` is 0. Carries the relay counts for diagnostic messaging.
         case publishFailed(recipientTried: Int, ownTried: Int)
     }
 
@@ -37,12 +42,31 @@ enum PrivateReplyPublisher {
         parent: NostrEvent,
         root: NostrEvent? = nil,
         content: String,
-        extraTags: [[String]] = []
+        extraTags: [[String]] = [],
+        logins: RelayLogins = .shared
     ) async throws -> NostrEvent {
+        guard Signer.canSign(keypair) else { throw SendError.cannotSign }
+
+        // 0. Whom it is for: the author of the answered post. The member's own private reply went
+        //    to somebody else, and its answer goes to that person too.
+        var recipient = parent.pubkey
+        // An unsigned one counts too: a public post always has its signature here.
+        var isOwnPrivate = recipient == keypair.pubkey && parent.sig.isEmpty
+        if recipient == keypair.pubkey, !isOwnPrivate { isOwnPrivate = await PrivateInteractionStore.shared.isPrivate(parent.id) }
+        if isOwnPrivate {
+            guard let other = await PrivateReactionPublisher.otherPerson(parent, for: keypair.pubkey) else {
+                throw SendError.noCertainRecipient
+            }
+            recipient = other
+        }
+
         // 1. Resolve recipient's relays first — fail fast if there's no path
         //    before we burn CPU on encrypt + PoW. The hierarchy is kind-10050 →
         //    kind-10002 inbox → fail; no fallback to write relays.
-        let recipientRelays = await PeerRelayResolver.resolveDmTargets(pubkey: parent.pubkey)
+        let addresses = await PrivateDelivery.addresses(of: [recipient])
+        guard let recipientRelays = addresses.relays[recipient] else {
+            throw SendError.publishFailed(recipientTried: 0, ownTried: 0)
+        }
         guard !recipientRelays.isEmpty else { throw SendError.noRecipientRelays }
 
         // 2. Own relays for the self-copy. Prefer kind-10050 (NIP-17 DM relays);
@@ -53,8 +77,7 @@ enum PrivateReplyPublisher {
         //    users without an explicit kind-10050 list can still send private
         //    replies. The wrap content is still encrypted; only the existence
         //    of the kind-1059 is visible.
-        RelaySettingsRepository.shared.ensureLoaded(pubkey: keypair.pubkey)
-        var ownRelays = RelaySettingsRepository.shared.dmRelays
+        var ownRelays = await PeerRelayResolver.ownMessageRelays(of: keypair.pubkey, isActive: logins.isActive(keypair.pubkey))
         if ownRelays.isEmpty {
             ownRelays = await RelayListRepository.shared.getWriteRelays(keypair.pubkey)
             if let board = RelayScoreBoard.load(pubkey: keypair.pubkey) {
@@ -70,29 +93,11 @@ enum PrivateReplyPublisher {
         //    have locally, keeping the private chain coherent across devices.
         let rumorCreatedAt = NostrClock.now()
 
-        // 4. Build canonical reply tags with validated public relay hints. NIP-10
-        //    for an ordinary note; NIP-22 when the parent is a comment, since
-        //    answering a comment with NIP-10 threading detaches the reply from
-        //    its root scope. Either set already includes `["p", parent.pubkey]`.
-        let hints = await RelayHintResolver.resolveReplyHints(parent: parent, root: root)
-        let rumorKind: Int
-        var tags: [[String]]
-        if let commentTags = Nip22.buildReplyTags(
-            to: parent,
-            relayHint: hints.parentHint,
-            rootRelayHint: hints.rootHint
-        ) {
-            rumorKind = Nip22.kindComment
-            tags = commentTags
-        } else {
-            rumorKind = 1
-            tags = Nip10.buildReplyTags(
-                replyTo: parent,
-                relayHint: hints.parentHint,
-                root: root,
-                rootRelayHint: hints.rootHint
-            )
-        }
+        // 4. Build canonical reply tags with validated public relay hints.
+        let hints = await RelayHintResolver.resolveReplyHints(parent: Nip22.asComment(parent) ?? parent, root: root)
+        var tags = replyTags(to: parent, root: root, relayHint: hints.parentHint, rootRelayHint: hints.rootHint)
+        // Their app only tells them about a reply that names them.
+        if !tags.contains(where: { $0.count >= 2 && $0[0] == "p" && $0[1] == recipient }) { tags.append(["p", recipient]) }
         for tag in extraTags {
             if !tags.contains(where: { $0 == tag }) {
                 tags.append(tag)
@@ -104,7 +109,7 @@ enum PrivateReplyPublisher {
         //    reply set — no duplicate p-tags, no per-recipient drift.
         let rumor = Nip17.buildRumorRaw(
             senderPubkey: keypair.pubkey,
-            kind: rumorKind,
+            kind: 1,
             tags: tags,
             content: content,
             createdAt: rumorCreatedAt
@@ -118,7 +123,7 @@ enum PrivateReplyPublisher {
         do {
             recipientWrap = try await Nip17.wrapRumorWithSigner(
                 keypair: keypair,
-                recipientPubkey: parent.pubkey,
+                recipientPubkey: recipient,
                 rumor: rumor
             )
             selfWrap = try await Nip17.wrapRumorWithSigner(
@@ -130,19 +135,11 @@ enum PrivateReplyPublisher {
             throw SendError.wrapFailed(error)
         }
 
-        // 7. Publish in parallel — recipient wrap to recipient relays, self-copy
-        //    to own relays. We require *some* successful publish, not all four
-        //    of (recipient_relay_count * 2) — a single accepted wrap is enough
-        //    for the rumor to propagate via relay-to-relay replication.
-        async let acceptedRecipient = RelayPool.publish(
-            event: recipientWrap, to: recipientRelays, timeout: 8, account: .sender(keypair.pubkey)
-        )
-        async let acceptedSelf = RelayPool.publish(
-            event: selfWrap, to: ownRelays, timeout: 8, account: .sender(keypair.pubkey)
-        )
-        let (recipientAccepted, selfAccepted) = await (acceptedRecipient, acceptedSelf)
-        guard !recipientAccepted.isEmpty || !selfAccepted.isEmpty else {
-            throw SendError.publishFailed(recipientTried: recipientRelays.count, ownTried: ownRelays.count)
+        // 7. The recipient's wrap first: nobody else can read it, so one of the recipient's relays
+        //    must accept it. The self-copy goes out only after that (10.), so trying again leaves
+        //    no second copy. If only the self-copy fails, the reply is still sent.
+        guard await !PrivateDelivery.deliver([recipient: recipientWrap], to: addresses, from: keypair.pubkey).isEmpty else {
+            throw SendError.publishFailed(recipientTried: recipientRelays.count, ownTried: 0)
         }
 
         // 8. Synthesize a NostrEvent for the local UI. Sig is empty — this is
@@ -161,8 +158,9 @@ enum PrivateReplyPublisher {
         // 9. Mark private + persist + broadcast for any open thread observers.
         //    Order: mark first so EventStore.seedCache excludes the synthetic on
         //    a concurrent feed refresh.
-        PrivateInteractionStore.shared.markPrivate(rumor.id)
+        PrivateInteractionStore.shared.markPrivate(rumor.id, for: keypair.pubkey)
         await EventPersistQueue.shared.enqueue(synthetic)
+        await EventPersistQueue.shared.flush()
         // Pre-seed the gift-wrap dedup so the relay echo of our self-wrap (which
         // we'll receive back through MessagesViewModel's kind-1059 subscription)
         // doesn't double-ingest the same rumor. Both wraps go into the dedup —
@@ -177,14 +175,31 @@ enum PrivateReplyPublisher {
         // (their author/kind/sig signature isn't a real signed kind-1 on
         // any relay), so this is the only way the user ever sees zaps,
         // reactions, or sub-replies on a private reply they sent.
-        NotificationRepository.shared.selfEventIds.insert(rumor.id)
-        NotificationRepository.shared.persistSelfEventIds()
+        // Does nothing when the answer is from an account that isn't active.
+        NotificationRepository.shared.learnSelfEvent(id: rumor.id, createdAt: rumor.createdAt, owner: keypair.pubkey)
         NotificationCenter.default.post(
             name: .nostrEventPublished,
             object: nil,
             userInfo: ["event": synthetic, "isPrivate": true]
         )
 
+        // 10. The self-copy last. It can take a while, and the reply is already sent and saved, so
+        //     closing the app now loses nothing.
+        _ = await PrivateDelivery.send(
+            [PrivateDelivery.Copy(recipient: keypair.pubkey, wrap: selfWrap, relays: ownRelays)], from: keypair.pubkey
+        )
+
         return synthetic
+    }
+
+    /// The tags that say what a private reply answers. It is a note (kind 1), also under a comment:
+    /// apps show a private note there, and don't show a private comment.
+    static func replyTags(
+        to parent: NostrEvent, root: NostrEvent?, relayHint: String = "", rootRelayHint: String? = nil
+    ) -> [[String]] {
+        if let comment = Nip22.asComment(parent) {
+            return Nip22.buildNoteReplyTags(to: comment, relayHint: relayHint, rootRelayHint: rootRelayHint)
+        }
+        return Nip10.buildReplyTags(replyTo: parent, relayHint: relayHint, root: root, rootRelayHint: rootRelayHint)
     }
 }

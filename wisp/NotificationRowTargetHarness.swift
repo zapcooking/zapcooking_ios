@@ -136,7 +136,7 @@ struct NotificationRowTargetHarness: View {
     }
 
     private static func seedProfile(pubkey: String, json: String) {
-        ProfileRepository.shared.updateFromEvent(NostrEvent(
+        ProfileRepository.shared.showUnsigned(NostrEvent(
             id: "harness-target-kind0-\(pubkey.prefix(8))", pubkey: pubkey, kind: 0,
             createdAt: Int(Date().timeIntervalSince1970), tags: [], content: json, sig: ""
         ))

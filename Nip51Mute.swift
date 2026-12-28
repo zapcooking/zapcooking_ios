@@ -11,10 +11,21 @@ nonisolated enum Nip51Mute {
 
     static let kindMuteList = 10000
 
-    struct Lists: Sendable, Equatable {
+    struct Lists: Sendable, Equatable, Codable {
         var pubkeys: Set<String> = []
         var words: Set<String> = []
         var threads: Set<String> = []
+
+        func union(_ other: Lists) -> Lists {
+            Lists(pubkeys: pubkeys.union(other.pubkeys), words: words.union(other.words), threads: threads.union(other.threads))
+        }
+
+        func subtracting(_ other: Lists) -> Lists {
+            Lists(
+                pubkeys: pubkeys.subtracting(other.pubkeys), words: words.subtracting(other.words),
+                threads: threads.subtracting(other.threads)
+            )
+        }
 
         static let empty = Lists()
     }

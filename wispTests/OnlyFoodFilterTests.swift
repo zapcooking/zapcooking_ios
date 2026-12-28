@@ -49,7 +49,9 @@ struct OnlyFoodFilterTests {
                 if qualified.contains(pk) { return false }
                 if foodSeed.contains(pk) { return false }
                 return true
-            }
+            },
+            // The made-up copies here aren't signed; RepostedPostTests covers that.
+            repostedCopy: { NostrEvent.fromJSON($0.content) }
         )
     }
 

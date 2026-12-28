@@ -512,8 +512,9 @@ private struct PlannerMealRow: View {
         .modifier(SpokenButton(isOn: canEdit, action: onTap))
         .accessibilityIdentifier("planner-\(day.rawValue)-\(meal.rawValue)")
         .task(id: address) {
-            guard let address, shown == nil else { return }
-            found = await PlannerRecipe.find(address, in: recipes)
+            guard let address else { return }
+            if shown == nil { found = await PlannerRecipe.find(address, in: recipes) }
+            await PlannerRecipe.keepOnPhone(address, in: recipes)
         }
     }
 

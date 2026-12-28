@@ -266,6 +266,9 @@ final class FeedViewModel {
             Task { await EventPersistQueue.shared.enqueue(events) }
         }
 
+        /// The account's own deletion requests, which it may have sent from another device.
+        var queryOwnDeletions: @MainActor (_ pubkey: String) async -> [NostrEvent] = { _ in [] }
+
         static var live: StartupServices {
             StartupServices(
                 startLiveDiscovery: { FeedViewModel.startLiveDiscovery(pubkey: $0) },
@@ -280,12 +283,21 @@ final class FeedViewModel {
                     RelayPool.subscribe(queries: queries, id: id, observer: observer)
                 },
                 ensureProfiles: { await ProfileRepository.shared.ensure($0) },
-                observeMissingProfiles: { MissingProfileWatcher.shared.observe($0) }
+                observeMissingProfiles: { MissingProfileWatcher.shared.observe($0) },
+                queryOwnDeletions: { pubkey in
+                    let own = await RelayListRepository.shared.getWriteRelays(pubkey)
+                    return await RelayPool.query(
+                        relays: own.isEmpty ? RelayDefaults.fallbacks : own,
+                        filter: NostrFilter(kinds: [Nip09.kindDeletion], authors: [pubkey], limit: 500),
+                        timeout: 6, waitForAllRelays: true
+                    )
+                }
             )
         }
     }
 
     @ObservationIgnored private let services: StartupServices
+    @ObservationIgnored private var deletedPosts: DeletedPosts?
 
     /// `services` defaults to `.live`; the default is resolved here rather
     /// than in the parameter list because default arguments evaluate in a
@@ -305,20 +317,9 @@ final class FeedViewModel {
         observeDeletions()
     }
 
-    /// Listen for `.eventDeletionRecorded` (published by `DeletionSender` after
-    /// the active user retracts one of their own notes) and evict matching
-    /// notes and reposts from the in-memory feed immediately.
+    /// Drops posts as soon as the app hears of their deletion, on this screen or another.
     private func observeDeletions() {
-        NotificationCenter.default.addObserver(
-            forName: .eventDeletionRecorded, object: nil, queue: .main
-        ) { [weak self] note in
-            let eventIds = Set(note.userInfo?["eventIds"] as? [String] ?? [])
-            guard !eventIds.isEmpty, let author = note.userInfo?["author"] as? String else { return }
-            MainActor.assumeIsolated {
-                guard let self else { return }
-                self.evictDeleted(ids: eventIds, author: author)
-            }
-        }
+        deletedPosts = DeletedPosts { [weak self] isDeleted in self?.evict(isDeleted) }
     }
 
     /// Ingest a live NIP-09 kind-5 deletion event, persist it so strict
@@ -327,18 +328,17 @@ final class FeedViewModel {
     /// visible feed and pending live buffer.
     @MainActor
     func applyDeletionEvent(_ deletionEvent: NostrEvent) {
-        guard deletionEvent.kind == Nip09.kindDeletion else { return }
-        DeletionTracker.shared.ingest(deletionEvent)
+        guard DeletionTracker.shared.ingest(deletionEvent) else { return }
         Task { await EventPersistQueue.shared.enqueue(deletionEvent) }
         let targetIds = Set(Nip09.deletedEventIds(deletionEvent))
         guard !targetIds.isEmpty else { return }
-        evictDeleted(ids: targetIds, author: deletionEvent.pubkey)
+        evict { Self.matchesDeletion(feedEvent: $0, deletedIds: targetIds, deletionAuthor: deletionEvent.pubkey) }
     }
 
     @MainActor
-    private func evictDeleted(ids: Set<String>, author: String?) {
-        events.removeAll { Self.matchesDeletion(feedEvent: $0, deletedIds: ids, deletionAuthor: author) }
-        pendingInserts.removeAll { Self.matchesDeletion(feedEvent: $0, deletedIds: ids, deletionAuthor: author) }
+    private func evict(_ isDeleted: (NostrEvent) -> Bool) {
+        events.removeAll(where: isDeleted)
+        pendingInserts.removeAll(where: isDeleted)
         if holdNewPosts {
             pendingNewCount = pendingInserts.count
         }
@@ -360,29 +360,11 @@ final class FeedViewModel {
             return true
         }
         guard feedEvent.kind == 6 else { return false }
-        let inner = repostInnerIdentity(feedEvent)
-        guard let innerId = inner.id, deletedIds.contains(innerId) else { return false }
+        guard let inner = RepostedPost.reference(in: feedEvent), deletedIds.contains(inner.id) else { return false }
         if let deletionAuthor {
             return inner.pubkey == deletionAuthor
         }
         return true
-    }
-
-    /// Extract the wrapped event's `(id, pubkey)` from a kind-6 repost —
-    /// prefers embedded JSON content and falls back to `e` / `p` tags.
-    nonisolated static func repostInnerIdentity(_ event: NostrEvent) -> (id: String?, pubkey: String?) {
-        if !event.content.isEmpty,
-           let data = event.content.data(using: .utf8),
-           let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
-            let id = obj["id"] as? String
-            let pubkey = obj["pubkey"] as? String
-            if id != nil || pubkey != nil {
-                return (id, pubkey)
-            }
-        }
-        let tagId = event.tags.first(where: { $0.count >= 2 && $0[0] == "e" })?[1]
-        let tagPubkey = event.tags.first(where: { $0.count >= 2 && $0[0] == "p" })?[1]
-        return (tagId, tagPubkey)
     }
 
     /// Listen for `.nostrEventPublished` and insert the user's own renderable
@@ -517,15 +499,20 @@ final class FeedViewModel {
         // the end of the Follows-only tail below, which the default OnlyFood
         // landing never reaches.
         let pubkey = keypair.pubkey
-        Task { await services.pruneEventStore(pubkey) }
+        // After the check below, which needs the saved deletion requests.
+        let store = eventStore
+        let deletionCheck = Task {
+            await DeletionTracker.shared.checkSavedRequests { await store.loadDeletionEvents() }
+        }
+        Task {
+            await deletionCheck.value
+            await services.pruneEventStore(pubkey)
+        }
 
-        // Re-seed the deletion tracker from persisted kind-5 events so
-        // deleted notes are hidden from the very first frame — without this
-        // they'd flash from cache until the live subscription delivers the
-        // kind-5 again. Runs before the OnlyFood/relay-kind branches so every
-        // feed surface benefits, not just Follows.
-        let deletionEvents = await eventStore.loadDeletionEvents()
-        DeletionTracker.shared.ingestBatch(deletionEvents)
+        // Deleted notes are hidden from the very first frame, in every feed. The tracker keeps
+        // its own file; a request that is only in the store is taken in here. The first time
+        // after an update this takes longer, and the old ids hide those notes meanwhile.
+        if !DeletionTracker.shared.isHidingOldIds { await deletionCheck.value }
 
         // The landing kind was fixed in `init`. Only Follows runs the outbox
         // seed + fan-out below; a restored relay-backed kind opens its live
@@ -1091,9 +1078,9 @@ final class FeedViewModel {
         }
     }
 
-    /// The id of the inner kind-1 inside a kind-6 repost — the JSON
-    /// payload in `content` per NIP-18, with the first `e` tag as a
-    /// fallback for older clients that omit the embedded event.
+    /// The id of the inner kind-1 inside a kind-6 repost — the signed
+    /// copy in `content` per NIP-18, with the first `e` tag as a
+    /// fallback for reposts without one.
     static func innerRepostId(of event: NostrEvent) -> String? {
         innerRepostRef(of: event)?.id
     }
@@ -1102,39 +1089,10 @@ final class FeedViewModel {
     /// kind-6 repost. The pubkey is needed by callers that route by
     /// NIP-65 (engagement queries follow the *original* author's read
     /// relays, not the reposter's). Falls back to the first `e` / `p`
-    /// tag pair when older clients omit the embedded event JSON.
-    private final class RepostRefBox {
-        let ref: (id: String, pubkey: String?)?
-        init(_ ref: (id: String, pubkey: String?)?) { self.ref = ref }
-    }
-    /// Cache of parsed NIP-18 repost refs keyed by the kind-6 event id (its
-    /// content is immutable per id). `consolidateReposts` runs over the whole
-    /// window on every ~60 ms live flush; without this each kind-6's embedded
-    /// JSON was re-decoded ~16×/sec. Bounded; old keys evict naturally.
-    private static let repostRefCache: NSCache<NSString, RepostRefBox> = {
-        let cache = NSCache<NSString, RepostRefBox>()
-        cache.countLimit = 2_000
-        return cache
-    }()
-
+    /// tag pair. `RepostedPost` remembers what it checked: this runs over
+    /// the whole window on every live flush.
     static func innerRepostRef(of event: NostrEvent) -> (id: String, pubkey: String?)? {
-        guard event.kind == 6 else { return nil }
-        let key = event.id as NSString
-        if let box = repostRefCache.object(forKey: key) { return box.ref }
-        let parsed: (id: String, pubkey: String?)?
-        if !event.content.isEmpty,
-           let data = event.content.data(using: .utf8),
-           let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-           let id = json["id"] as? String, !id.isEmpty {
-            parsed = (id, json["pubkey"] as? String)
-        } else if let id = event.tags.first(where: { $0.count >= 2 && $0[0] == "e" })?[1] {
-            let pk = event.tags.first(where: { $0.count >= 2 && $0[0] == "p" })?[1]
-            parsed = (id, pk)
-        } else {
-            parsed = nil
-        }
-        repostRefCache.setObject(RepostRefBox(parsed), forKey: key)
-        return parsed
+        event.kind == 6 ? RepostedPost.reference(in: event) : nil
     }
 
     private func startSubscription(relays: [String]) {
@@ -1380,7 +1338,7 @@ final class FeedViewModel {
         let results = await services.queryIndexers(
             NostrFilter(kinds: [0], authors: [pubkey], limit: 5)
         )
-        if let best = results.filter({ $0.kind == 0 }).max(by: { $0.createdAt < $1.createdAt }),
+        if let best = CheckedEvents.newest(results, kind: 0, by: pubkey),
            let updated = profileRepo.updateFromEvent(best) {
             userProfile = updated
             profiles[pubkey] = updated
@@ -1397,13 +1355,11 @@ final class FeedViewModel {
         let contactResults = await services.queryIndexers(
             NostrFilter(kinds: [3], authors: [pubkey], limit: 1)
         )
-        if let bestContacts = contactResults.filter({ $0.kind == 3 }).max(by: { $0.createdAt < $1.createdAt }) {
-            let followPubkeys = bestContacts.tags.compactMap { tag -> String? in
-                tag.count >= 2 && tag[0] == "p" ? tag[1] : nil
-            }
-            if FollowsCache.shared.reconcile(pubkey: pubkey, follows: followPubkeys, createdAt: bestContacts.createdAt) {
-                reloadFollowsCache()
-            }
+        if let contacts = CheckedEvents.newest(contactResults, kind: 3, by: pubkey),
+           FollowsCache.shared.reconcile(pubkey: pubkey, with: contacts) {
+            reloadFollowsCache()
+        } else if await FollowSender.shared.checkSavedList(of: pubkey) {
+            reloadFollowsCache()
         }
     }
 
@@ -1421,7 +1377,16 @@ final class FeedViewModel {
     /// Mirrors Android `OutboxRouter.MAX_AUTHORS_PER_FILTER` — relays reject REQs with too-large filters.
     private static let maxAuthorsPerFilter = 200
 
+    /// The Follows subscription names only the people followed, and the list also shows own posts.
+    private func askForOwnDeletions() {
+        Task { [services, pubkey = keypair.pubkey] in
+            let requests = await DeletionTracker.shared.ingestBatch(services.queryOwnDeletions(pubkey))
+            if !requests.isEmpty { services.persistEvents(requests) }
+        }
+    }
+
     private func loadFeed(follows: [String], scoreBoard: RelayScoreBoard?, since: Int?) {
+        askForOwnDeletions()
         guard let board = scoreBoard, !follows.isEmpty else { return }
 
         // 1. Pool: top-N connectable scored relays. URL filter drops .onion/localhost/IPs.

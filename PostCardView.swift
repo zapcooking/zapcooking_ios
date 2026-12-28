@@ -48,6 +48,9 @@ struct PostCardView: View {
     /// Replies, reactions, zaps, bookmarks stay visible — those can stay
     /// inside the encrypted chain, with Phase 3 routing reactions/zaps to
     /// their private equivalents.
+    ///
+    /// The thread sets this. Every other surface leaves it out, so the card asks for itself:
+    /// read `staysPrivate`, never this.
     var isPrivate: Bool = false
     var onProfileTap: ((String) -> Void)? = nil
     var onNoteTap: ((String) -> Void)? = nil
@@ -238,7 +241,7 @@ struct PostCardView: View {
         guard let keypair = NostrKey.load(), Signer.canSign(keypair),
               !NostrKey.isWatchOnly(pubkey: keypair.pubkey) else { return false }
         let target = resolveRepost().event
-        return !isPrivate
+        return !staysPrivate
             && target.kind == 1
             && !SensitivePosts.shared.isCovered(target)
             && NoteReviewTrigger.isEligible(noteContent: target.content)
@@ -267,6 +270,11 @@ struct PostCardView: View {
     /// Event id reactions and reposts target — the inner note for kind-6
     /// reposts, otherwise the post's own id.
     private var displayEventId: String { resolveRepost().event.id }
+
+    /// This is a private reply, on whichever screen and under whichever account it's shown.
+    private var staysPrivate: Bool {
+        isPrivate || PrivateInteractionStore.shared.contains(displayEventId)
+    }
 
     /// Per-event observable box. Accessing this creates a SwiftUI tracking dependency
     /// only on this card's box, not on the entire EngagementRepository dict.
@@ -417,7 +425,7 @@ struct PostCardView: View {
                         }
                     }
 
-                    if isPrivate {
+                    if staysPrivate {
                         HStack(spacing: 3) {
                             Image(systemName: "lock.fill")
                                 .font(.caption2)
@@ -492,7 +500,7 @@ struct PostCardView: View {
                             tags: displayEvent.tags,
                             profiles: profiles,
                             authorPubkey: displayEvent.pubkey,
-                            eventId: isPrivate ? nil : displayEvent.id,
+                            eventId: staysPrivate ? nil : displayEvent.id,
                             onProfileTap: onProfileTap,
                             onNoteTap: onNoteTap,
                             onHashtagTap: onHashtagTap,
@@ -590,7 +598,7 @@ struct PostCardView: View {
                             tags: displayEvent.tags,
                             profiles: profiles,
                             authorPubkey: displayEvent.pubkey,
-                            eventId: isPrivate ? nil : displayEvent.id,
+                            eventId: staysPrivate ? nil : displayEvent.id,
                             onProfileTap: onProfileTap,
                             onNoteTap: onNoteTap,
                             onHashtagTap: onHashtagTap,
@@ -655,7 +663,7 @@ struct PostCardView: View {
                             tags: displayEvent.tags,
                             profiles: profiles,
                             authorPubkey: displayEvent.pubkey,
-                            eventId: isPrivate ? nil : displayEvent.id,
+                            eventId: staysPrivate ? nil : displayEvent.id,
                             onProfileTap: onProfileTap,
                             onNoteTap: onNoteTap,
                             onHashtagTap: onHashtagTap,
@@ -903,7 +911,9 @@ struct PostCardView: View {
             }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Publishes a NIP-09 deletion request. Relays may keep their copy.")
+            Text(staysPrivate
+                 ? "Delete it on this phone only? The other person can still see it."
+                 : "Publishes a NIP-09 deletion request. Relays may keep their copy.")
         }
         .confirmationDialog(
             muteCandidate.map { "Mute \($0.displayName)?" } ?? "Mute this user?",
@@ -1279,7 +1289,7 @@ struct PostCardView: View {
             // Hide repost/quote on private rumors — both would re-publish the
             // rumor id as a public kind-6 / kind-1 with q-tag, leaking the
             // encrypted chain. Reply, react, zap, bookmark stay visible.
-            if !isPrivate {
+            if !staysPrivate {
                 repostAction
                 Spacer(minLength: 0)
             }
@@ -1456,7 +1466,8 @@ struct PostCardView: View {
                         showRepostMenu = false
                         undoRepost()
                     }
-                } else {
+                    Divider()
+                } else if !PantryPosts.shared.holds(displayEventId) {
                     popoverMenuItem(
                         title: "Repost",
                         systemImage: "arrow.2.squarepath"
@@ -1464,8 +1475,8 @@ struct PostCardView: View {
                         showRepostMenu = false
                         sendRepost()
                     }
+                    Divider()
                 }
-                Divider()
                 popoverMenuItem(
                     title: "Quote",
                     systemImage: "quote.bubble"
@@ -1527,7 +1538,8 @@ struct PostCardView: View {
     private var overflowMenu: some View {
         let target = resolveRepost().event
         let isMine = (myPubkey != nil) && (myPubkey == target.pubkey)
-        let shareItem = shareURI(for: target)
+        // The link and the pin list are public, so a private reply has neither.
+        let shareItem = staysPrivate ? nil : shareURI(for: target)
         let threadRoot = Nip10.rootId(of: target) ?? target.id
         let muteRepo = MuteRepository.shared
         let userMuted = muteRepo.isBlocked(target.pubkey)
@@ -1566,7 +1578,7 @@ struct PostCardView: View {
                     Divider()
                 }
 
-                if isMine {
+                if isMine, !staysPrivate {
                     popoverMenuItem(title: "Pin to Profile", systemImage: "pin") {
                         showOverflowMenu = false
                         pinNote(target)
@@ -1662,10 +1674,12 @@ struct PostCardView: View {
                     showOverflowMenu = false
                     copyNpub(target)
                 }
-                Divider()
-                popoverMenuItem(title: "Broadcast", systemImage: "antenna.radiowaves.left.and.right") {
-                    showOverflowMenu = false
-                    broadcast(target)
+                if !staysPrivate, !PantryPosts.shared.holds(target.id) {
+                    Divider()
+                    popoverMenuItem(title: "Broadcast", systemImage: "antenna.radiowaves.left.and.right") {
+                        showOverflowMenu = false
+                        broadcast(target)
+                    }
                 }
 
                 if isMine {
@@ -1756,7 +1770,7 @@ struct PostCardView: View {
                         tags: displayEvent.tags.filter { $0.first != "imeta" },
                         profiles: profiles,
                         authorPubkey: displayEvent.pubkey,
-                        eventId: isPrivate ? nil : displayEvent.id,
+                        eventId: staysPrivate ? nil : displayEvent.id,
                         onProfileTap: onProfileTap,
                         onNoteTap: onNoteTap,
                         onHashtagTap: onHashtagTap,
@@ -1915,6 +1929,8 @@ struct PostCardView: View {
                 try await ReactionSender.shared.react(to: target, keypair: keypair, picked: picked)
                 Haptics.shared.blip()
                 NSLog("[Reaction] react succeeded")
+            } catch ReactionSender.SendError.notDelivered {
+                SuccessToast.shared.show(PrivateDelivery.reactionRemoved, icon: "exclamationmark.circle", duration: 4)
             } catch {
                 NSLog("[Reaction] react failed: %@", String(describing: error))
             }
@@ -1946,8 +1962,8 @@ struct PostCardView: View {
             message: settings.quickZapMessage.trimmingCharacters(in: .whitespacesAndNewlines),
             relayHints: [],
             extraTags: extraTags,
-            isAnonymous: false,
-            isPrivate: false,
+            isAnonymous: staysPrivate,
+            isPrivate: staysPrivate,
             onSuccessSats: { sats in
                 if target.kind == Nip69.kindZapPoll, let idx = pollOptionIdx {
                     PollTallyRepository.shared.applyOptimisticZapVote(
@@ -1969,8 +1985,10 @@ struct PostCardView: View {
             do {
                 try await RepostSender.shared.repost(target, keypair: keypair)
                 SuccessToast.shared.show("Reposted", icon: "arrow.2.squarepath", accent: .wispRepostColor)
-            } catch RepostSender.SendError.alreadyReposted {
-                // No-op: button is also disabled in this state.
+            } catch RepostSender.SendError.alreadyReposted, RepostSender.SendError.privatePost {
+                // No-op: button is also disabled, or gone, in these states.
+            } catch RepostSender.SendError.pantryPost {
+                SuccessToast.shared.show(PantryPosts.stays, icon: "info.circle", duration: 4)
             } catch {
                 actionAlert = ActionAlert(title: "Repost failed", message: String(describing: error))
             }
@@ -2027,10 +2045,15 @@ struct PostCardView: View {
 
     private func deleteNote(_ target: NostrEvent) {
         guard let keypair = NostrKey.load() else { return }
+        let onThisPhone = staysPrivate
         Task {
             do {
                 guard try await DeletionSender.shared.delete(target, keypair: keypair) else { return }
                 // Not an alert: that belongs to this card, which has left its list by now.
+                if onThisPhone {
+                    SuccessToast.shared.show("Deleted on this phone only. The other person can still see it.", icon: "trash", duration: 4)
+                    return
+                }
                 SuccessToast.shared.show("Delete request sent")
                 AccessibilityNotification.Announcement("Delete request sent").post()
             } catch DeletionSender.SendError.unchecked {
@@ -2049,15 +2072,15 @@ struct PostCardView: View {
         // OK button needs two or three taps to dismiss because SwiftUI is
         // still reconciling the off-main update when the first tap lands.
         Task { @MainActor in
-            let writes = await RelayListRepository.shared.getWriteRelays(me)
-            var set = Set(writes)
-            if let board = RelayScoreBoard.load(pubkey: me) {
-                for entry in board.scoredRelays.prefix(5) { set.insert(entry.url) }
+            let succeeded: [String]
+            do {
+                succeeded = try await PostBroadcaster.broadcast(target, from: me)
+            } catch PostBroadcaster.SendError.pantryPost {
+                SuccessToast.shared.show(PantryPosts.stays, icon: "info.circle", duration: 4)
+                return
+            } catch {
+                return // private: the menu doesn't offer it
             }
-            if set.isEmpty {
-                set = ["wss://relay.primal.net", "wss://nos.lol"]
-            }
-            let succeeded = await RelayPool.publish(event: target, to: Array(set), timeout: 8, account: .sender(me))
             guard !succeeded.isEmpty else {
                 // Yield one runloop tick so the overflow popover finishes its
                 // dismiss animation before the alert is presented. Without the
@@ -2213,19 +2236,20 @@ struct PostCardView: View {
                 isRepost: false
             )
         }
-        // Lists leave out a repost of something reported when they can tell from
+        // Lists leave out a repost of something deleted or reported when they can tell from
         // the repost. Who wrote a fetched original is only known here.
-        if let inner = repostOriginal, !ReportedContent.shared.isHidden(inner) {
+        if let inner = heldInner, !Self.isWithheld(inner) {
             return ResolvedPost(
                 event: inner,
                 profile: profiles[inner.pubkey] ?? ProfileRepository.shared.get(inner.pubkey),
                 isRepost: true
             )
         }
-        // Kind-6 wrapper whose inner kind-1 we couldn't resolve yet (tag-only
-        // repost, async fetch hasn't returned). Mark as repost anyway so
-        // the wrapper's NIP-18 `e` tag doesn't trip `Nip10.replyTarget` and
-        // render a misleading "Replying to" row over a blank body.
+        // Kind-6 wrapper whose inner kind-1 we couldn't resolve yet (no usable
+        // copy inside, async fetch hasn't returned), or whose author deleted
+        // it. Mark as repost anyway so the wrapper's NIP-18 `e` tag doesn't
+        // trip `Nip10.replyTarget` and render a misleading "Replying to" row
+        // over a blank body.
         return ResolvedPost(
             event: event,
             profile: profile ?? ProfileRepository.shared.get(event.pubkey),
@@ -2233,20 +2257,19 @@ struct PostCardView: View {
         )
     }
 
-    /// The post this repost is about, once it's known: fetched, or embedded in
-    /// the repost. Also when the member reported it, and it isn't shown.
-    private var repostOriginal: NostrEvent? {
+    /// The post inside this repost: the fetched original, or else the copy it holds. It can be one
+    /// that isn't shown (`isWithheld`).
+    private var heldInner: NostrEvent? {
         guard event.kind == 6 else { return nil }
         if let resolvedInnerFromStore { return resolvedInnerFromStore }
-        let key = event.id as NSString
-        if let box = Self.innerEventCache.object(forKey: key) { return box.event }
-        guard !event.content.isEmpty,
-              let data = event.content.data(using: .utf8),
-              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let parsed = NostrEvent(json: json)
-        else { return nil }
-        Self.innerEventCache.setObject(InnerEventBox(parsed), forKey: key)
-        return parsed
+        if let box = Self.innerEventCache.object(forKey: event.id as NSString) { return box.event }
+        return RepostedPost.copy(in: event)
+    }
+
+    /// Its author deleted it, or the member reported it.
+    private static func isWithheld(_ post: NostrEvent) -> Bool {
+        DeletionTracker.shared.isDeletedForEvent(eventId: post.id, author: post.pubkey)
+            || ReportedContent.shared.isHidden(post)
     }
 
     /// Composite `.task` key so a retry (`innerFetchAttempt` bump) re-runs
@@ -2273,12 +2296,12 @@ struct PostCardView: View {
         return hints
     }
 
-    /// Drive the cache→store→relay ladder for tag-only kind-6 reposts.
-    /// Bails early when the inner is already known (`repostOriginal`) so the
-    /// relay query is reserved for reposts that genuinely need a network
-    /// round-trip.
+    /// Drive the cache→store→relay ladder for kind-6 reposts without a usable copy.
+    /// Bails early when the inner is already there (`heldInner`), also when
+    /// it isn't shown, so the relay query is reserved for reposts
+    /// that genuinely need a network round-trip.
     private func fetchInnerForRepost() async {
-        guard event.kind == 6, repostOriginal == nil else { return }
+        guard event.kind == 6, heldInner == nil else { return }
         guard let innerId = FeedViewModel.innerRepostRef(of: event)?.id else { return }
 
         innerFetchFailed = false
@@ -2287,7 +2310,8 @@ struct PostCardView: View {
             ? await QuotedNoteCache.shared.fetch(eventId: innerId, relayHints: hints)
             : await QuotedNoteCache.shared.refetch(eventId: innerId, relayHints: hints, attempt: innerFetchAttempt)
 
-        if let result {
+        if let result = RepostedPost.original(result, id: innerId),
+           !SafetyFilter.shared.isHardBlocked(event: result) {
             Self.innerEventCache.setObject(InnerEventBox(result), forKey: event.id as NSString)
             resolvedInnerFromStore = result
             return
@@ -2303,23 +2327,23 @@ struct PostCardView: View {
 
     /// Body replacement shown while the tag-only repost's inner kind-1 is
     /// either still in flight (spinner) or definitively missing after the
-    /// broader retry (tap-to-retry button). When the inner is known and still
-    /// not shown, the member reported it, and there's nothing to retry.
-    /// Sits under the "Reposted by"
+    /// broader retry (tap-to-retry button). A post its author deleted, or the
+    /// member reported, is unavailable too, also when that happens while the
+    /// card is open, and there is nothing to retry. Sits under the "Reposted by"
     /// banner; the reposter avatar/name/timestamp + action bar are all
     /// suppressed because they'd be redundant or operate on the wrong id.
     @ViewBuilder
     private var unresolvedRepostPlaceholder: some View {
-        let isReported = repostOriginal != nil
+        let isWithheld = heldInner.map { Self.isWithheld($0) } ?? false
         HStack(spacing: 10) {
-            if isReported || innerFetchFailed {
+            if isWithheld || innerFetchFailed {
                 Image(systemName: "questionmark.circle")
                     .foregroundStyle(.tertiary)
                 Text("Reposted note unavailable")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 Spacer(minLength: 0)
-                if !isReported {
+                if !isWithheld {
                     Button {
                         innerFetchFailed = false
                         innerFetchAttempt += 1
@@ -2381,7 +2405,7 @@ struct PostCardView: View {
                 recipientName: resolved.profile?.displayString,
                 eventId: target.id,
                 extraTags: pollOptionIdx.map { [["poll_option", String($0)]] } ?? [],
-                forcePrivate: isPrivate,
+                forcePrivate: staysPrivate,
                 onSuccess: { sats in
                     if target.kind == Nip69.kindZapPoll, let idx = pollOptionIdx,
                        let me = NostrKey.load() {

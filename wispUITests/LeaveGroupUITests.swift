@@ -2,7 +2,7 @@ import XCTest
 
 /// Leaving a group whose relay can't be reached (#328). Screenshots go to `docs/screenshots/chat/`.
 final class LeaveGroupUITests: XCTestCase {
-    private let error = "Couldn't leave the group. You may still be a member."
+    private let error = "Couldn't leave the group. You may still be a member. Couldn't reach the relay."
 
     override func setUp() { continueAfterFailure = false }
 

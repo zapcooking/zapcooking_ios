@@ -195,7 +195,7 @@ struct PlannerEditorSheet: View {
 /// While on, swiping the sheet down calls `onAttempt` instead of closing it. SwiftUI
 /// can block the swipe but doesn't say it happened, so this stands in front of the
 /// sheet's own delegate and passes everything else on to it.
-private struct SwipeDownGuard: UIViewControllerRepresentable {
+struct SwipeDownGuard: UIViewControllerRepresentable {
     let isOn: Bool
     let onAttempt: () -> Void
 

@@ -160,8 +160,8 @@ final class RelayListRepair {
             return settle(.wouldEmpty)
         }
 
-        let createdAt = max(event.createdAt + 1, env.now())
-        guard let signed = try? await env.sign(keypair, tags, createdAt) else { return .signFailed }
+        guard let createdAt = CheckedEvents.date(after: event.createdAt, now: env.now()),
+              let signed = try? await env.sign(keypair, tags, createdAt) else { return .signFailed }
 
         var seen = Set<String>()
         let targets = (env.publishTargets(pubkey) + survivingWrite).filter { seen.insert($0).inserted }

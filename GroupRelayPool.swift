@@ -236,8 +236,6 @@ actor GroupRelayPool {
     /// Only the account on screen logs in.
     private let isActive: @MainActor @Sendable (_ pubkey: String) -> Bool
     private var relays: [String: RelayState] = [:]
-    /// Reference counts per (relay, group) so we know when a relay can be torn down.
-    private var groupCountByRelay: [String: Int] = [:]
 
     init(
         transport: GroupRelayTransport = URLSessionGroupRelayTransport(),
@@ -255,45 +253,43 @@ actor GroupRelayPool {
         if let old = relays[url], let owner = old.keypair, owner.pubkey != keypair.pubkey {
             tearDown(old)
             relays[url] = nil
-            groupCountByRelay[url] = nil
         }
         let state = relays[url] ?? RelayState(url: url)
         state.keypair = keypair
         relays[url] = state
-        groupCountByRelay[url, default: 0] += 1
         if state.socket == nil && !state.isConnecting {
             connect(state)
         }
     }
 
-    /// Decrement the refcount for `url`; if it reaches zero, close the socket and forget it.
+    /// Closes the connection to `url` and forgets it. The caller knows whether a room still needs it.
     /// Does nothing if the connection belongs to another account, which can have switched in
     /// while `pubkey`'s last action was still running.
     func releaseRelay(_ url: String, ownedBy pubkey: String) {
         guard let state = relays[url], state.keypair?.pubkey == pubkey else { return }
-        let count = (groupCountByRelay[url] ?? 1) - 1
-        if count <= 0 {
-            groupCountByRelay.removeValue(forKey: url)
-            tearDown(state)
-            relays.removeValue(forKey: url)
-        } else {
-            groupCountByRelay[url] = count
-        }
+        tearDown(state)
+        relays[url] = nil
+    }
+
+    /// Closes all connections of one account. Another one may already have its own.
+    func shutdownAll(ownedBy pubkey: String) {
+        for url in Array(relays.keys) { releaseRelay(url, ownedBy: pubkey) }
     }
 
     /// Force-close every persistent connection. Call on logout.
     func shutdownAll() {
         for state in relays.values { tearDown(state) }
         relays.removeAll()
-        groupCountByRelay.removeAll()
     }
 
     /// Open a long-lived subscription on `relayUrl`. Caller must `cancel()` the
     /// returned subscription when done. The REQ goes out immediately (against
     /// khatru it is what provokes the AUTH challenge); a relay-side refusal
     /// arrives as one terminal `GroupSubEvent` before the stream finishes.
-    func subscribe(relayUrl: String, filter: NostrFilter, subId: String) -> AsyncStream<GroupSubEvent> {
-        guard let state = relays[relayUrl] else {
+    /// With `ownedBy`, the stream ends at once if the connection belongs to another account.
+    func subscribe(relayUrl: String, filter: NostrFilter, subId: String,
+                   ownedBy pubkey: String? = nil) -> AsyncStream<GroupSubEvent> {
+        guard let state = relays[relayUrl], pubkey == nil || state.keypair?.pubkey == pubkey else {
             return AsyncStream { $0.finish() }
         }
         let stream = AsyncStream<GroupSubEvent> { continuation in
@@ -302,12 +298,21 @@ actor GroupRelayPool {
             let filterJSON = filter.toJSON()
             state.subscriptionFilters[subId] = filterJSON
             sendREQ(state: state, subId: subId, filterJSON: filterJSON)
-            continuation.onTermination = { [weak self, weak state] _ in
-                guard let self, let state else { return }
-                Task { await self.cancelSubscription(state: state, subId: subId) }
+            continuation.onTermination = { [weak self, weak state, weak sub] _ in
+                guard let self, let state, let sub else { return }
+                Task { await self.end(sub, state: state) }
             }
         }
         return stream
+    }
+
+    /// Sends these requests again, so the relay repeats what it holds now. The streams stay open.
+    func askAgain(relayUrl: String, subIds: [String]) {
+        guard let state = relays[relayUrl] else { return }
+        for subId in subIds {
+            guard let filterJSON = state.subscriptionFilters[subId] else { continue }
+            sendREQ(state: state, subId: subId, filterJSON: filterJSON)
+        }
     }
 
     /// Cancel a single subscription. Two accounts in one room use the same `subId`, so this
@@ -435,9 +440,8 @@ actor GroupRelayPool {
 
     // MARK: - Test / gate observability
 
-    /// Current NIP-42 state for a relay. For tests, live gates and
-    /// `GroupListViewModel.leaveGroup`; subscriptions use `subscribe`'s
-    /// terminal events.
+    /// Current NIP-42 state for a relay. For tests and live gates;
+    /// subscriptions use `subscribe`'s terminal events.
     func authState(relayUrl: String) -> GroupRelayAuthState? {
         relays[relayUrl]?.auth
     }
@@ -809,6 +813,12 @@ actor GroupRelayPool {
         logFrame(state: state, "->", payload)
         #endif
         socket.send(payload)
+    }
+
+    /// Not a newer subscription with the same name.
+    private func end(_ sub: SubscriptionState, state: RelayState) {
+        guard state.subscriptions[sub.subId] === sub else { return }
+        cancelSubscription(state: state, subId: sub.subId)
     }
 
     private func cancelSubscription(state: RelayState, subId: String) {

@@ -11,18 +11,45 @@ import Foundation
 @MainActor
 final class FollowSender {
     static let shared = FollowSender()
-    private init() {}
+
+    private let lists: OwnEventReader
+    private let send: (_ event: NostrEvent, _ relays: [String]) async -> [String]
+
+    init(
+        lists: OwnEventReader? = nil,
+        send: @escaping (NostrEvent, [String]) async -> [String] = { await RelayPool.publish(event: $0, to: $1, timeout: 8) }
+    ) {
+        self.lists = lists ?? OwnEventReader()
+        self.send = send
+    }
 
     enum SendError: Error {
         case missingKey
         case noRelays
         case publishFailed
+        /// The follow list on this phone isn't a checked one, and the published one couldn't be
+        /// read. Signing now could replace the member's real list.
+        case listUnknown
+        /// The list has the largest possible date, so nothing can come after it.
+        case cantReplace
+    }
+
+    /// A short reason for the pop-up message, so the member can tell whether nothing was changed or
+    /// the change is saved here and the relays rejected it.
+    static func message(for error: Error) -> String {
+        switch error as? SendError {
+        case .missingKey: "Couldn't sign — key unavailable"
+        case .noRelays: "No write relays configured"
+        case .publishFailed: "Relays rejected the update"
+        case .listUnknown, .cantReplace, nil: "Couldn't update your follows"
+        }
     }
 
     private static let indexerRelays = RelayDefaults.indexers
 
     /// Add `pubkey` to the active user's contact list. No-op if already followed.
     func follow(_ pubkey: String, keypair: Keypair) async throws {
+        try await learnList(of: keypair.pubkey)
         var current = currentFollows(for: keypair.pubkey)
         guard current.insert(pubkey).inserted else { return }
         try await publish(follows: current, keypair: keypair)
@@ -30,9 +57,29 @@ final class FollowSender {
 
     /// Remove `pubkey` from the active user's contact list. No-op if not present.
     func unfollow(_ pubkey: String, keypair: Keypair) async throws {
+        try await learnList(of: keypair.pubkey)
         var current = currentFollows(for: keypair.pubkey)
         guard current.remove(pubkey) != nil else { return }
         try await publish(follows: current, keypair: keypair)
+    }
+
+    /// At the start: replaces a list an older version saved without a check. If that fails, the
+    /// saved one stays in use until the next start or the next follow.
+    func checkSavedList(of pubkey: String) async -> Bool {
+        guard let date = FollowsCache.shared.uncheckedDate(for: pubkey) else { return false }
+        try? await learnList(of: pubkey, saved: [3: date])
+        return FollowsCache.shared.storedCreatedAt(for: pubkey) > 0
+    }
+
+    /// Makes sure the list on this phone is one the member signed. When it's certain that none is
+    /// published, the saved entries are kept.
+    private func learnList(of pubkey: String, saved: [Int: Int] = [:]) async throws {
+        guard FollowsCache.shared.storedCreatedAt(for: pubkey) == 0 else { return }
+        switch await lists.read([3], pubkey, saved: saved)[3] ?? .failed {
+        case .found(let event): FollowsCache.shared.reconcile(pubkey: pubkey, with: event, certain: true)
+        case .none: break
+        case .failed: throw SendError.listUnknown
+        }
     }
 
     private func currentFollows(for pubkey: String) -> Set<String> {
@@ -53,7 +100,9 @@ final class FollowSender {
         // Data Recovery is dated past the clobber it replaced, which can be in
         // the future when the clobbering client's clock ran ahead, and an edit
         // stamped earlier would lose to it on every relay.
-        let createdAt = max(NostrClock.now(), FollowsCache.shared.storedCreatedAt(for: keypair.pubkey) + 1)
+        guard let createdAt = CheckedEvents.date(after: FollowsCache.shared.storedCreatedAt(for: keypair.pubkey)) else {
+            throw SendError.cantReplace
+        }
         let event = try await Signer.sign(
             keypair: keypair,
             kind: 3,
@@ -72,7 +121,7 @@ final class FollowSender {
         FollowsCache.shared.update(pubkey: keypair.pubkey, follows: Array(follows), createdAt: event.createdAt)
         await EventStore.shared.persist([event])
 
-        let succeeded = await RelayPool.publish(event: event, to: relays, timeout: 8)
+        let succeeded = await send(event, relays)
         if succeeded.isEmpty {
             throw SendError.publishFailed
         }

@@ -195,6 +195,8 @@ enum NostrKey {
             "relay_scoreboard_v1_\(pubkey)",
             "relay_list_repair_done_\(pubkey)",
             MealPlanDeviceCopy.key(pubkey),
+            GroceryDeviceCopy.recordsKey(pubkey),
+            GroceryDeviceCopy.deletionsKey(pubkey),
             "latest_feed_ts_\(pubkey)",  // no longer written (#188); older installs still hold it
             FollowsSyncCursor.key(pubkey),
             // Fresh: the device-local "new since your last visit" mark
@@ -215,6 +217,7 @@ enum NostrKey {
             "blocked_pubkeys_\(pubkey)",
             "muted_threads_\(pubkey)",
             "mute_list_updated_at_\(pubkey)",
+            MuteRepository.unpublishedKey(pubkey),
             // Safety: filter prefs and spam safelist
             "spam_filter_enabled_\(pubkey)",
             "wot_filter_enabled_\(pubkey)",
@@ -222,6 +225,9 @@ enum NostrKey {
             // Safety: cached extended-network qualified set
             "wot_qualified_\(pubkey)"
         ]
+        // What goes with the follow list and the mute list above.
+        + [CheckedMark.key(3, pubkey), CheckedMark.key(Nip51Mute.kindMuteList, pubkey)]
+        + ["follow_pubkeys_", "muted_words_", "blocked_pubkeys_", "muted_threads_"].map { CheckedMark.oldKey($0 + pubkey) }
         for key in keys {
             UserDefaults.standard.removeObject(forKey: key)
         }

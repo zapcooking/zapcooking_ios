@@ -144,8 +144,8 @@ struct GroupDetailView: View {
                         set: { viewModel.repository.setNotified($0, relayUrl: viewModel.relayUrl, groupId: viewModel.groupId) }))
                 Button("Leave group", role: .destructive) { showLeaveConfirm = true }
                     .disabled(leaving.isBusy)
-                if leaving.failed {
-                    Text("Couldn't leave the group. You may still be a member.")
+                if let whyNot = leaving.whyNot {
+                    Text(whyNot)
                         .font(.caption).foregroundStyle(.secondary)
                     Button("Remove from my list", role: .destructive) { Task { await removeFromList() } }
                         .disabled(leaving.isBusy)
@@ -190,30 +190,32 @@ struct GroupDetailView: View {
     @MainActor
     private func deleteGroup() async {
         guard let listVM = GroupListViewModelRegistry.shared else { return }
+        statusMessage = nil
         let res = await listVM.deleteGroup(relayUrl: viewModel.relayUrl, groupId: viewModel.groupId)
         switch res {
         case .success: dismiss()
-        case .failure(let e): statusMessage = "Delete failed: \(e)"
+        case .failure(let e): statusMessage = GroupRoomViewModel.describe(e, action: "Delete")
         }
     }
 
     @MainActor
     private func createInvite() async {
         guard let listVM = GroupListViewModelRegistry.shared else { return }
+        statusMessage = nil
+        // A code works once, so an old link must not pass for the new one.
+        lastInviteLink = nil
         let res = await listVM.createInvite(relayUrl: viewModel.relayUrl, groupId: viewModel.groupId)
         switch res {
         case .success(let code):
             lastInviteLink = Nip29.buildInviteLink(relayUrl: viewModel.relayUrl, groupId: viewModel.groupId, code: code)
         case .failure(let e):
-            statusMessage = "Invite failed: \(e)"
+            statusMessage = GroupRoomViewModel.describe(e, action: "Invite")
         }
     }
 
     @MainActor
     private func promote(_ pubkey: String) async {
-        guard let listVM = GroupListViewModelRegistry.shared else { return }
-        _ = await listVM.putUser(relayUrl: viewModel.relayUrl, groupId: viewModel.groupId,
-                                 targetPubkey: pubkey, roles: ["admin"])
+        prompts.notice = await viewModel.promote(pubkey, GroupListViewModelRegistry.shared)
     }
 
 }

@@ -80,7 +80,7 @@ struct AppBlockedAccountsTests {
     @Test func aNameSavedBeforeTheBlockDoesntShow() {
         let saved = "profile_\(spam)"
         defer { for key in [saved, "profile_ts_\(spam)"] { UserDefaults.standard.removeObject(forKey: key) } }
-        ProfileRepository.shared.updateFromEvent(note(by: spam, kind: 0, tags: [], content: #"{"name":"made-up"}"#))
+        ProfileRepository.shared.showUnsigned(note(by: spam, kind: 0, tags: [], content: #"{"name":"made-up"}"#))
         #expect(UserDefaults.standard.dictionary(forKey: saved) != nil)
         #expect(ProfileRepository.shared.get(spam) == nil)
     }

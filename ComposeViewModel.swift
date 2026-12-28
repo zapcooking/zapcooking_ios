@@ -90,6 +90,10 @@ final class ComposeViewModel {
     /// Set when the composer is opened from an existing draft. Reused on
     /// subsequent saves so the same `d` tag updates the same draft.
     var currentDraftId: String?
+    /// The `d` tag of a save that failed. The next one uses it again, in case a relay did
+    /// take the first.
+    @ObservationIgnored private var triedDraftId: String?
+    private(set) var isSavingDraft = false
     /// When non-nil, publish goes to the scheduler API (`ScheduleApi`) with
     /// this as the event's `created_at`.
     var scheduleAt: Date?
@@ -106,6 +110,8 @@ final class ComposeViewModel {
 
     /// Replies to a recipe go out as comments on it. Settable for tests.
     @ObservationIgnored var recipeComments = FeatureFlags.recipeCommentsEnabled
+    /// Private replies can be saved as drafts. Settable for tests.
+    @ObservationIgnored var savesPrivateDrafts = FeatureFlags.privateReplyDraftsEnabled
     @ObservationIgnored let commentSender = RecipeCommentSender()
     /// The article at an address, if it's on this phone. Settable for tests.
     @ObservationIgnored var storedArticle: (_ author: String, _ dTag: String) async -> NostrEvent? = {
@@ -118,6 +124,16 @@ final class ComposeViewModel {
         "Private replies can't be scheduled, so the scheduled time was removed."
     static let privateScheduleConflictMessage =
         "Private replies can't be scheduled. Remove the scheduled time, or turn off Private."
+    static let answeredPostMissingMessage =
+        "The post you're answering didn't load, so this can't be sent privately. Try again later."
+    static let answeredAuthorChangedMessage =
+        "The post you're answering is by someone else than shown before. Check the name above, then send again."
+    static let privateDraftMessage = "Private replies can't be saved as drafts. Your text is still here."
+    static let privateReplyNotConfirmedMessage =
+        "We couldn't confirm that your private reply was sent. Your text is still here. Check your connection, then try again."
+    static let privateReplyRecipientUnknownMessage =
+        "We couldn't tell who this private reply should go to, so it wasn't sent. Your text is still here."
+    static let privateQuoteMessage = "This reply is private, so it can't be quoted."
     static let pollClosesBeforePublishMessage = ScheduleFailure.pollClosesBeforePublish.message
     /// Set after a successful `saveDraft()` — UI uses this to dismiss.
     var draftSaved: Bool = false
@@ -145,6 +161,11 @@ final class ComposeViewModel {
     }
 
     @ObservationIgnored private var restoredParentRelayHint: String?
+    /// A draft was opened, and the post it answers hasn't been looked at: its author is only
+    /// what the draft says.
+    @ObservationIgnored private var answersUnseenPost = false
+    /// The draft doesn't say who wrote that post, so the author is a guess from its `p` tags.
+    @ObservationIgnored private var guessedAuthor = false
     @ObservationIgnored private var restoredRootRelayHint: String?
     @ObservationIgnored private var restoredQuoteRelayHint: String?
     @ObservationIgnored private var blossomServers: [String] = [BlossomServerList.defaultServer]
@@ -177,11 +198,7 @@ final class ComposeViewModel {
         // private, force the privacy toggle on and lock it. This keeps the
         // whole chain encrypted — a public reply mid-chain would leak the
         // rumor id into a publicly indexed kind-1 event.
-        if case .reply(let parent, _) = mode,
-           PrivateInteractionStore.shared.contains(parent.id) {
-            isPrivate = true
-            isPrivateLocked = true
-        }
+        lockIfAnsweringPrivate()
         // Reply / quote drafts are keyed per-parent so closing a half-typed reply
         // and reopening the same parent restores the body. The quote URI is still
         // spliced at publish time, and reply context still lives in tags — only
@@ -214,6 +231,61 @@ final class ComposeViewModel {
         let trailingNewlines = content.reversed().prefix { $0 == "\n" }.count
         let separator = String(repeating: "\n", count: max(0, 2 - trailingNewlines))
         content += separator + seed
+    }
+
+    /// An answer to a private reply is private, and the switch can't be turned off.
+    private func lockIfAnsweringPrivate() {
+        guard case .reply(let parent, _) = mode, PrivateInteractionStore.shared.contains(parent.id) else { return }
+        isPrivate = true
+        isPrivateLocked = true
+    }
+
+    /// Asked again when the post is sent or saved as a draft: what it answers may have been
+    /// marked after the composer opened.
+    private func checkPrivacy() async {
+        switch mode {
+        case .reply(let parent, _): _ = await PrivateInteractionStore.shared.isPrivate(parent.id)
+        case .quote(let quoted): _ = await PrivateInteractionStore.shared.isPrivate(quoted.id)
+        case .new: break
+        }
+        lockIfAnsweringPrivate()
+        if isPrivate { clearLocalAutosave() }
+    }
+
+    private var answeredAuthor: String? {
+        if case .reply(let parent, _) = mode { return parent.pubkey }
+        return nil
+    }
+
+    /// Finds out who wrote the post a reopened draft answers: a private answer is encrypted
+    /// for that person, and can't be taken back. Looks on this phone first, then asks relays.
+    func findAnsweredAuthor() async {
+        guard answersUnseenPost, case .reply(let stub, _) = mode else { return }
+        // The id covers the author, so a post that doesn't match its id proves nothing.
+        func isAnswered(_ event: NostrEvent) -> Bool {
+            event.id == stub.id && event.id == NostrEvent.computeId(
+                pubkey: event.pubkey, createdAt: event.createdAt, kind: event.kind,
+                tags: event.tags, content: event.content
+            )
+        }
+        var found = await EventStore.shared.eventsByIds([stub.id]).first(where: isAnswered)
+        if found == nil, await !PrivateInteractionStore.shared.isPrivate(stub.id) {
+            var relays = Set(await RelayListRepository.shared.getReadRelays(keypair.pubkey))
+            relays.formUnion(await RelayListRepository.shared.getWriteRelays(keypair.pubkey))
+            if let restoredParentRelayHint { relays.insert(restoredParentRelayHint) }
+            found = await RelayPool.query(
+                relays: Array(relays), filter: NostrFilter(ids: [stub.id], limit: 1), timeout: 6
+            ).first(where: isAnswered)
+        }
+        // Another lookup, or another draft, may have come first.
+        guard let found, answersUnseenPost, case .reply(let parent, let root) = mode, parent.id == stub.id else { return }
+        answersUnseenPost = false
+        guessedAuthor = false
+        guard found.pubkey != parent.pubkey else { return }
+        mode = .reply(parent: NostrEvent(
+            id: parent.id, pubkey: found.pubkey, kind: parent.kind, createdAt: parent.createdAt,
+            tags: parent.tags, content: parent.content, sig: parent.sig
+        ), root: root)
     }
 
     // MARK: - Local autosave (instant restore on reopen)
@@ -288,6 +360,8 @@ final class ComposeViewModel {
         if let ts = scheduleAt?.timeIntervalSince1970 {
             payload["scheduleAt"] = ts
         }
+        // Only written with the switch off. A copy without it may be of a private answer.
+        if case .reply = mode { payload[Self.publicAnswerKey] = true }
         let mentionDicts: [[String: String]] = mentions.map { ["displayName": $0.displayName, "pubkey": $0.pubkey] }
         if !mentionDicts.isEmpty {
             payload["mentions"] = mentionDicts
@@ -349,8 +423,14 @@ final class ComposeViewModel {
         autosaveTask = nil
     }
 
+    private static let publicAnswerKey = "publicAnswer"
+
     private func loadLocalAutosave() {
         guard let payload = UserDefaults.standard.dictionary(forKey: autosaveKey) else { return }
+        // An older copy of an answer may be a private one. It opens with the switch on, and
+        // as a private answer's text it doesn't stay on the phone.
+        if case .reply = mode, payload[Self.publicAnswerKey] as? Bool != true { isPrivate = true }
+        if isPrivate { clearLocalAutosave() }
         let saved = payload["content"] as? String ?? ""
         let restored: [ComposeAttachment] = (payload["attachments"] as? [[String: Any]] ?? []).compactMap { d in
             guard let url = d["url"] as? String, !url.isEmpty else { return nil }
@@ -486,9 +566,8 @@ final class ComposeViewModel {
         // Not while a public comment is on its way out.
         guard !isPrivateLocked, !isCommentInFlight else { return }
         isPrivate.toggle()
-        // What was typed so far may be saved already. It would come back as a public
-        // reply the next time this composer opens.
-        if isPrivate { clearLocalAutosave() } else { scheduleLocalAutosave() }
+        // It's about private replies only.
+        if !isPrivate, lastError == Self.privateDraftMessage { lastError = nil }
         // A private reply is sent now or not at all: the scheduler takes no
         // gift wraps. A time left set would be silently ignored, so it goes,
         // and the composer says so.
@@ -496,6 +575,8 @@ final class ComposeViewModel {
             scheduleAt = nil
             scheduleNotice = Self.scheduleClearedForPrivateNotice
         }
+        // The plain text saved so far must not outlive the switch.
+        if isPrivate { clearLocalAutosave() } else { scheduleLocalAutosave() }
     }
 
     // MARK: - Poll mutation
@@ -1225,7 +1306,7 @@ final class ComposeViewModel {
     /// When `scheduleAt` is set, the countdown is skipped (no rush — the
     /// scheduler holds the post until the chosen time).
     func publish() {
-        guard countdownSeconds == nil, !isPublishing else { return }
+        guard countdownSeconds == nil, !isPublishing, !isSavingDraft else { return }
         if let validation = validate() {
             lastError = validation
             return
@@ -1358,6 +1439,8 @@ final class ComposeViewModel {
         restoredParentRelayHint = nil
         restoredRootRelayHint = nil
         restoredQuoteRelayHint = nil
+        answersUnseenPost = false
+        guessedAuthor = false
 
         let hasNip22RootScope = draft.tags.contains { tag in
             tag.count >= 2 && (tag[0] == "E" || tag[0] == "A" || tag[0] == "I") && !tag[1].isEmpty
@@ -1405,6 +1488,8 @@ final class ComposeViewModel {
             )
             restoredRootRelayHint = Nip22.rootRelayHint(of: parentStub)
             mode = .reply(parent: parentStub, root: nil)
+            answersUnseenPost = true
+            guessedAuthor = eTag.count < 4 || eTag[3].isEmpty
         } else {
             let replyTag = draft.tags.first(where: {
                 $0.count >= 4 && $0[0] == "e" && $0[3] == "reply"
@@ -1472,6 +1557,8 @@ final class ComposeViewModel {
                     createdAt: 0, tags: parentStubTags, content: "", sig: ""
                 )
                 mode = .reply(parent: parentStub, root: rootStub)
+                answersUnseenPost = true
+                guessedAuthor = parentTag.count < 5 || parentTag[4].isEmpty
             } else if let quoteTag = draft.tags.first(where: { $0.count >= 2 && $0[0] == "q" }) {
                 let quotedId = quoteTag[1]
                 restoredQuoteRelayHint = quoteTag.count >= 3
@@ -1493,11 +1580,12 @@ final class ComposeViewModel {
             }
         }
 
-        // Android saves a private reply as a draft too, marked inside its encrypted part.
-        // It has to open as private here, or it would be sent for everyone to see.
-        if case .reply = mode, draft.tags.contains(where: { $0.first == Nip37.privateReplyTag }) {
-            isPrivate = true
-        }
+        // A draft without the switch comes from a version that didn't keep it, so an answer
+        // opens as a private one. The member can still turn it off.
+        if case .reply = mode { isPrivate = draft.privateReply ?? true } else { isPrivate = false }
+        isPrivateLocked = false
+        lockIfAnsweringPrivate()
+        if isPrivate { scheduleAt = nil }
     }
 
     /// The recipe a saved comment answers, rebuilt from the comment's own tags. Unsigned:
@@ -1521,16 +1609,21 @@ final class ComposeViewModel {
     /// draft to wire a "Draft saved → tap to reopen" toast.
     @discardableResult
     func saveDraft() async -> Nip37.Draft? {
-        // Drafts publish a kind 31234 NIP-37 wrapper to the user's relays. A
-        // private reply explicitly opted out of that — refuse to save a draft
-        // whose intent was to never touch public infrastructure.
-        if isPrivate { return nil }
         let trimmed = content.trimmingCharacters(in: .whitespacesAndNewlines)
         let uploaded = attachments.filter { $0.url != nil }
         guard !trimmed.isEmpty || !uploaded.isEmpty else { return nil }
+        isSavingDraft = true
+        defer { isSavingDraft = false }
+        lastError = nil
+        await checkPrivacy()
+        guard canSaveAsDraft() else { return nil }
+        // An answer keeps its switch, in the encrypted part only.
+        let privateReply: Bool? = if case .reply = mode { isPrivate } else { nil }
 
-        let dTag = currentDraftId ?? Nip37.newDraftId()
-        currentDraftId = dTag
+        // Not `currentDraftId` until it's saved: that would stop the local autosave, and a
+        // failed save would leave the text nowhere.
+        let dTag = currentDraftId ?? triedDraftId ?? Nip37.newDraftId()
+        triedDraftId = dTag
 
         let materialized = materializeMentions(content)
         // Inner kind matches the post the draft will publish as: 1 for a
@@ -1557,11 +1650,19 @@ final class ComposeViewModel {
             return key != "client" && key != "imeta"
         }
         innerTags.append(contentsOf: AttachmentModel.draftImetaTags(for: uploaded))
+        // A guessed author isn't written down: the next time it would pass for a known one.
+        if guessedAuthor, case .reply(let parent, _) = mode {
+            let place = innerKind == Nip22.kindComment ? 3 : 4
+            innerTags = innerTags.map { tag in
+                guard tag.count > place, tag[0] == "e", tag[1] == parent.id else { return tag }
+                return Array(tag.prefix(place))
+            }
+        }
 
         let now = NostrClock.now()
         let innerJSON = Nip37.serializeInner(
             pubkeyHex: signingKeypair.pubkey, innerKind: innerKind,
-            content: materialized, tags: innerTags, createdAt: now
+            content: materialized, tags: innerTags, createdAt: now, privateReply: privateReply
         )
         // NIP-37 encrypts the inner event to the user's own pubkey. For a
         // remote-signer account this is a NIP-44 round-trip to the signer;
@@ -1592,12 +1693,15 @@ final class ComposeViewModel {
             return nil
         }
 
+        // A signer app can take a minute, and the switch may have been turned on meanwhile.
+        guard canSaveAsDraft() else { return nil }
         let relays = topWriteRelays()
         let succeeded = await RelayPool.publish(event: wrapper, to: relays, timeout: 8)
         guard !succeeded.isEmpty else {
             lastError = "Couldn't reach a relay to save the draft."
             return nil
         }
+        currentDraftId = dTag
         draftSaved = true
         return Nip37.Draft(
             dTag: dTag,
@@ -1605,16 +1709,26 @@ final class ComposeViewModel {
             content: materialized,
             tags: innerTags,
             createdAt: now,
-            wrapperEventId: wrapper.id
+            wrapperEventId: wrapper.id,
+            privateReply: privateReply
         )
+    }
+
+    /// False for a private reply while those can't be saved as drafts. The composer then stays
+    /// open and says so, and a draft it was opened from stays as it was.
+    private func canSaveAsDraft() -> Bool {
+        guard case .reply = mode, isPrivate, !savesPrivateDrafts else { return true }
+        lastError = Self.privateDraftMessage
+        return false
     }
 
     /// Mark the active draft as deleted by publishing an empty-content NIP-37
     /// replacement under the same `d` tag. Called after a successful publish
     /// of the underlying note so the draft doesn't linger.
     private func clearDraftOnPublish() async {
-        guard let dTag = currentDraftId else { return }
+        guard let dTag = currentDraftId ?? triedDraftId else { return }
         currentDraftId = nil
+        triedDraftId = nil
         let now = NostrClock.now()
         let innerJSON = Nip37.serializeInner(
             pubkeyHex: signingKeypair.pubkey, innerKind: 1, content: "", tags: [], createdAt: now
@@ -1735,11 +1849,22 @@ final class ComposeViewModel {
         // immediately: `publishRoute` blocks it. The rumor body goes through
         // `composeNoteContent` like every other publish path, so attachments
         // ride the same slots.
+        await checkPrivacy()
         switch publishRoute {
         case .blocked(let reason):
             lastError = reason
             return
         case .privateReply:
+            let shown = answeredAuthor
+            await findAnsweredAuthor()
+            if answeredAuthor != shown {
+                lastError = Self.answeredAuthorChangedMessage
+                return
+            }
+            if guessedAuthor {
+                lastError = Self.answeredPostMissingMessage
+                return
+            }
             if case .reply(let parent, let root) = mode {
                 await runPrivateReplyPipeline(parent: parent, root: root)
             }
@@ -1787,9 +1912,10 @@ final class ComposeViewModel {
             relays: relayTargets,
             autosaveKey: autosaveKey,
             autosaveSnapshot: autosaveRestoreSnapshot(),
-            draftIdToClear: currentDraftId
+            draftIdToClear: currentDraftId ?? triedDraftId
         )
         currentDraftId = nil
+        triedDraftId = nil
         // Empty the bucket here rather than in the sheet's `onDisappear`: the
         // publisher can fail (and restore the draft) before the dismissal
         // animation finishes, and a later clear would wipe the restore.
@@ -1901,6 +2027,9 @@ final class ComposeViewModel {
             // Never "send it now anyway": the person asked for a later time.
             return scheduleAt == nil ? .privateReply : .blocked(Self.privateScheduleConflictMessage)
         }
+        if case .quote(let quoted) = mode, PrivateInteractionStore.shared.contains(quoted.id) {
+            return .blocked(Self.privateQuoteMessage)
+        }
         if let scheduleAt { return .schedule(at: Int(scheduleAt.timeIntervalSince1970)) }
         return .now
     }
@@ -1955,12 +2084,12 @@ final class ComposeViewModel {
         let body = appendQuoteUri(to: AttachmentModel.composeNoteContent(text: materialized, media: attachments))
 
         // Build the rumor's extra tag set: mentions, pubkey refs from inline
-        // nostr URIs, hashtags, and the client tag. NIP-10 e/p tags are added
-        // inside the publisher via `Nip10.buildReplyTags` — passing them here
-        // would just be deduplicated against the canonical set.
+        // nostr URIs, hashtags, and the client tag. The e/p tags are added
+        // inside the publisher — passing them here would just be deduplicated
+        // against the canonical set.
         var extras: [[String]] = []
         var existingP = Set<String>()
-        for tag in Nip10.buildReplyTags(replyTo: parent, relayHint: "", root: root) where tag.count >= 2 && tag[0] == "p" {
+        for tag in PrivateReplyPublisher.replyTags(to: parent, root: root) where tag.count >= 2 && tag[0] == "p" {
             existingP.insert(tag[1])
         }
         for mention in mentions where !existingP.contains(mention.pubkey) {
@@ -1977,7 +2106,8 @@ final class ComposeViewModel {
 
         do {
             let synthetic = try await PrivateReplyPublisher.send(
-                keypair: keypair,
+                // The account shown in the composer.
+                keypair: signingKeypair,
                 parent: parent,
                 root: root,
                 content: body,
@@ -1990,14 +2120,18 @@ final class ComposeViewModel {
             await clearDraftOnPublish()
             publishedEventId = synthetic.id
             Haptics.shared.pulse()
+        } catch PrivateReplyPublisher.SendError.noCertainRecipient {
+            lastError = Self.privateReplyRecipientUnknownMessage
         } catch PrivateReplyPublisher.SendError.noRecipientRelays {
             lastError = "Recipient has no DM relays."
         } catch PrivateReplyPublisher.SendError.noOwnRelays {
             lastError = "Add a DM relay in settings to send private replies."
+        } catch PrivateReplyPublisher.SendError.cannotSign {
+            lastError = "This account can't send private replies from this phone."
         } catch PrivateReplyPublisher.SendError.wrapFailed {
             lastError = "Failed to encrypt the private reply."
-        } catch let PrivateReplyPublisher.SendError.publishFailed(recipientTried, ownTried) {
-            lastError = "No relay accepted the private reply (tried \(recipientTried) recipient relays, \(ownTried) own relays). Check the Xcode console for per-relay rejection reasons."
+        } catch PrivateReplyPublisher.SendError.publishFailed {
+            lastError = Self.privateReplyNotConfirmedMessage
         } catch {
             lastError = "Failed to send private reply: \(error)"
         }

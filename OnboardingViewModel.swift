@@ -52,9 +52,7 @@ final class OnboardingViewModel {
         )
         let profileAndFollows = profileAndFollowsResult.events
 
-        if let profileEvent = profileAndFollows
-            .filter({ $0.kind == 0 })
-            .max(by: { $0.createdAt < $1.createdAt }) {
+        if let profileEvent = CheckedEvents.newest(profileAndFollows, kind: 0, by: keypair.pubkey) {
             parseProfile(profileEvent)
         }
 
@@ -62,12 +60,8 @@ final class OnboardingViewModel {
 
         var followPubkeys: [String] = []
         var followCreatedAt = 0
-        if let followEvent = profileAndFollows
-            .filter({ $0.kind == 3 })
-            .max(by: { $0.createdAt < $1.createdAt }) {
-            followPubkeys = followEvent.tags.compactMap { tag in
-                tag.count >= 2 && tag[0] == "p" ? tag[1] : nil
-            }
+        if let followEvent = CheckedEvents.newest(profileAndFollows, kind: 3, by: keypair.pubkey) {
+            followPubkeys = FollowsCache.follows(in: followEvent)
             followCreatedAt = followEvent.createdAt
         }
 
@@ -106,14 +100,7 @@ final class OnboardingViewModel {
 
         phase = .buildingScoreBoard
 
-        var bestByAuthor: [String: NostrEvent] = [:]
-        for event in allRelayListEvents {
-            if let existing = bestByAuthor[event.pubkey] {
-                if event.createdAt > existing.createdAt { bestByAuthor[event.pubkey] = event }
-            } else {
-                bestByAuthor[event.pubkey] = event
-            }
-        }
+        let bestByAuthor = CheckedEvents.newestByAuthor(allRelayListEvents, kind: 10002)
 
         // Populate the inbox-relay cache from the same kind:10002 events so threads can find
         // each follow's read relays without re-fetching.

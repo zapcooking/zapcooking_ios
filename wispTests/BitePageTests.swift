@@ -189,7 +189,8 @@ struct BitePageTests {
         #expect(line("Plum cake", "Cooking video: with sound") == "Cooking video: with sound")
     }
 
-    @Test func withBitesOffNothingIsAClip() {
-        #expect(!BitePage.isClip(Self.clip()) && !BitePage.isClip(Self.clip(kind: 22)) && !BitePage.isClip(nil))
+    @Test func onlyAClipIsAClip() {
+        #expect(BitePage.isClip(Self.clip()) && BitePage.isClip(Self.clip(kind: 22)))
+        #expect(!BitePage.isClip(Self.clip(kind: 1)) && !BitePage.isClip(nil))
     }
 }

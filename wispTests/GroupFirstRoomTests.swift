@@ -3,7 +3,8 @@ import Testing
 @testable import wisp
 
 /// Issues #347 and #355: room changes and messages must wait for the login.
-/// Issue #350: what an account started must leave the next account's connection alone.
+/// Issues #350 and #394: what an account started must leave the next account's connection alone.
+/// Issue #397: a connection closes when no room needs it.
 /// Nothing here goes online.
 @Suite @MainActor struct GroupFirstRoomTests {
     private let relay = "wss://fake.relay.test"
@@ -116,7 +117,7 @@ import Testing
         let pantry = Pantry()
         let (rooms, pool, _) = try makeRooms(pantry)
 
-        let result = await rooms.createGroup(relayUrl: relay, name: "New room")
+        let result = await rooms.createGroup(relayUrl: relay, groupId: Nip29.generateGroupId(), name: "New room")
 
         #expect(worked(result))
         #expect(pantry.log == ["9007 true", "9002 true"])
@@ -164,6 +165,19 @@ import Testing
             #expect(model.messageText.isEmpty && model.replyTarget == nil)
             #expect(model.room?.messages.map(\.content) == ["Dinner at seven"])
             #expect(model.room?.messages.first?.replyToId == "first")
+        }
+    }
+
+    /// Issue #396.
+    @Test func aReactionRightAfterConnecting_waitsForTheLogin() async throws {
+        let pantry = Pantry(loginTime: 0.2, readTime: 0.2)
+        try await withRoom(pantry) { model in
+            model.repository.addMessage(message("first"), relayUrl: relay, groupId: group)
+
+            await model.sendReaction(messageId: "first", targetPubkey: "someone", emoji: "+")
+
+            #expect(pantry.log == ["7 true"])
+            #expect(model.room?.messages.first?.reactions == ["+": [model.keypair.pubkey]])
         }
     }
 
@@ -302,8 +316,7 @@ import Testing
         let secondRooms = GroupListViewModel(keypair: secondKeypair, pool: pool, sendList: { _, _ in })
         if firstIsInTheRoom { await firstRooms.silentJoin(relayUrl: relay, groupId: group) }
         let running = Task { await action(firstRooms) }
-        let deadline = Date().addingTimeInterval(8)
-        while Date() < deadline, transport.latest?.sentAuthEventId == nil { try await Task.sleep(for: .milliseconds(10)) }
+        await eventually { transport.latest?.sentAuthEventId != nil }
 
         await secondRooms.silentJoin(relayUrl: relay, groupId: group)
         pantry.answerLogins()
@@ -311,23 +324,189 @@ import Testing
 
         #expect(transport.opened.count == 2)
         let socket = try #require(transport.latest)
-        while Date() < deadline, await pool.authState(relayUrl: relay) != .authenticated {
-            try await Task.sleep(for: .milliseconds(10))
-        }
+        await eventually { await pool.authState(relayUrl: relay) == .authenticated }
         #expect(await pool.authState(relayUrl: relay) == .authenticated)
         #expect(!socket.cancelled)
         for kind in ["msg", "meta", "admins", "members", "react"] { #expect(!isClosed(socket, kind), "\(kind)") }
 
-        // News from the relay still reaches the room.
-        let sender = try makeRooms(transport).2
+        try await expectNews(on: socket, reaches: secondRooms)
+        await tearDown(firstRooms, pool)
+        await tearDown(secondRooms, pool)
+    }
+
+    /// Each wait has its own time: on a busy Mac one long wait must not use up the next one's.
+    private func eventually(_ condition: () async -> Bool) async {
+        let deadline = Date().addingTimeInterval(8)
+        while Date() < deadline, await !condition() { try? await Task.sleep(for: .milliseconds(10)) }
+    }
+
+    /// News from the relay still reaches the room.
+    private func expectNews(on socket: FakeGroupSocket, reaches rooms: GroupListViewModel) async throws {
+        let sender = try makeRooms(FakeGroupTransport()).2
         let event = try await Signer.sign(keypair: sender, kind: Nip29.kindGroupMetadata,
                                           tags: [["d", group], ["name", "Still here"]], content: "")
         socket.feed("[\"EVENT\",\"grp-meta-\(group)\",\(event.toJSON())]")
-        func name() -> String? { secondRooms.repository.getRoom(relayUrl: relay, groupId: group)?.metadata?.name }
-        while Date() < deadline, name() != "Still here" { try await Task.sleep(for: .milliseconds(10)) }
+        func name() -> String? { rooms.repository.getRoom(relayUrl: relay, groupId: group)?.metadata?.name }
+        await eventually { name() == "Still here" }
         #expect(name() == "Still here")
+    }
+
+    private func requests(_ socket: FakeGroupSocket, _ kind: String) -> Int { socket.reqCount(subId: "grp-\(kind)-\(group)") }
+
+    /// After a join, the app asks for the room again two seconds later.
+    @Test func aSwitchRightAfterAJoin_leavesTheNextAccountsConnectionOpen() async throws {
+        let pantry = Pantry()
+        let transport = FakeGroupTransport(answer: { pantry.answer($0, $1) })
+        let (firstRooms, pool, _) = try makeRooms(transport)
+        let secondRooms = GroupListViewModel(keypair: try makeRooms(transport).2, pool: pool, sendList: { _, _ in })
+        let joining = Task { await firstRooms.joinGroup(relayUrl: relay, groupId: group) }
+        await eventually { firstRooms.repository.getRoom(relayUrl: relay, groupId: group) != nil }
+
+        await secondRooms.silentJoin(relayUrl: relay, groupId: group)
+        #expect(worked(await joining.value))
+        try await Task.sleep(for: .milliseconds(200))
+
+        #expect(transport.opened.count == 2)
+        let socket = try #require(transport.latest)
+        #expect(!socket.cancelled)
+        for kind in ["msg", "meta", "admins", "members", "react"] { #expect(!isClosed(socket, kind), "\(kind)") }
+        try await expectNews(on: socket, reaches: secondRooms)
         await tearDown(firstRooms, pool)
         await tearDown(secondRooms, pool)
+    }
+
+    /// The old account's screens go away after the new account has connected.
+    @Test func whatAStoppedAccountStillDoes_leavesTheNextAccountsConnectionOpen() async throws {
+        let pantry = Pantry()
+        let transport = FakeGroupTransport(answer: { pantry.answer($0, $1) })
+        let (firstRooms, pool, _) = try makeRooms(transport)
+        let secondRooms = GroupListViewModel(keypair: try makeRooms(transport).2, pool: pool, sendList: { _, _ in })
+        await firstRooms.silentJoin(relayUrl: relay, groupId: "other-group")
+        await secondRooms.silentJoin(relayUrl: relay, groupId: group)
+
+        firstRooms.stop()
+        // A room from its list on the relays, which took a while.
+        await firstRooms.silentJoin(relayUrl: relay, groupId: group)
+        try await Task.sleep(for: .milliseconds(200))
+
+        #expect(transport.opened.count == 2)
+        let socket = try #require(transport.latest)
+        #expect(!socket.cancelled)
+        try await expectNews(on: socket, reaches: secondRooms)
+        await tearDown(firstRooms, pool)
+        await tearDown(secondRooms, pool)
+    }
+
+    @Test func aJoinedRoom_isAskedForAgainOnTheSameConnection() async throws {
+        let pantry = Pantry()
+        let transport = FakeGroupTransport(answer: { pantry.answer($0, $1) })
+        let (rooms, pool, _) = try makeRooms(transport)
+
+        #expect(worked(await rooms.joinGroup(relayUrl: relay, groupId: group)))
+
+        let socket = try #require(transport.latest)
+        await eventually { requests(socket, "msg") >= 2 }
+        #expect(requests(socket, "msg") == 2)
+        #expect(transport.opened.count == 1 && !socket.cancelled)
+        // The end of the first request must not end the second one, which has the same name.
+        try await Task.sleep(for: .milliseconds(200))
+        try await expectNews(on: socket, reaches: rooms)
+        await tearDown(rooms, pool)
+    }
+
+    /// The end of the first request arrives after the second one, with the same name, has started.
+    @Test func theLateEndOfARequest_leavesTheNextOneWithItsNameOpen() async throws {
+        let transport = FakeGroupTransport()
+        let (_, pool, keypair) = try makeRooms(transport)
+        await pool.ensureRelay(relay, keypair: keypair)
+        let filter = NostrFilter(kinds: [Nip29.kindGroupMetadata])
+        let event = try await Signer.sign(keypair: keypair, kind: Nip29.kindGroupMetadata, tags: [["d", group]], content: "")
+        let news = "[\"EVENT\",\"same\",\(event.toJSON())]"
+        let first = await pool.subscribe(relayUrl: relay, filter: filter, subId: "same")
+        let socket = try #require(transport.latest)
+        let (heard, hears) = AsyncStream<Void>.makeStream()
+        let firstReader = Task { for await _ in first { hears.yield() } }
+        socket.feed(news)
+        for await _ in heard { break }
+        try await Task.sleep(for: .milliseconds(100)) // it waits for the next one now
+
+        let second = await pool.replace(firstReader, relayUrl: relay, filter: filter, subId: "same", ownedBy: keypair.pubkey)
+        await firstReader.value
+        try await Task.sleep(for: .milliseconds(200))
+
+        #expect(socket.reqCount(subId: "same") == 2)
+        #expect(socket.sent.filter { $0 == "[\"CLOSE\",\"same\"]" }.count == 1)
+        socket.feed(news)
+        let reader = Task { for await case .event(let got) in second { return got.id }; return "" }
+        #expect(await reader.value == event.id)
+        await pool.shutdownAll()
+    }
+
+    @Test func aRoomLeftRightAfterTheJoin_isNotAskedForAgain() async throws {
+        let pantry = Pantry()
+        let transport = FakeGroupTransport(answer: { pantry.answer($0, $1) })
+        let (rooms, pool, _) = try makeRooms(transport)
+        await rooms.silentJoin(relayUrl: relay, groupId: "other-group")
+        let joining = Task { await rooms.joinGroup(relayUrl: relay, groupId: group) }
+        let socket = try #require(transport.latest)
+        await eventually { requests(socket, "msg") == 1 }
+
+        await rooms.removeFromList(relayUrl: relay, groupId: group)
+        _ = await joining.value
+        try await Task.sleep(for: .milliseconds(200))
+
+        #expect(requests(socket, "msg") == 1)
+        #expect(transport.opened.count == 1 && !socket.cancelled)
+        await tearDown(rooms, pool)
+    }
+
+    @Test func theConnection_closesWithTheLastRoomOnTheRelay() async throws {
+        let transport = FakeGroupTransport()
+        let (rooms, pool, _) = try makeRooms(transport)
+        await rooms.silentJoin(relayUrl: relay, groupId: group)
+        await rooms.silentJoin(relayUrl: relay, groupId: "other-group")
+        let socket = try #require(transport.latest)
+
+        await rooms.removeFromList(relayUrl: relay, groupId: group)
+        #expect(!socket.cancelled)
+        await rooms.removeFromList(relayUrl: relay, groupId: "other-group")
+
+        #expect(socket.cancelled && transport.opened.count == 1)
+        #expect(await pool.authState(relayUrl: relay) == nil)
+    }
+
+    /// The new room isn't on the list yet while its join waits.
+    @Test func leavingTheOnlyRoom_keepsTheConnectionForAJoin() async throws {
+        let pantry = Pantry(holdsLogins: true)
+        let transport = FakeGroupTransport(answer: { pantry.answer($0, $1) })
+        let (rooms, pool, _) = try makeRooms(transport)
+        await rooms.silentJoin(relayUrl: relay, groupId: "other-group")
+        let joining = Task { await rooms.joinGroup(relayUrl: relay, groupId: group) }
+        let socket = try #require(transport.latest)
+        await eventually { socket.sent.contains { $0.hasPrefix("[\"REQ\",\"grp-login-") } && socket.sentAuthEventId != nil }
+
+        await rooms.removeFromList(relayUrl: relay, groupId: "other-group")
+        #expect(!socket.cancelled)
+        pantry.answerLogins()
+
+        #expect(worked(await joining.value))
+        #expect(transport.opened.count == 1)
+        await tearDown(rooms, pool)
+    }
+
+    /// An account added without its key can't sign the join.
+    @Test func aJoinThatCannotBeSigned_closesItsConnection() async throws {
+        let transport = FakeGroupTransport()
+        let (_, pool, other) = try makeRooms(transport)
+        let flag = "watch_only_\(other.pubkey)"
+        UserDefaults.standard.set(true, forKey: flag)
+        defer { UserDefaults.standard.removeObject(forKey: flag) }
+        let rooms = GroupListViewModel(keypair: Keypair(privkey: "", pubkey: other.pubkey), pool: pool, sendList: { _, _ in })
+
+        #expect(!worked(await rooms.joinGroup(relayUrl: relay, groupId: group)))
+
+        #expect(try #require(transport.latest).cancelled)
+        #expect(await pool.authState(relayUrl: relay) == nil)
     }
 
     /// Issue #350.
@@ -336,7 +515,7 @@ import Testing
     }
 
     @Test func aFailedNewRoom_leavesTheNextAccountsConnectionOpen() async throws {
-        try await switchAccounts(during: { [relay] in await self.worked($0.createGroup(relayUrl: relay, name: "New room")) })
+        try await switchAccounts(during: { [relay] in await self.worked($0.createGroup(relayUrl: relay, groupId: Nip29.generateGroupId(), name: "New room")) })
     }
 
     /// Both accounts are in the room, so their subscriptions have the same names.
@@ -368,16 +547,12 @@ import Testing
         let sending = Task { result = await pool.publishWithAuthRetry(event, to: relay, loginWaitSeconds: 0.1) }
         let socket = try #require(transport.latest)
         // The request for the login is over, and the change waits for the login itself.
-        let deadline = Date().addingTimeInterval(8)
-        while Date() < deadline, !socket.sent.contains(where: { $0.hasPrefix("[\"CLOSE\",\"grp-login-") }) {
-            try await Task.sleep(for: .milliseconds(10))
-        }
-        try await Task.sleep(for: .milliseconds(100))
+        await eventually { socket.sent.contains { $0.hasPrefix("[\"CLOSE\",\"grp-login-") } && socket.sentAuthEventId != nil }
         #expect(result == nil && socket.sentAuthEventId != nil)
 
         socket.dropConnection()
 
-        while Date() < deadline, result == nil { try await Task.sleep(for: .milliseconds(10)) }
+        await eventually { result != nil }
         #expect(result == .network)
         sending.cancel()
         await pool.shutdownAll()
@@ -434,5 +609,14 @@ import Testing
         #expect(result == .network)
         #expect(Date().timeIntervalSince(start) < 8)
         await pool.shutdownAll()
+    }
+}
+
+private extension GroupRelayPool {
+    /// All in one step, so the end of the cancelled reader's request comes after it.
+    func replace(_ reader: Task<Void, Never>, relayUrl: String, filter: NostrFilter, subId: String, ownedBy pubkey: String) -> AsyncStream<GroupSubEvent> {
+        reader.cancel()
+        cancelSubscription(relayUrl: relayUrl, subId: subId, ownedBy: pubkey)
+        return subscribe(relayUrl: relayUrl, filter: filter, subId: subId, ownedBy: pubkey)
     }
 }

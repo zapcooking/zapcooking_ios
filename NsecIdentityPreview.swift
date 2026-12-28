@@ -95,7 +95,7 @@ struct NsecIdentityPreview: View {
             )
             guard generation == lookupGeneration, previewPubkey == pubkey else { return }
             isLookingUpProfile = false
-            if let best = results.filter({ $0.kind == 0 }).max(by: { $0.createdAt < $1.createdAt }),
+            if let best = CheckedEvents.newest(results, kind: 0, by: pubkey),
                let updated = ProfileRepository.shared.updateFromEvent(best) {
                 previewProfile = updated
             }

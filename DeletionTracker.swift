@@ -1,57 +1,61 @@
 import Foundation
 
-/// Tracks NIP-09 (kind 5) deletion events and provides a fast lookup for
-/// whether a given event id has been deleted.
+/// Tracks NIP-09 (kind 5) deletion requests and says whether a post's author asked to delete it.
 ///
-/// NIP-09 lets an author delete their own event by publishing kind 5 with
-/// `e` tags naming the events to retract. Without tracking these, a deleted
-/// note stays visible — relays may keep their copy, and the local cache
-/// certainly does.
+/// Without this, a deleted note stays visible: relays may keep their copy, and the local cache
+/// certainly does. Requests come from the follows feed, open threads, profiles, search and the
+/// check of a single quoted note.
 ///
-/// Deletions are discovered two ways:
-/// 1. The follows feed subscription includes kind 5, so deletions from
-///    followed authors arrive live.
-/// 2. On launch, a catch-up query pulls recent kind-5 events from the
-///    user's own write relays and indexers.
+/// Only the author of a post can delete it. A request says who signed it, but not who wrote the
+/// posts it names, and it can arrive before them. So each id is kept with its signer, and
+/// `isDeletedForEvent` compares that with the post's author when it is asked. A request counts
+/// only when its signature is valid.
 ///
-/// Only deletions from the event's own author are honoured (NIP-09
-/// requirement); a third party can't delete someone else's note.
+/// Every request it takes in is announced as `.eventDeletionRecorded`, whichever screen it came
+/// in through, so that all open lists drop the posts.
 ///
-/// Callers are on the MainActor (`FeedViewModel`, `ProfileViewModel`,
-/// `SearchViewModel`, `ThreadViewModel`), so nothing here may block: ingest
-/// only touches memory under the lock, and the UserDefaults write is
-/// debounced onto `saveQueue`. See `scheduleSave`.
+/// Lookups never block: they only read memory under the lock. Files are read once at the start
+/// and written on `saveQueue`.
 nonisolated final class DeletionTracker: @unchecked Sendable {
     static let shared = DeletionTracker()
 
-    /// Soft cap so a runaway stream of kind-5 events from a malicious relay
-    /// can't grow this unbounded. At ~64 bytes per id, 50k entries is ~3 MB.
-    private static let maxIds = 50_000
+    /// Keeps a stream of requests from growing this without end. A full one is about 4 MB on disk.
+    static let mostRequests = 50_000
 
-    /// Window over which ingests coalesce into a single write. A burst — a
-    /// profile's kind-5 catch-up returns hundreds of events across ~25
-    /// relays — then costs one serialization instead of one per event.
-    private static let saveDebounce: DispatchTimeInterval = .milliseconds(750)
+    /// A burst of requests is written once.
+    private static let saveDelay: DispatchTimeInterval = .milliseconds(750)
+    /// And announced once: every open list goes through its posts each time.
+    private static let announceDelay: DispatchTimeInterval = .milliseconds(100)
 
-    private var deletedIds: Set<String> = []
-    /// target event id -> pubkeys that signed a kind-5 naming it.
-    ///
-    /// `deletedIds` answers "was this retracted" for the app-wide safety gate,
-    /// which trusts the optional author hint inside the kind-5. That hint is
-    /// absent on most requests, so it can't distinguish an author retracting
-    /// their own note from a stranger naming someone else's. Keeping the
-    /// signer lets a caller that already knows the target's author demand a
-    /// match — see `isDeleted(eventId:author:)`.
-    private var requestSigners: [String: Set<String>] = [:]
+    private let defaults: UserDefaults
+    private let file: URL?
+    private let limit: Int
+
+    private let lock = NSLock()
+    /// Post id -> who signed a request naming it -> how many were kept before that one.
+    private var signers: [String: [String: Int]] = [:]
+    private var count = 0
+    private var nextNumber = 0
+
+    /// What older versions of the app saved: ids without a signer. It stays as it was.
+    private var oldIds: Set<String> = []
+    /// The requests saved by older versions have been checked and are in `signers`.
+    private var savedAreChecked = false
+
+    /// The file is there but can't be read right now. Nothing is written over it.
+    private var isFileUnread = false
+    private var isUnsaved = false
+    private var isSaveQueued = false
+    private var isSoonQueued = false
+    /// Not announced yet. Author -> the posts they asked to delete.
+    private var unannounced: [String: Set<String>] = [:]
+    /// Goes up when everything is cleared, so that work begun before it adds nothing.
+    private var round = 0
+
     /// Event ids already asked about over the network this session. A negative
     /// answer is cached too, or every re-render of a missing quote re-queries.
     private var checkedOverNetwork: Set<String> = []
     private var inflightChecks: [String: Task<Void, Never>] = [:]
-    private let lock = NSLock()
-
-    /// True while a debounced write is pending, so a burst enqueues exactly
-    /// one. Guarded by `lock`.
-    private var saveScheduled = false
 
     private let saveQueue = DispatchQueue(label: "talk.wisp.deletion-tracker.save", qos: .utility)
 
@@ -63,104 +67,159 @@ nonisolated final class DeletionTracker: @unchecked Sendable {
         return body()
     }
 
-    private init() {
-        load()
+    /// Everything but `shared` is for tests.
+    init(defaults: UserDefaults = .standard, file: URL? = DeletionTracker.standardFile, limit: Int = DeletionTracker.mostRequests) {
+        self.defaults = defaults
+        self.file = file
+        self.limit = limit
+        oldIds = Set(defaults.stringArray(forKey: Self.oldKey) ?? [])
+        readFile()
     }
 
-    /// Ingest a kind-5 deletion event. Returns true if it recorded an id the
-    /// tracker didn't already hold.
-    @discardableResult
-    func ingest(_ deletionEvent: NostrEvent) -> Bool {
-        ingestBatch([deletionEvent])
-    }
+    // MARK: - Asking
 
-    /// Batch ingest — from the persisted kind-5 events loaded on launch, or
-    /// from a profile's deletion catch-up query.
+    /// Whether `author` asked to delete the post `eventId` that they wrote.
     ///
-    /// One lock acquisition and at most one scheduled write for the whole
-    /// batch. Ingesting per-event used to re-serialize the entire id set to
-    /// UserDefaults once per event, synchronously on the MainActor: opening
-    /// the profile of an author with many deletions stalled the UI for
-    /// seconds and could trip the watchdog.
-    @discardableResult
-    func ingestBatch(_ events: [NostrEvent]) -> Bool {
-        // NIP-09: only the original author may delete. `Nip09.deletedEventIds`
-        // applies the rule once for both records below — the id set the
-        // app-wide gate reads and the signer-per-id map the quote card
-        // verifies against the target's real author — so a kind-5 with mixed
-        // `e` tags (some hinting at another author) can never mark an id as
-        // deleted through one path and not the other.
-        var newIds: [String] = []
-        var signers: [(id: String, signer: String)] = []
-        for event in events where event.kind == Nip09.kindDeletion {
-            for id in Nip09.deletedEventIds(event) {
-                newIds.append(id)
-                signers.append((id, event.pubkey))
-            }
+    /// An id saved by an older version has no signer. It counts for posts by an account on this
+    /// phone, so that what a member deleted stays deleted. For everyone else's it counts only
+    /// until the saved requests have been checked.
+    func isDeletedForEvent(eventId: String, author: String) -> Bool {
+        let (isSigned, isOld, isChecked) = withLock {
+            (signers[eventId]?[author] != nil, oldIds.contains(eventId), savedAreChecked)
         }
-
-        guard !newIds.isEmpty else { return false }
-
-        lock.lock()
-        var changed = false
-        for id in newIds {
-            if deletedIds.insert(id).inserted { changed = true }
-        }
-        for entry in signers {
-            requestSigners[entry.id, default: []].insert(entry.signer)
-        }
-        // Evict oldest entries if we've hit the cap. `Set<String>` is unordered,
-        // so "oldest" is arbitrary — this is just a memory safety valve.
-        if changed, deletedIds.count > Self.maxIds {
-            let surplus = deletedIds.count - Self.maxIds
-            deletedIds = Set(deletedIds.dropFirst(surplus))
-        }
-        lock.unlock()
-
-        // Re-ingesting a batch we already hold — every revisit to the same
-        // profile does exactly that — now costs nothing beyond the scan.
-        if changed { scheduleSave() }
-        return changed
+        if isSigned { return true }
+        guard isOld else { return false }
+        return !isChecked || accounts().contains(author)
     }
 
-    /// Fast lookup: has this event id been deleted?
-    ///
-    /// Honors the kind-5's optional author hint, which most requests omit —
-    /// see `isDeleted(eventId:author:)` for the stricter reading available
-    /// when the caller knows who wrote the target.
-    func isDeleted(_ id: String) -> Bool {
-        lock.lock()
-        let contains = deletedIds.contains(id)
-        lock.unlock()
-        return contains
-    }
-
-    /// Whether `author` retracted `eventId` — the strict NIP-09 reading, for
-    /// callers that already know the target's author.
-    ///
-    /// False when the author is unknown: an unattributable kind-5 proves
-    /// nothing, and treating it as proof would let anyone blank out someone
-    /// else's note by publishing one.
+    /// False when the author isn't known: then nobody can say whose request it is.
     func isDeleted(eventId: String, author: String?) -> Bool {
         guard let author else { return false }
-        lock.lock()
-        let signed = requestSigners[eventId]?.contains(author) ?? false
-        lock.unlock()
-        return signed
+        return isDeletedForEvent(eventId: eventId, author: author)
     }
 
-    /// Author-aware lookup for surfaces that hold the full target event (e.g.
-    /// `ThreadViewModel`). Enforces strict NIP-09 author matching whenever
-    /// signer records are loaded for `eventId` (rejecting forged kind-5s from
-    /// strangers), while falling back to the persisted `deletedIds` cold-start
-    /// set before `EventStore.loadDeletionEvents()` has populated `requestSigners`.
-    func isDeletedForEvent(eventId: String, author: String) -> Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        if let signers = requestSigners[eventId], !signers.isEmpty {
-            return signers.contains(author)
+    /// Whether `event` was deleted by its author, or is a repost of a post its author deleted. Who
+    /// wrote that post comes only from the signed copy inside.
+    func isDeleted(_ event: NostrEvent) -> Bool {
+        if isDeletedForEvent(eventId: event.id, author: event.pubkey) { return true }
+        guard let post = RepostedPost.copy(in: event) else { return false }
+        return isDeletedForEvent(eventId: post.id, author: post.pubkey)
+    }
+
+    /// Old ids hide posts by everyone until `checkSavedRequests` is done.
+    var isHidingOldIds: Bool { withLock { !savedAreChecked && !oldIds.isEmpty } }
+
+    private func accounts() -> Set<String> { Set(defaults.stringArray(forKey: "wisp_accounts") ?? []) }
+
+    // MARK: - Taking in requests
+
+    /// Take in one request. True when it counts: it names a post and its signature is valid, or
+    /// every post it names is already kept for its signer. Then the signature isn't checked again,
+    /// so true says nothing about that copy's own signature.
+    @discardableResult
+    func ingest(_ request: NostrEvent) -> Bool { take(request, in: nil) }
+
+    /// Take in several, away from the main thread. Returns those that count.
+    @discardableResult
+    func ingestBatch(_ events: [NostrEvent]) async -> [NostrEvent] {
+        await take(events, in: withLock { round })
+    }
+
+    private func take(_ events: [NostrEvent], in round: Int) async -> [NostrEvent] {
+        guard !events.isEmpty else { return [] }
+        return await Task.detached(priority: .userInitiated) { [self] in
+            events.filter { take($0, in: round) }
+        }.value
+    }
+
+    private func take(_ request: NostrEvent, in round: Int?) -> Bool {
+        let ids = Nip09.deletedEventIds(request)
+        guard !ids.isEmpty else { return false }
+        // Several relays send the same one, and it comes back at every start.
+        if withLock({ ids.allSatisfy { signers[$0]?[request.pubkey] != nil } }) { return true }
+        guard request.hasValidSignature() else { return false }
+        keep(ids, by: request.pubkey, in: round)
+        return true
+    }
+
+    /// For a private post, which is deleted on this phone only. No request is signed for it.
+    func deleteOnThisPhone(_ eventId: String, by author: String) {
+        keep([eventId], by: author, in: nil)
+    }
+
+    private func keep(_ ids: [String], by signer: String, in round: Int?) {
+        let (isNew, isFull, isFirst) = withLock { () -> (Bool, Bool, Bool) in
+            if let round, round != self.round { return (false, false, false) }
+            let before = count
+            let isFirst = unannounced.isEmpty
+            for id in ids where signers[id]?[signer] == nil {
+                signers[id, default: [:]][signer] = nextNumber
+                unannounced[signer, default: []].insert(id)
+                nextNumber += 1
+                count += 1
+            }
+            if count > before { isUnsaved = true }
+            return (count > before, count > limit, isFirst)
         }
-        return deletedIds.contains(eventId)
+        guard isNew else { return }
+        if isFirst {
+            DispatchQueue.main.asyncAfter(deadline: .now() + Self.announceDelay) { [self] in announce() }
+        }
+        if isFull { makeRoom() }
+        queueSave(soon: accounts().contains(signer))
+    }
+
+    private func announce() {
+        let requests = withLock {
+            defer { unannounced = [:] }
+            return unannounced
+        }
+        guard !requests.isEmpty else { return }
+        NotificationCenter.default.post(name: .eventDeletionRecorded, object: nil, userInfo: ["requests": requests])
+    }
+
+    /// Drops the oldest from strangers first, then those from people the member follows. What
+    /// an account on this phone deleted is never dropped.
+    private func makeRoom() {
+        let own = accounts()
+        let followed = own.reduce(into: Set<String>()) { all, account in
+            all.formUnion(defaults.stringArray(forKey: "follow_pubkeys_\(account)") ?? [])
+        }
+        withLock {
+            guard count > limit else { return }
+            var found: [(isFollowed: Bool, number: Int, id: String, signer: String)] = []
+            for (id, by) in signers {
+                for (signer, number) in by where !own.contains(signer) {
+                    found.append((followed.contains(signer), number, id, signer))
+                }
+            }
+            found.sort { $0.isFollowed == $1.isFollowed ? $0.number < $1.number : !$0.isFollowed }
+            // Some more than needed, or the next one would have to do this again.
+            for entry in found.prefix(count - limit * 9 / 10) {
+                signers[entry.id]?[entry.signer] = nil
+                if signers[entry.id]?.isEmpty == true { signers[entry.id] = nil }
+                count -= 1
+            }
+        }
+    }
+
+    // MARK: - The requests saved by older versions
+
+    /// Takes in the saved requests. Until this has been done once, old ids hide posts by
+    /// everyone. If the app is closed before the end, the next start begins again.
+    /// `load` returns nil when they can't be read.
+    func checkSavedRequests(_ load: () async -> [NostrEvent]?) async {
+        let round = withLock { self.round }
+        guard let requests = await load() else { return }
+        _ = await take(requests.sorted { $0.createdAt < $1.createdAt }, in: round)
+        let isFirst = withLock { () -> Bool in
+            guard round == self.round, !savedAreChecked else { return false }
+            savedAreChecked = true
+            isUnsaved = true
+            return true
+        }
+        // In one file with the requests, so one is never saved without the other.
+        if isFirst { await save() }
     }
 
     // MARK: - On-demand check
@@ -190,9 +249,7 @@ nonisolated final class DeletionTracker: @unchecked Sendable {
         let task = Task {
             let filter = await Nip09.deletionFilter(eventId: eventId, authors: [author])
             let events = await RelayPool.query(relays: relays, filter: filter, timeout: 5)
-            // Route through the normal ingest so the app-wide gate and the
-            // signer map learn about it too.
-            DeletionTracker.shared.ingestBatch(events)
+            await ingestBatch(events)
         }
         withLock { inflightChecks[eventId] = task }
 
@@ -218,52 +275,130 @@ nonisolated final class DeletionTracker: @unchecked Sendable {
         return Array(out.prefix(6))
     }
 
-    /// Drop everything, in memory and on disk. Called from the full app-data
-    /// wipe alongside the other in-memory singletons.
-    func clear() {
-        lock.lock()
-        deletedIds.removeAll()
-        requestSigners.removeAll()
-        checkedOverNetwork.removeAll()
-        let tasks = inflightChecks.values
-        inflightChecks.removeAll()
-        lock.unlock()
+    /// Stops the network checks. What was deleted stays known: the accounts that stay on this
+    /// phone need it.
+    func stopChecks() {
+        let tasks = withLock { () -> [Task<Void, Never>] in
+            defer {
+                checkedOverNetwork.removeAll()
+                inflightChecks.removeAll()
+            }
+            return Array(inflightChecks.values)
+        }
         tasks.forEach { $0.cancel() }
-        UserDefaults.standard.removeObject(forKey: Self.storageKey)
+    }
+
+    /// Drop everything, in memory and on disk, when all of the app's data is deleted.
+    func clear() {
+        stopChecks()
+        withLock {
+            round += 1
+            signers.removeAll()
+            count = 0
+            oldIds.removeAll()
+            savedAreChecked = false
+            isFileUnread = false
+            isUnsaved = false
+        }
+        defaults.removeObject(forKey: Self.oldKey)
+        // After a write that is under way.
+        saveQueue.sync { if let file { try? FileManager.default.removeItem(at: file) } }
     }
 
     // MARK: - Persistence
 
-    private static let storageKey = "nip09_deleted_event_ids"
+    private static let oldKey = "nip09_deleted_event_ids"
 
-    private func load() {
-        let ids = UserDefaults.standard.stringArray(forKey: Self.storageKey) ?? []
-        lock.lock()
-        deletedIds = Set(ids)
-        lock.unlock()
+    static var standardFile: URL? {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
+            .appendingPathComponent("wisp", isDirectory: true)
+            .appendingPathComponent("deletion_requests.json")
     }
 
-    /// Queue a debounced write of the whole set off the MainActor.
-    ///
-    /// Losing the tail of a debounce window to a kill is harmless: kind-5
-    /// events are persisted in `EventStore`, and `FeedViewModel.start`
-    /// re-seeds the tracker from them on the next launch. This store is a
-    /// cold-start fast path, not the source of truth.
-    private func scheduleSave() {
-        lock.lock()
-        if saveScheduled {
-            lock.unlock()
-            return
-        }
-        saveScheduled = true
-        lock.unlock()
+    /// `ids[n]` was named in a request signed by `signers[by[n]]`. The oldest is first.
+    nonisolated private struct Saved: Codable {
+        var isChecked: Bool
+        var signers: [String]
+        var ids: [String]
+        var by: [Int]
+    }
 
-        saveQueue.asyncAfter(deadline: .now() + Self.saveDebounce) { [self] in
-            lock.lock()
-            saveScheduled = false
-            let ids = Array(deletedIds)
-            lock.unlock()
-            UserDefaults.standard.set(ids, forKey: Self.storageKey)
+    private func readFile() {
+        guard let file, FileManager.default.fileExists(atPath: file.path) else {
+            return withLock { isFileUnread = false }
+        }
+        guard let data = try? Data(contentsOf: file) else {
+            return withLock { isFileUnread = true }
+        }
+        // A damaged file is as good as none: the saved requests are checked again.
+        let saved = try? JSONDecoder().decode(Saved.self, from: data)
+        withLock {
+            isFileUnread = false
+            guard let saved else { return }
+            for (id, index) in zip(saved.ids, saved.by) where saved.signers.indices.contains(index) {
+                guard signers[id]?[saved.signers[index]] == nil else { continue }
+                signers[id, default: [:]][saved.signers[index]] = nextNumber
+                nextNumber += 1
+                count += 1
+            }
+            if saved.isChecked { savedAreChecked = true }
+        }
+    }
+
+    /// `soon`: what an account on this phone deleted, so that closing the app doesn't lose it.
+    private func queueSave(soon: Bool) {
+        let isQueued = withLock { () -> Bool in
+            if soon {
+                defer { isSoonQueued = true }
+                return isSoonQueued
+            }
+            defer { isSaveQueued = true }
+            return isSaveQueued
+        }
+        guard !isQueued else { return }
+        saveQueue.asyncAfter(deadline: .now() + (soon ? .seconds(0) : Self.saveDelay)) { [self] in
+            withLock { if soon { isSoonQueued = false } else { isSaveQueued = false } }
+            write()
+        }
+    }
+
+    /// Writes now what isn't saved yet.
+    func save() async {
+        await withCheckedContinuation { done in
+            saveQueue.async { [self] in
+                write()
+                done.resume()
+            }
+        }
+    }
+
+    /// Only on `saveQueue`.
+    private func write() {
+        guard let file, withLock({ isUnsaved }) else { return }
+        if withLock({ isFileUnread }) { readFile() }
+        let entries = withLock { () -> (isChecked: Bool, requests: [(number: Int, id: String, signer: String)])? in
+            guard !isFileUnread else { return nil }
+            isUnsaved = false
+            return (savedAreChecked, signers.flatMap { id, by in by.map { ($0.value, id, $0.key) } })
+        }
+        guard let entries else { return }
+
+        var saved = Saved(isChecked: entries.isChecked, signers: [], ids: [], by: [])
+        var indexes: [String: Int] = [:]
+        for entry in entries.requests.sorted(by: { $0.number < $1.number }) {
+            let index = indexes[entry.signer] ?? saved.signers.count
+            if index == saved.signers.count {
+                indexes[entry.signer] = index
+                saved.signers.append(entry.signer)
+            }
+            saved.ids.append(entry.id)
+            saved.by.append(index)
+        }
+        do {
+            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try JSONEncoder().encode(saved).write(to: file, options: .atomic)
+        } catch {
+            withLock { isUnsaved = true }
         }
     }
 }

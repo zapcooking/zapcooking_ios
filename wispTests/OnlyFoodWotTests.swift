@@ -128,7 +128,9 @@ struct OnlyFoodWotTests {
             containsMutedWord: { _ in false },
             isThreadMuted: { _ in false },
             isDeleted: { _ in false },
-            isWotFiltered: filtered
+            isWotFiltered: filtered,
+            // The made-up copies here aren't signed; RepostedPostTests covers that.
+            repostedCopy: { NostrEvent.fromJSON($0.content) }
         )
     }
 

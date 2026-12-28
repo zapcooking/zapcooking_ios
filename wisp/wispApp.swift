@@ -17,6 +17,30 @@ struct wispApp: App {
         #endif
         NsecPasteGuard.setUp()
         try? ObjectBoxSetup.setUp()
+        if !Self.staysOffline { Self.startOnlineWork() }
+
+        // Drop UIKit's 1pt hairline shadow under every UINavigationBar so views
+        // that paint a custom toolbar background (e.g. ProfileView with a pinned
+        // tab strip directly under the nav bar) read as one continuous header.
+        // SwiftUI's `.toolbarBackground` doesn't expose shadow control.
+        let appearance = UINavigationBarAppearance()
+        appearance.configureWithDefaultBackground()
+        appearance.shadowColor = .clear
+        UINavigationBar.appearance().standardAppearance = appearance
+        UINavigationBar.appearance().scrollEdgeAppearance = appearance
+        UINavigationBar.appearance().compactAppearance = appearance
+    }
+
+    /// The chat room test screens stand in for every relay, so startup must not go online under them either.
+    private static var staysOffline: Bool {
+        #if DEBUG
+        !Set(ProcessInfo.processInfo.arguments).isDisjoint(with: ["-RoomChangesHarness", "-LeaveGroupHarness"])
+        #else
+        false
+        #endif
+    }
+
+    private static func startOnlineWork() {
         // Estimate device-clock skew so outgoing event `created_at` is correct even
         // when the wall clock is off (relays reject future timestamps). Re-syncs on
         // foreground entry, throttled inside NostrClock.
@@ -37,17 +61,6 @@ struct wispApp: App {
         Task.detached(priority: .utility) {
             await AvatarPrefetcher.shared.sweepPersistedProfiles()
         }
-
-        // Drop UIKit's 1pt hairline shadow under every UINavigationBar so views
-        // that paint a custom toolbar background (e.g. ProfileView with a pinned
-        // tab strip directly under the nav bar) read as one continuous header.
-        // SwiftUI's `.toolbarBackground` doesn't expose shadow control.
-        let appearance = UINavigationBarAppearance()
-        appearance.configureWithDefaultBackground()
-        appearance.shadowColor = .clear
-        UINavigationBar.appearance().standardAppearance = appearance
-        UINavigationBar.appearance().scrollEdgeAppearance = appearance
-        UINavigationBar.appearance().compactAppearance = appearance
     }
 
     #if DEBUG
@@ -148,6 +161,8 @@ struct wispApp: App {
                 ListRefusalHarness()
             } else if ProcessInfo.processInfo.arguments.contains("-LeaveGroupHarness") {
                 LeaveGroupHarness()
+            } else if ProcessInfo.processInfo.arguments.contains("-RoomChangesHarness") {
+                RoomChangesHarness()
             } else if ProcessInfo.processInfo.arguments.contains("-VideoCardHarness") {
                 VideoCardHarness()
                     .environment(settings)

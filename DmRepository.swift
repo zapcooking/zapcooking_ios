@@ -150,30 +150,33 @@ final class DmRepository {
 
     // MARK: - Optimistic outgoing messages
 
-    /// Insert an in-flight optimistic outgoing message (`.sending`). In-memory ONLY:
-    /// not persisted (its `giftWrapId` is empty until published) and not added to
-    /// `seenGiftWraps`. Promoted to a real, persisted row by `reconcileOptimistic`
-    /// once at least one relay accepts the wrap.
+    /// Insert an in-flight optimistic outgoing message (`.sending`). In memory only: the sender
+    /// saves it itself (`DmStore.save`), also after an account switch. Promoted to a real row by
+    /// `reconcileOptimistic` once a relay of at least one other person accepts it.
     func insertOptimistic(_ msg: DmMessage, conversationKey: String) {
         upsertInMemory(msg, conversationKey: conversationKey)
+        notifyConversationUpdated(conversationKey)
     }
 
     /// Promote the optimistic row identified by `tempId` to its delivered form:
     /// swap in `final` (which carries the real composite id, giftWrapId, relayUrls,
     /// content/file metadata and `.sent` state), refresh the rumor index, mark the
-    /// self-wrap seen so the relay echo dedups, and persist. Returns false if the
+    /// self-wrap seen so the relay echo dedups. Not saved here. Returns false if the
     /// optimistic row is gone (e.g. the account switched and cleared state).
     @discardableResult
     func reconcileOptimistic(tempId: String, conversationKey: String, final: DmMessage) -> Bool {
         guard var arr = conversations[conversationKey],
               let i = arr.firstIndex(where: { $0.id == tempId }) else { return false }
         rumorIndex.removeValue(forKey: arr[i].rumorId)
+        let reactions = arr[i].reactions // may have arrived meanwhile
         arr[i] = final
+        if !reactions.isEmpty { arr[i].reactions = reactions }
         arr.sort { $0.createdAt < $1.createdAt }
         conversations[conversationKey] = arr
         rumorIndex[final.rumorId] = (conversationKey, final.id)
         seenGiftWraps.insert(final.giftWrapId)
-        persist(final, conversationKey: conversationKey)
+        // The chat may have been opened again since it was sent, with a screen of its own.
+        notifyConversationUpdated(conversationKey)
         return true
     }
 
@@ -184,13 +187,14 @@ final class DmRepository {
               let i = arr.firstIndex(where: { $0.id == tempId }) else { return }
         arr[i].sendState = state
         conversations[conversationKey] = arr
+        notifyConversationUpdated(conversationKey)
     }
 
     /// Attach a reaction (kind-7 `k=14`) to a message by its rumor id. Deduped by
     /// (author, emoji). If the target message hasn't arrived yet, the reaction is
     /// buffered and applied when it does.
     @discardableResult
-    func addReaction(conversationKey: String, targetRumorId: String, reaction: DmReaction) -> Bool {
+    func addReaction(conversationKey: String, targetRumorId: String, reaction: DmReaction, isSaved: Bool = true) -> Bool {
         guard !MuteRepository.isAppBlocked(reaction.authorPubkey) else { return false }
         var convKey = conversationKey
         var index: Int?
@@ -217,9 +221,34 @@ final class DmRepository {
         msg.reactions.append(reaction)
         arr[i] = msg
         conversations[convKey] = arr
-        persist(msg, conversationKey: convKey)
+        if isSaved { persist(msg, conversationKey: convKey) }
         notifyConversationUpdated(convKey)
         return true
+    }
+
+    func hasReaction(conversationKey: String, targetRumorId: String, by author: String, emoji: String) -> Bool {
+        let conversationKey = rumorIndex[targetRumorId]?.convKey ?? conversationKey
+        return conversations[conversationKey]?.first { $0.rumorId == targetRumorId }?
+            .reactions.contains { $0.authorPubkey == author && $0.emoji == emoji } == true
+    }
+
+    /// Saves a reaction that was added with `isSaved: false`, once somebody has it.
+    func saveReactions(conversationKey: String, targetRumorId: String) {
+        let conversationKey = rumorIndex[targetRumorId]?.convKey ?? conversationKey
+        guard let msg = conversations[conversationKey]?.first(where: { $0.rumorId == targetRumorId }) else { return }
+        persist(msg, conversationKey: conversationKey)
+    }
+
+    /// Takes back a reaction that didn't reach anybody.
+    func removeReaction(conversationKey: String, targetRumorId: String, by author: String, emoji: String) {
+        // Where `addReaction` put it.
+        let conversationKey = rumorIndex[targetRumorId]?.convKey ?? conversationKey
+        guard var arr = conversations[conversationKey],
+              let i = arr.firstIndex(where: { $0.rumorId == targetRumorId }) else { return }
+        arr[i].reactions.removeAll { $0.authorPubkey == author && $0.emoji == emoji }
+        conversations[conversationKey] = arr
+        persist(arr[i], conversationKey: conversationKey)
+        notifyConversationUpdated(conversationKey)
     }
 
     private func notifyConversationUpdated(_ conversationKey: String) {
@@ -305,6 +334,18 @@ final class DmRepository {
                               lastMessageAt: last.createdAt)
     }
 
+    func message(_ id: String, in conversationKey: String) -> DmMessage? {
+        conversations[conversationKey]?.first { $0.id == id }
+    }
+
+    /// Whether the same message already came in another gift wrap. Only by an id calculated here:
+    /// `rumorId` can be the one the sender wrote, in a message saved by an older version.
+    func hasMessage(checkedId: String, from sender: String, in conversationKey: String, notFrom giftWrapId: String) -> Bool {
+        conversations[conversationKey]?.contains {
+            $0.checkedId == checkedId && $0.senderPubkey == sender && !$0.isPending && $0.giftWrapId != giftWrapId
+        } == true
+    }
+
     // MARK: - Persistence
 
     static func isHidden(sender: String, participants: [String]) -> Bool {
@@ -321,18 +362,27 @@ final class DmRepository {
 
     private func persist(_ msg: DmMessage, conversationKey: String) {
         let owner = activePubkey
-        guard !owner.isEmpty else { return }
+        // A photo or video still uploading has nothing to send yet. It's saved once it does.
+        guard !owner.isEmpty, !(msg.isPending && msg.unsent == nil) else { return }
         let msg = forSaving(msg)
-        Task { await DmStore.shared.enqueue(ownerPubkey: owner, conversationKey: conversationKey, msg: msg) }
+        DmStore.shared.enqueue(ownerPubkey: owner, conversationKey: conversationKey, msg: msg)
     }
 
     /// Conversations with an account the app blocks stay hidden, as do its reactions.
     /// Nothing is removed from the phone; see `forSaving`.
     func applyHydration(_ entries: [(convKey: String, msg: DmMessage)]) {
+        // The account's own only: somebody else can write any id into theirs.
+        let sent = Set(entries.filter { !$0.msg.isPending && $0.msg.senderPubkey == activePubkey }.map { "\($0.convKey)|\($0.msg.rumorId)" })
         for (convKey, saved) in entries {
+            // Saved again under its final id, and closed before the first row was gone.
+            if saved.isPending, sent.contains("\(convKey)|\(saved.rumorId)") { continue }
             guard seenGiftWraps.insert(saved.giftWrapId).inserted else { continue }
             if Self.isHidden(sender: saved.senderPubkey, participants: saved.participants) { continue }
             var msg = saved
+            // The app was closed while it was sending. Nothing goes out until the member taps.
+            if msg.sendState == .sending, !PrivateDelivery.isSending(msg.rumorId, from: msg.senderPubkey) {
+                msg.sendState = msg.isPending ? .failed : .sent
+            }
             msg.reactions.removeAll { MuteRepository.isAppBlocked($0.authorPubkey) }
             if msg.reactions.count < saved.reactions.count {
                 hiddenReactions[msg.giftWrapId] = saved.reactions.filter { MuteRepository.isAppBlocked($0.authorPubkey) }

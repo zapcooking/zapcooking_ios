@@ -30,6 +30,7 @@ final class DmConversationViewModel: EmojiComposing {
     }
 
     @ObservationIgnored private let repo: DmRepository
+    @ObservationIgnored private let logins: RelayLogins
     /// Per-conversation scoped kind-1059 subscription, open only while this view is on
     /// screen. Bounded + temporary (see `openScopedSubscription`) so it can't reintroduce
     /// the global-fan-out lag regression.
@@ -37,8 +38,8 @@ final class DmConversationViewModel: EmojiComposing {
     @ObservationIgnored private var scopedListener: Task<Void, Never>?
     @ObservationIgnored private var active = false
     @ObservationIgnored private let instanceId = String(UUID().uuidString.prefix(8)).lowercased()
-    /// In-flight outgoing messages keyed by their temporary `pending:` id, kept so a
-    /// `.failed` send can be retried without re-typing / re-picking.
+    /// Photos and videos keyed by their temporary `pending:` id, kept so a failed upload can be
+    /// retried without re-picking. Once there is a message to send, the message holds what's needed.
     @ObservationIgnored private(set) var outgoing: [String: Outgoing] = [:]
     /// Local media previews keyed by temp id, shown in the bubble until the Blossom
     /// upload finishes and the real (decryptable) media metadata is reconciled in.
@@ -51,16 +52,12 @@ final class DmConversationViewModel: EmojiComposing {
         "wss://nostr.wine"
     ]
 
-    /// Everything needed to (re)deliver an outgoing message. `rumor` is nil for a media
-    /// message until its Blossom upload completes and the kind-15 rumor can be built.
+    /// Everything needed to upload again.
     struct Outgoing {
-        var rumor: Rumor?
-        let rumorCreatedAt: Int
-        var content: String
+        let createdAt: Int
         var fileMetadata: EncryptedFileMetadata?
         let replyToId: String?
-        let rumorKind: Int
-        let pickedMedia: PickedMedia?
+        let picked: PickedMedia
     }
 
     /// A local preview for an in-flight media message (before upload completes).
@@ -70,10 +67,11 @@ final class DmConversationViewModel: EmojiComposing {
         let dim: CGSize
     }
 
-    init(keypair: Keypair, participants: [String], repo: DmRepository = .shared) {
+    init(keypair: Keypair, participants: [String], repo: DmRepository = .shared, logins: RelayLogins = .shared) {
         self.keypair = keypair
         self.participants = participants
         self.repo = repo
+        self.logins = logins
     }
 
     var conversationKey: String {
@@ -136,7 +134,7 @@ final class DmConversationViewModel: EmojiComposing {
         for p in participants {
             let resolved = await PeerRelayResolver.resolveWithSource(pubkey: p)
             guard active else { return }
-            if !resolved.urls.isEmpty {
+            if let resolved, !resolved.urls.isEmpty {
                 map[p] = resolved
                 allParticipantRelays = map
             }
@@ -195,20 +193,20 @@ final class DmConversationViewModel: EmojiComposing {
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
         sendError = nil
-        let createdAt = NostrClock.now()
         let reply = currentReplyRumorId()
-        let rumor = buildRumor(content: text, kind: Nip17.Kind.chatMessage,
-                               fileExtraTags: [], replyRumorId: reply, createdAt: createdAt)
-        let tempId = Self.makeTempId()
-        insertOptimistic(tempId: tempId, content: text, createdAt: createdAt,
-                         rumorId: rumor.id, replyToId: reply, fileMetadata: nil)
-        outgoing[tempId] = Outgoing(rumor: rumor, rumorCreatedAt: createdAt, content: text,
-                                    fileMetadata: nil, replyToId: reply,
-                                    rumorKind: Nip17.Kind.chatMessage, pickedMedia: nil)
+        var createdAt = NostrClock.now()
+        func rumor() -> Rumor {
+            buildRumor(content: text, kind: Nip17.Kind.chatMessage, fileExtraTags: [], replyRumorId: reply, createdAt: createdAt)
+        }
+        // The same words twice in one second would be one and the same message.
+        while messages.contains(where: { $0.rumorId == rumor().id }) { createdAt += 1 }
+        let message = outgoingMessage(id: Self.makeTempId(), rumor: rumor(), replyToId: reply, fileMetadata: nil)
+        repo.insertOptimistic(message, conversationKey: conversationKey)
         draft = ""
         replyingTo = nil
         refresh()
-        Task { await deliver(tempId: tempId) }
+        let round = DmStore.round(of: keypair.pubkey)
+        Task { await deliver(message, round: round) }
     }
 
     /// Send `picked` as a NIP-17 kind-15 file message. Shows a local preview bubble
@@ -222,66 +220,59 @@ final class DmConversationViewModel: EmojiComposing {
             image: UIImage(data: picked.data), isVideo: picked.isVideo, dim: picked.dim
         )
         // No fileMetadata yet — the bubble renders from the local preview while uploading.
-        insertOptimistic(tempId: tempId, content: "", createdAt: createdAt,
-                         rumorId: "\(Self.pendingRumorPrefix)\(tempId)", replyToId: reply, fileMetadata: nil)
-        outgoing[tempId] = Outgoing(rumor: nil, rumorCreatedAt: createdAt, content: "",
-                                    fileMetadata: nil, replyToId: reply,
-                                    rumorKind: Nip17.Kind.fileMessage, pickedMedia: picked)
+        repo.insertOptimistic(DmMessage(
+            id: tempId, senderPubkey: keypair.pubkey, content: "", createdAt: createdAt, giftWrapId: tempId,
+            rumorId: "\(Self.pendingRumorPrefix)\(tempId)", replyToId: reply, participants: participants, sendState: .sending
+        ), conversationKey: conversationKey)
+        outgoing[tempId] = Outgoing(createdAt: createdAt, replyToId: reply, picked: picked)
         replyingTo = nil
         refresh()
-        Task { await uploadAndDeliver(tempId: tempId) }
+        let round = DmStore.round(of: keypair.pubkey)
+        Task { await uploadAndDeliver(tempId: tempId, round: round) }
     }
 
-    /// Re-drive a `.failed` message. Re-wraps + publishes if the rumor was already built
-    /// (text, or media whose upload had succeeded); re-runs the media pipeline if the upload
-    /// never landed; or — if the in-memory context is gone because the conversation was
-    /// re-entered after the failure — rebuilds the (deterministic) rumor for a text message.
-    /// Media can't be recovered that way (the original bytes are gone), so it stays failed.
+    /// Sends a message again to those who don't have it, also after the app was closed. An upload
+    /// that didn't finish starts over, as long as this screen still has the photo or video.
     func retry(_ message: DmMessage) {
-        let tempId = message.id
+        guard let message = repo.message(message.id, in: conversationKey), message.sendState != .sending else { return }
+        // The last try shows its result before it's saved. Until then a tap changes nothing.
+        guard !PrivateDelivery.isSending(message.rumorId, from: keypair.pubkey) else { return }
         sendError = nil
-
-        if let draft = outgoing[tempId] {
-            repo.setOptimisticSendState(.sending, tempId: tempId, conversationKey: conversationKey)
-            refresh()
-            if draft.rumor != nil {
-                Task { await deliver(tempId: tempId) }
-            } else {
-                Task { await uploadAndDeliver(tempId: tempId) }
-            }
+        guard message.unsent != nil || outgoing[message.id] != nil else {
+            sendError = "Upload failed"
             return
         }
-
-        // No retained context (re-entered the conversation after failing). Rebuild text only.
-        guard !message.isFile else { return }
-        let rumor = buildRumor(content: message.content, kind: Nip17.Kind.chatMessage,
-                               fileExtraTags: [], replyRumorId: message.replyToId,
-                               createdAt: message.createdAt)
-        outgoing[tempId] = Outgoing(rumor: rumor, rumorCreatedAt: message.createdAt,
-                                    content: message.content, fileMetadata: nil,
-                                    replyToId: message.replyToId, rumorKind: Nip17.Kind.chatMessage,
-                                    pickedMedia: nil)
-        repo.setOptimisticSendState(.sending, tempId: tempId, conversationKey: conversationKey)
+        repo.setOptimisticSendState(.sending, tempId: message.id, conversationKey: conversationKey)
         refresh()
-        Task { await deliver(tempId: tempId) }
+        let round = DmStore.round(of: keypair.pubkey)
+        Task {
+            if message.unsent != nil {
+                await deliver(message, round: round)
+            } else {
+                await uploadAndDeliver(tempId: message.id, round: round)
+            }
+        }
     }
 
     /// React to a DM message; fans the kind-7 (k=14) reaction out to all participants.
+    /// Not to a photo or video still uploading: it has no final id yet, as in `beginReply`.
     func react(to message: DmMessage, picked: PickedEmoji) async {
+        guard !message.rumorId.hasPrefix(Self.pendingRumorPrefix) else { return }
         do {
             try await DmReactionPublisher.react(
                 message: message, participants: participants,
-                conversationKey: conversationKey, keypair: keypair, picked: picked
+                conversationKey: conversationKey, keypair: keypair, picked: picked, logins: logins
             )
+        } catch DmReactionPublisher.SendError.alreadyThere {
         } catch {
-            sendError = "Reaction failed"
+            sendError = PrivateDelivery.reactionRemoved
         }
         refresh()
     }
 
     // MARK: - Send internals
 
-    private static func makeTempId() -> String { "pending:\(UUID().uuidString)" }
+    private static func makeTempId() -> String { "\(DmMessage.pendingPrefix)\(UUID().uuidString)" }
 
     /// Sentinel rumor-id prefix for an in-flight media message whose real (deterministic)
     /// rumor id isn't known until its Blossom upload finishes. Such a message is NOT a valid
@@ -307,24 +298,27 @@ final class DmConversationViewModel: EmojiComposing {
                                    tags: tags, content: content, createdAt: createdAt)
     }
 
-    private func insertOptimistic(tempId: String, content: String, createdAt: Int,
-                                  rumorId: String, replyToId: String?,
-                                  fileMetadata: EncryptedFileMetadata?) {
+    /// A chat with oneself: there is only the own copy.
+    private var isAlone: Bool { participants.allSatisfy { $0 == keypair.pubkey } }
+
+    /// A message that nobody has yet.
+    private func outgoingMessage(id: String, rumor: Rumor, replyToId: String?, fileMetadata: EncryptedFileMetadata?) -> DmMessage {
         let emojiMap = Dictionary(
-            EmojiShortcode.emojiTags(in: content).compactMap { $0.count >= 3 ? ($0[1], $0[2]) : nil },
+            EmojiShortcode.emojiTags(in: rumor.content).compactMap { $0.count >= 3 ? ($0[1], $0[2]) : nil },
             uniquingKeysWith: { first, _ in first }
         )
-        let msg = DmMessage(
-            id: tempId, senderPubkey: keypair.pubkey, content: content, createdAt: createdAt,
-            giftWrapId: "", rumorId: rumorId, replyToId: replyToId, participants: participants,
-            relayUrls: [], emojiMap: emojiMap, fileMetadata: fileMetadata, sendState: .sending
+        return DmMessage(
+            id: id, senderPubkey: keypair.pubkey, content: rumor.content, createdAt: rumor.createdAt,
+            giftWrapId: id, rumorId: rumor.id, replyToId: replyToId, participants: participants,
+            relayUrls: [], emojiMap: emojiMap, fileMetadata: fileMetadata, sendState: .sending,
+            unsent: DmUnsent(rumor: rumor, missed: isAlone ? [keypair.pubkey] : participants.filter { $0 != keypair.pubkey }), checkedId: rumor.id
         )
-        repo.insertOptimistic(msg, conversationKey: conversationKey)
     }
 
     /// Encrypt + upload the picked media, build the kind-15 rumor, then hand off to `deliver`.
-    private func uploadAndDeliver(tempId: String) async {
-        guard let draft = outgoing[tempId], let picked = draft.pickedMedia else { return }
+    private func uploadAndDeliver(tempId: String, round: Int) async {
+        guard let draft = outgoing[tempId] else { return }
+        let picked = draft.picked
 
         // Images carry their bytes inline; videos live on disk. The person receiving the
         // file can read all of it, so the location goes before it's encrypted.
@@ -385,118 +379,131 @@ final class DmConversationViewModel: EmojiComposing {
         )
         let rumor = buildRumor(content: uploadURL, kind: Nip17.Kind.fileMessage,
                                fileExtraTags: fileTags, replyRumorId: draft.replyToId,
-                               createdAt: draft.rumorCreatedAt)
-        // Persist the built rumor so a publish-stage failure retries the wrap, not the upload.
-        outgoing[tempId] = Outgoing(rumor: rumor, rumorCreatedAt: draft.rumorCreatedAt,
-                                    content: uploadURL, fileMetadata: fileMeta,
-                                    replyToId: draft.replyToId, rumorKind: Nip17.Kind.fileMessage,
-                                    pickedMedia: picked)
-        await deliver(tempId: tempId)
+                               createdAt: draft.createdAt)
+        outgoing[tempId]?.fileMetadata = fileMeta
+        // From here on, trying again sends it without another upload.
+        let message = outgoingMessage(id: tempId, rumor: rumor, replyToId: draft.replyToId, fileMetadata: fileMeta)
+        if repo.activeAccount == keypair.pubkey || repo.activeAccount.isEmpty {
+            repo.reconcileOptimistic(tempId: tempId, conversationKey: conversationKey, final: message)
+        }
+        await deliver(message, round: round)
     }
 
-    /// Wrap the outgoing rumor once per participant (+ a self-copy), publish each copy to
-    /// the recipient's inbox relays, and reconcile the optimistic row to `.sent` (or `.failed`).
-    private func deliver(tempId: String) async {
-        guard let draft = outgoing[tempId], let rumor = draft.rumor else { return }
-        guard let primary = participants.first else {
-            fail(tempId: tempId, "No recipient"); return
+    /// Sends it to everyone who doesn't have it, and the own copy once one of them has it. The own
+    /// copy can only be read by this account, so it never makes the message count as sent, except in a chat
+    /// with oneself.
+    private func deliver(_ message: DmMessage, round: Int) async {
+        guard !participants.isEmpty else {
+            fail(tempId: message.id, "No recipient"); return
+        }
+        guard let unsent = message.unsent, PrivateDelivery.begin(message.rumorId, from: keypair.pubkey) else { return }
+        let ownCopy = await sendToOthers(message, unsent, round: round)
+        PrivateDelivery.end(message.rumorId, from: keypair.pubkey)
+        if let ownCopy {
+            let ownRelays = await resolveOwnRelays()
+            _ = await PrivateDelivery.send(
+                [PrivateDelivery.Copy(recipient: keypair.pubkey, wrap: ownCopy, relays: ownRelays)], from: keypair.pubkey
+            )
+        }
+    }
+
+    /// The own copy, when it's its turn: the message was sent for the first time.
+    private func sendToOthers(_ saved: DmMessage, _ rest: DmUnsent, round: Int) async -> NostrEvent? {
+        var message = saved, rest = rest
+        // Saved before anything goes out: whatever happens to the app now, it can be sent again.
+        message.sendState = .sending
+        await keep(message, replacing: message.id, round: round)
+
+        let first = participants.first { $0 != keypair.pubkey }
+        for person in rest.missed {
+            if let copy = rest.copies[person], NostrClock.now() - copy.at < DmUnsent.sameCopyFor { continue }
+            // Mined for the first person only.
+            let wrap = await wrap(rest.rumor, for: person, mines: person == first)
+            rest.copies[person] = wrap.map { DmUnsent.Copy(wrap: $0.toJSON(), at: NostrClock.now()) }
+        }
+        message.unsent = rest
+        await keep(message, replacing: message.id, round: round)
+
+        let wraps = rest.copies.filter { rest.missed.contains($0.key) }.compactMapValues { NostrEvent.fromJSON($0.wrap) }
+        let accepted: [String: [String]]
+        if isAlone {
+            // It comes back through our own subscriptions, maybe before it's saved under its id.
+            if let own = wraps[keypair.pubkey], repo.activeAccount == keypair.pubkey { _ = repo.markGiftWrapSeen(own.id) }
+            let relays = await resolveOwnRelays()
+            accepted = await PrivateDelivery.send(
+                wraps.map { PrivateDelivery.Copy(recipient: $0.key, wrap: $0.value, relays: relays) }, from: keypair.pubkey
+            )
+        } else {
+            let addresses = await PrivateDelivery.addresses(of: rest.missed)
+            accepted = await PrivateDelivery.deliver(wraps, to: addresses, from: keypair.pubkey)
+        }
+        rest.missed.removeAll { accepted[$0] != nil }
+        rest.copies = rest.copies.filter { rest.missed.contains($0.key) }
+        message.relayUrls.formUnion(accepted.values.joined())
+
+        if message.isPending, accepted.isEmpty {
+            message.unsent = rest
+            message.sendState = .failed
+            await keep(message, replacing: message.id, round: round)
+            return nil
+        }
+        message.unsent = rest.missed.isEmpty ? nil : rest
+        message.sendState = .sent
+        guard message.isPending else {
+            await keep(message, replacing: message.id, round: round)
+            return nil
         }
 
-        var allTargets = participants
-        allTargets.append(keypair.pubkey)
+        // Saved before the own copy goes out: the message is sent, and that can take a while.
+        // The own copy comes back through our own subscriptions, so its id is the message's.
+        let ownCopy = isAlone ? wraps[keypair.pubkey] : await wrap(rest.rumor, for: keypair.pubkey, mines: false)
+        message.giftWrapId = ownCopy?.id ?? rest.rumor.id
+        message.id = "\(message.giftWrapId):\(message.createdAt)"
+        await keep(message, replacing: saved.id, round: round)
+        outgoing.removeValue(forKey: saved.id)
+        localOutgoingMedia.removeValue(forKey: saved.id)
+        return isAlone ? nil : ownCopy
+    }
 
-        let powSnap = PowPreferences.snapshot()
-        let ownDmTargets = await resolveOwnRelays()
-
-        var publishedRelays = Set<String>()
-        var selfWrap: NostrEvent?
-
-        for recipient in allTargets {
-            let isPrimary = recipient == primary
-            let isSelf = recipient == keypair.pubkey
-            // Mine PoW only on the primary recipient's wrap; fan-out + self copies skip it.
-            let powBits: Int? = (isPrimary && powSnap.dmEnabled) ? powSnap.dmDifficulty : nil
-            let wrap: NostrEvent
-            do {
-                let kp = keypair
-                let r = rumor
-                if powBits != nil { isMiningPow = true; miningAttempts = 0 }
-                let result: Result<NostrEvent, Swift.Error> = await Task.detached(priority: .userInitiated) {
-                    do {
-                        let event = try await Nip17.wrapRumorWithSigner(
-                            keypair: kp, recipientPubkey: recipient, rumor: r,
-                            powTargetBits: powBits,
-                            onPowProgress: { attempts in
-                                Task { @MainActor [weak self] in self?.miningAttempts = attempts }
-                            }
-                        )
-                        return .success(event)
-                    } catch {
-                        return .failure(error)
-                    }
-                }.value
-                isMiningPow = false
-                switch result {
-                case .success(let e): wrap = e
-                case .failure(let error):
-                    fail(tempId: tempId, "Encrypt failed: \(error)")
-                    return
-                }
+    /// On screen when its account is open, and saved for that account in any case. Not any more
+    /// once the account's messages were deleted.
+    private func keep(_ message: DmMessage, replacing old: String, round: Int) async {
+        guard round == DmStore.round(of: keypair.pubkey) else { return }
+        // The row that was replaced: `giftWrapId` of a pending one is its id.
+        let oldWrap = old == message.id ? message.giftWrapId : old
+        var message = message
+        let isOpen = repo.activeAccount == keypair.pubkey
+        if isOpen {
+            // Gone when the account was switched and switched back meanwhile.
+            if !repo.reconcileOptimistic(tempId: old, conversationKey: conversationKey, final: message) {
+                repo.insertOptimistic(message, conversationKey: conversationKey)
+                _ = repo.markGiftWrapSeen(message.giftWrapId)
             }
-            if isSelf {
-                selfWrap = wrap
-                // Pre-seed dedup BEFORE publishing the self-copy: it echoes back on our own
-                // kind-1059 subscription(s), possibly before `reconcileOptimistic` rewrites the
-                // optimistic row's temp id — marking it seen now makes the echo a no-op so it
-                // can't insert a duplicate.
-                _ = repo.markGiftWrapSeen(wrap.id)
-            }
-            // 8s timeout leaves room for the NIP-42 AUTH round-trip many DM relays require.
-            let targets = isSelf ? ownDmTargets : await resolveRecipientRelays(for: recipient)
-            let ok = await RelayPool.publish(event: wrap, to: targets, timeout: 8, account: .sender(keypair.pubkey))
-            publishedRelays.formUnion(ok)
-        }
-
-        // If no relay accepted any wrap, leave the bubble in `.failed` (tap to retry).
-        guard !publishedRelays.isEmpty else {
-            repo.setOptimisticSendState(.failed, tempId: tempId, conversationKey: conversationKey)
-            sendError = "Couldn't reach any relay — tap to retry"
+            message = repo.message(message.id, in: conversationKey).map(repo.forSaving) ?? message
             refresh()
-            return
         }
-
-        // Promote the optimistic row to its delivered form. The self-copy wrap is the one
-        // that echoes back via our kind-1059 subscription; reconcile marks it seen so the
-        // echo dedups instead of inserting a duplicate.
-        let identityWrapId = selfWrap?.id ?? rumor.id
-        let final = DmMessage(
-            id: "\(identityWrapId):\(draft.rumorCreatedAt)",
-            senderPubkey: keypair.pubkey,
-            content: draft.content,
-            createdAt: draft.rumorCreatedAt,
-            giftWrapId: identityWrapId,
-            rumorId: rumor.id,
-            replyToId: draft.replyToId,
-            participants: participants,
-            relayUrls: publishedRelays,
-            fileMetadata: draft.fileMetadata,
-            sendState: .sent
-        )
-        let reconciled = repo.reconcileOptimistic(tempId: tempId, conversationKey: conversationKey, final: final)
-        if !reconciled, repo.activeAccount == keypair.pubkey {
-            // The optimistic row was cleared mid-send (rare: account switched, then switched
-            // back, within the publish window). The wrap WAS delivered, so re-insert the real
-            // row rather than dropping it. Guarded on the active account so we never write the
-            // old account's message into a different account's state.
-            repo.addMessage(final, conversationKey: conversationKey)
-        }
-        outgoing.removeValue(forKey: tempId)
-        localOutgoingMedia.removeValue(forKey: tempId)
-        sendError = nil
-        refresh()
+        await DmStore.shared.save(message, replacing: oldWrap, ownerPubkey: keypair.pubkey, conversationKey: conversationKey,
+                                  round: round, keepsReactions: !isOpen)
     }
 
-    private func fail(tempId: String, _ error: String) {
+    /// Nil when it can't be encrypted, for example without the signer app. The person counts as missed.
+    private func wrap(_ rumor: Rumor, for person: String, mines: Bool) async -> NostrEvent? {
+        let pow = PowPreferences.snapshot()
+        let bits: Int? = mines && pow.dmEnabled ? pow.dmDifficulty : nil
+        if bits != nil { isMiningPow = true; miningAttempts = 0 }
+        defer { isMiningPow = false }
+        return await Task.detached(priority: .userInitiated) { [keypair] in
+            try? await Nip17.wrapRumorWithSigner(
+                keypair: keypair, recipientPubkey: person, rumor: rumor, powTargetBits: bits,
+                onPowProgress: { attempts in
+                    Task { @MainActor [weak self] in self?.miningAttempts = attempts }
+                }
+            )
+        }.value
+    }
+
+    /// Without a reason, the line under the message says it all.
+    private func fail(tempId: String, _ error: String?) {
         repo.setOptimisticSendState(.failed, tempId: tempId, conversationKey: conversationKey)
         sendError = error
         refresh()
@@ -507,19 +514,10 @@ final class DmConversationViewModel: EmojiComposing {
     /// Relays the self-copy is published to — the same set this account listens on for
     /// incoming DMs (own kind-10050 ∪ NIP-65 read), so our other devices receive it.
     private func resolveOwnRelays() async -> [String] {
-        RelaySettingsRepository.shared.ensureLoaded(pubkey: keypair.pubkey)
-        let dm = RelaySettingsRepository.shared.dmRelays
+        let dm = await PeerRelayResolver.ownMessageRelays(of: keypair.pubkey, isActive: logins.isActive(keypair.pubkey))
         let read = await RelayListRepository.shared.getReadRelays(keypair.pubkey)
         let merged = canonical(dm + read)
         return merged.isEmpty ? Self.indexerRelays : merged
-    }
-
-    /// Recipient delivery targets: the recipient's own inbox (kind-10050 → NIP-65 read).
-    /// If the recipient has published no inbox, fall back to public indexer relays as a
-    /// best-effort — NEVER to our own relays, which the recipient can't read.
-    private func resolveRecipientRelays(for pubkey: String) async -> [String] {
-        let resolved = await PeerRelayResolver.resolveWithSource(pubkey: pubkey)
-        return resolved.urls.isEmpty ? Self.indexerRelays : resolved.urls
     }
 
     private func canonical(_ urls: [String]) -> [String] {

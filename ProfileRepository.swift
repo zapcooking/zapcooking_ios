@@ -95,26 +95,31 @@ final class ProfileRepository {
                 timeout: 8,
                 waitForAllRelays: true
             )
-            var bestByAuthor: [String: NostrEvent] = [:]
-            for event in events where event.kind == 0 {
-                if let existing = bestByAuthor[event.pubkey], event.createdAt <= existing.createdAt { continue }
-                bestByAuthor[event.pubkey] = event
-            }
-            for (_, event) in bestByAuthor {
-                if let profile = updateFromEvent(event) {
-                    out[event.pubkey] = profile
-                }
+            for (pubkey, event) in CheckedEvents.newestByAuthor(events, kind: 0) {
+                if let profile = updateFromEvent(event) { out[pubkey] = profile }
             }
         }
         return out
     }
 
+    /// Saves a profile with a valid signature, unless this phone has it already or a newer one.
+    /// Returns the profile in use now.
     @discardableResult
     func updateFromEvent(_ event: NostrEvent) -> ProfileData? {
         guard event.kind == 0 else { return nil }
-        if let existing = timestamps[event.pubkey], event.createdAt < existing {
-            return cache[event.pubkey]
-        }
+        let current = get(event.pubkey)
+        if let existing = timestamps[event.pubkey], event.createdAt <= existing { return current }
+        guard event.hasValidSignature() else { return current }
+        return save(event) ?? current
+    }
+
+    #if DEBUG
+    /// For the screenshot harnesses, whose made-up people have no keys.
+    func showUnsigned(_ event: NostrEvent) { save(event) }
+    #endif
+
+    @discardableResult
+    private func save(_ event: NostrEvent) -> ProfileData? {
         guard let data = event.content.data(using: .utf8),
               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
         let emojiMap = ContentParser.parseEmojiTags(event.tags)
@@ -149,7 +154,11 @@ final class ProfileRepository {
             "nip05": profile.nip05,
             "lud16": profile.lud16
         ].compactMapValues { $0 }
+        // One copy of what an older version saved for our own accounts, in case it's needed.
+        if CheckedMark.date(0, pubkey, saved: UserDefaults.standard.integer(forKey: "profile_ts_\(pubkey)")) == 0,
+           NostrKey.accounts().contains(pubkey) { CheckedMark.keepOld("profile_\(pubkey)") }
         UserDefaults.standard.set(dict, forKey: "profile_\(pubkey)")
+        CheckedMark.set(0, pubkey, date: timestamp)
         UserDefaults.standard.set(timestamp, forKey: "profile_ts_\(pubkey)")
         if !profile.emojiMap.isEmpty,
            let data = try? JSONSerialization.data(withJSONObject: profile.emojiMap) {
@@ -161,30 +170,42 @@ final class ProfileRepository {
 
     /// Reads the persisted profile for `pubkey` directly from UserDefaults,
     /// bypassing the in-memory cache. Use this when you need the stored profile
-    /// for an account that isn't the active session (e.g. account switcher rows).
+    /// for an account that isn't the active session (e.g. account switcher rows). One saved
+    /// without a check comes without its Lightning address.
     func persistedProfile(for pubkey: String) -> ProfileData? {
-        loadFromDefaults(pubkey)
+        savedProfile(pubkey, withAddress: isChecked(pubkey))
     }
 
-    /// `created_at` of the kind-0 behind the cached profile, 0 when unknown.
+    private func isChecked(_ pubkey: String) -> Bool { savedDate(pubkey) > 0 }
+
+    private func savedDate(_ pubkey: String) -> Int {
+        CheckedMark.date(0, pubkey, saved: UserDefaults.standard.integer(forKey: "profile_ts_\(pubkey)"))
+    }
+
+    /// `created_at` of the kind-0 behind the cached profile, 0 when unknown or not checked.
     /// Lazarus re-reads it before restoring a profile.
     func storedCreatedAt(_ pubkey: String) -> Int {
         if let ts = timestamps[pubkey] { return ts }
-        return UserDefaults.standard.integer(forKey: "profile_ts_\(pubkey)")
+        return savedDate(pubkey)
     }
 
+    /// Nil for a profile that was saved without a check, so it's fetched again.
     private func loadFromDefaults(_ pubkey: String) -> ProfileData? {
-        guard let dict = UserDefaults.standard.dictionary(forKey: "profile_\(pubkey)") as? [String: Any],
+        guard isChecked(pubkey), let profile = savedProfile(pubkey, withAddress: true) else { return nil }
+        cache[pubkey] = profile
+        timestamps[pubkey] = savedDate(pubkey)
+        return profile
+    }
+
+    private func savedProfile(_ pubkey: String, withAddress: Bool) -> ProfileData? {
+        guard var dict = UserDefaults.standard.dictionary(forKey: "profile_\(pubkey)") as? [String: Any],
               !dict.isEmpty else { return nil }
+        if !withAddress { dict["lud16"] = nil }
         var emojiMap: [String: String] = [:]
         if let data = UserDefaults.standard.data(forKey: "profile_\(pubkey)\(Self.emojiKeySuffix)"),
            let parsed = try? JSONSerialization.jsonObject(with: data) as? [String: String] {
             emojiMap = parsed
         }
-        let profile = ProfileData(pubkey: pubkey, json: dict, emojiMap: emojiMap)
-        let ts = UserDefaults.standard.integer(forKey: "profile_ts_\(pubkey)")
-        cache[pubkey] = profile
-        if ts > 0 { timestamps[pubkey] = ts }
-        return profile
+        return ProfileData(pubkey: pubkey, json: dict, emojiMap: emojiMap)
     }
 }

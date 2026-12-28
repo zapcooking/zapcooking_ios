@@ -159,10 +159,10 @@ struct GroupModerationTests {
     }
 
     @Test func adminErrors_readAsSentences() {
-        #expect(GroupRoomViewModel.describe(.rejected(message: "not an admin")).contains("not an admin"))
-        #expect(!GroupRoomViewModel.describe(.rejected(message: "")).isEmpty)
-        #expect(!GroupRoomViewModel.describe(.timeout).isEmpty)
-        #expect(!GroupRoomViewModel.describe(.network).isEmpty)
-        #expect(!GroupRoomViewModel.describe(.notAuthenticated).isEmpty)
+        #expect(GroupRoomViewModel.describe(AdminError.rejected(message: "not an admin")).contains("not an admin"))
+        #expect(!GroupRoomViewModel.describe(AdminError.rejected(message: "")).isEmpty)
+        #expect(!GroupRoomViewModel.describe(AdminError.timeout).isEmpty)
+        #expect(!GroupRoomViewModel.describe(AdminError.network).isEmpty)
+        #expect(!GroupRoomViewModel.describe(AdminError.notAuthenticated).isEmpty)
     }
 }

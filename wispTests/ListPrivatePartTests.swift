@@ -24,16 +24,16 @@ struct ListPrivatePartTests {
 
     /// The same calls for both kinds of list.
     @MainActor
-    private struct Lists {
+    struct Lists {
         let kind: Kind
         let keypair: Keypair
         let notes: NoteListRepository
         let people: PeopleListRepository
 
-        init(_ kind: Kind, _ keypair: Keypair, _ relays: ListRelays) {
+        init(_ kind: Kind, _ keypair: Keypair, _ relays: ListRelays, _ kept: KeptPosts) {
             self.kind = kind
             self.keypair = keypair
-            notes = NoteListRepository(relays: relays)
+            notes = NoteListRepository(relays: relays, kept: kept)
             people = PeopleListRepository(relays: relays)
         }
 
@@ -60,10 +60,10 @@ struct ListPrivatePartTests {
                 ? await notes.renameList(dTag: list, newName: name, keypair: keypair)
                 : await people.renameList(dTag: list, newName: name, keypair: keypair)
         }
-        func create(_ name: String) -> String? {
+        func create(_ name: String) async -> String? {
             kind == .notes
-                ? notes.createList(name: name, keypair: keypair)?.dTag
-                : people.createList(name: name, keypair: keypair)?.dTag
+                ? await notes.createList(name: name, keypair: keypair).list?.dTag
+                : await people.createList(name: name, keypair: keypair).list?.dTag
         }
         var shown: Shown? {
             if kind == .notes {
@@ -73,7 +73,7 @@ struct ListPrivatePartTests {
         }
     }
 
-    private struct Shown: Equatable {
+    struct Shown: Equatable {
         var name: String
         var open: [String]
         var hidden: [String]
@@ -81,13 +81,22 @@ struct ListPrivatePartTests {
 
     /// The relays, and everything the app publishes to them.
     @MainActor
-    private final class World {
+    final class World {
         let kind: Kind
         let privkey = Schnorr.randomPrivkey()
         let keypair: Keypair
         var events: [NostrEvent] = []
         var sent: [NostrEvent] = []
         var allAnswer = true
+        /// Whether one of the relays the lists are published to answers. The others always do.
+        var anyAnswer = true
+        var accepts = true
+        /// A relay keeps what it's sent, whether or not its answer arrives.
+        var keepsWhatItGets = false
+        var isLoggedIn = true
+        var beforeAnswer: (() async -> Void)?
+        /// The next time lists are asked for: after they are found, before the app has them.
+        var beforeFound: (() async -> Void)?
         var fullChecks = 0
         private var restore: [() -> Void] = []
 
@@ -98,19 +107,30 @@ struct ListPrivatePartTests {
 
         var relays: ListRelays {
             ListRelays(
-                fetch: { _, filter, waitForAll in
+                fetch: { relays, filter, waitForAll in
                     if waitForAll { self.fullChecks += 1 }
                     let found = self.events.filter { event in
                         filter.kinds?.contains(event.kind) == true && filter.authors?.contains(event.pubkey) == true
                             && (filter.dTags.map { $0.contains(event.tags.first { $0.first == "d" }?[1] ?? "") } ?? true)
                     }
-                    return (found, waitForAll && self.allAnswer)
+                    if let wait = self.beforeFound { self.beforeFound = nil; await wait() }
+                    return (found, waitForAll && self.allAnswer, self.anyAnswer || relays == RelayDefaults.indexers)
                 },
-                publish: { event, _ in self.sent.append(event) }
+                publish: { event, _ in
+                    self.sent.append(event)
+                    if self.keepsWhatItGets {
+                        self.events.removeAll { ListChanges.dTag(of: $0) == ListChanges.dTag(of: event) && $0.createdAt < event.createdAt }
+                        self.events.append(event)
+                    }
+                    let accepts = self.accepts
+                    if let wait = self.beforeAnswer { self.beforeAnswer = nil; await wait() }
+                    return accepts
+                },
+                isLoggedIn: { _ in self.isLoggedIn }
             )
         }
 
-        func open(as keypair: Keypair? = nil) -> Lists { Lists(kind, keypair ?? self.keypair, relays) }
+        func open(as keypair: Keypair? = nil, kept: KeptPosts = KeptPosts()) -> Lists { Lists(kind, keypair ?? self.keypair, relays, kept) }
 
         func encrypt(_ text: String, with key: Data? = nil) throws -> String {
             let convo = try Nip44.getConversationKey(
@@ -175,6 +195,7 @@ struct ListPrivatePartTests {
             restore.forEach { $0() }
             UserDefaults.standard.removeObject(forKey: kind.storageKey + keypair.pubkey)
             UserDefaults.standard.removeObject(forKey: kind.storageKey + "unread_" + keypair.pubkey)
+            UserDefaults.standard.removeObject(forKey: kind.storageKey + "changes_" + keypair.pubkey)
         }
 
         /// The only event published since the last call. Publishing goes on after the edit returns.
@@ -196,51 +217,11 @@ struct ListPrivatePartTests {
         }
     }
 
-    /// A signer app holding the account's key. It can be out of reach, or wait for the member.
-    private actor FakeSigner: RemoteSigning {
-        struct NoAnswer: Error {}
-        let privkey: Data
-        let pubkey: String
-        var answers = true
+    typealias FakeSigner = ListSigner
 
-        init(privkey: Data, pubkey: String) {
-            self.privkey = privkey
-            self.pubkey = pubkey
-        }
-        func set(answers: Bool) { self.answers = answers }
-
-        private(set) var asked = 0
-        private var waits = false
-        private var waiting: [CheckedContinuation<Void, Never>] = []
-        func wait() { waits = true }
-        func goOn() {
-            waits = false
-            waiting.forEach { $0.resume() }
-            waiting = []
-        }
-
-        func signEvent(unsigned: [String: Any]) async throws -> NostrEvent {
-            try NostrEvent.sign(
-                privkey32: privkey, pubkey: pubkey, kind: unsigned["kind"] as! Int, createdAt: unsigned["created_at"] as! Int,
-                tags: unsigned["tags"] as! [[String]], content: unsigned["content"] as! String)
-        }
-        func nip44Encrypt(peerPubkeyHex: String, plaintext: String) async throws -> String {
-            try Nip44.encrypt(plaintext: plaintext, conversationKey: key(peerPubkeyHex))
-        }
-        func nip44Decrypt(peerPubkeyHex: String, ciphertext: String) async throws -> String {
-            asked += 1
-            if waits { await withCheckedContinuation { waiting.append($0) } }
-            guard answers else { throw NoAnswer() }
-            return try Nip44.decrypt(payload: ciphertext, conversationKey: key(peerPubkeyHex))
-        }
-        private func key(_ peer: String) throws -> Data {
-            try Nip44.getConversationKey(privkey32: privkey, peerXonlyPubkey32: Hex.decode(peer)!)
-        }
-    }
-
-    private nonisolated static let a = String(repeating: "a1", count: 32)
-    private nonisolated static let b = String(repeating: "b2", count: 32)
-    private nonisolated static let c = String(repeating: "c3", count: 32)
+    nonisolated static let a = String(repeating: "a1", count: 32)
+    nonisolated static let b = String(repeating: "b2", count: 32)
+    nonisolated static let c = String(repeating: "c3", count: 32)
 
     // MARK: - A private part the app can't read
 
@@ -340,6 +321,62 @@ struct ListPrivatePartTests {
         #expect(try world.decrypt(try await world.published().content).contains(Self.c))
     }
 
+    // MARK: - Which posts stay on this phone
+
+    /// While a list can't be read, any post may be in it, so all of them count as kept.
+    private func isKept(_ id: String, _ kept: KeptPosts) -> Bool? {
+        kept.has(NostrEvent(id: id, pubkey: Self.b, kind: 1, createdAt: 1, tags: [], content: "", sig: ""))
+    }
+
+    @Test(arguments: Unreadable.allCases)
+    func withAListThatCantBeRead_everyPostCountsAsKept(what: Unreadable) async throws {
+        let world = try World(.notes)
+        defer { world.cleanUp() }
+        try world.publishList(try world.text(what))
+        var kept = KeptPosts()
+        var lists = world.open(kept: kept)
+        await lists.start()
+        #expect(isKept(Self.a, kept) == true && isKept(Self.c, kept) == true)
+
+        // Opened again without a connection.
+        world.events = []
+        kept = KeptPosts()
+        lists = world.open(kept: kept)
+        await lists.start()
+        #expect(isKept(Self.c, kept) == true)
+
+        await lists.notes.deleteList(dTag: "soups", keypair: world.keypair)
+        #expect(isKept(Self.c, kept) == false)
+    }
+
+    /// An empty private part was read, also one that another app encrypted.
+    @Test(arguments: ["", "[]", "entries"])
+    func withAListThatWasRead_onlyItsPostsCountAsKept(what: String) async throws {
+        let world = try World(.notes)
+        defer { world.cleanUp() }
+        let json = what == "entries" ? "[[\"e\",\"\(Self.c)\"]]" : what
+        try world.publishList(json.isEmpty ? "" : try world.encrypt(json))
+        let kept = KeptPosts()
+        await world.open(kept: kept).start()
+        #expect(isKept(Self.a, kept) == true)
+        #expect(isKept(Self.b, kept) == false)
+        #expect(isKept(Self.c, kept) == (what == "entries"))
+    }
+
+    @Test func whileASignerAppIsSilent_everyPostCountsAsKept() async throws {
+        let world = try World(.notes)
+        defer { world.cleanUp() }
+        let signer = FakeSigner(privkey: world.privkey, pubkey: world.keypair.pubkey)
+        try world.publishList(try world.encrypt("[[\"e\",\"\(Self.c)\"]]"))
+        await signer.set(answers: false)
+        let kept = KeptPosts(), lists = world.open(as: world.remote(signer), kept: kept)
+        await lists.start()
+        #expect(lists.shown == nil && isKept(Self.b, kept) == true)
+        await signer.set(answers: true)
+        await lists.start()
+        #expect(isKept(Self.b, kept) == false && isKept(Self.c, kept) == true)
+    }
+
     // MARK: - A private part the app can read
 
     @Test(arguments: Kind.allCases, ["", "[]", "entries"])
@@ -380,7 +417,7 @@ struct ListPrivatePartTests {
         world.allAnswer = false
         let lists = world.open()
         await lists.start()
-        let list = try #require(lists.create("Soups"))
+        let list = try #require(await lists.create("Soups"))
         _ = try await world.published()
         #expect(await lists.add(Self.b, hidden: true, to: list) == nil)
         #expect(try world.decrypt(try await world.published().content).contains(Self.b))
@@ -570,14 +607,14 @@ struct ListPrivatePartTests {
         let again = world.open(as: keypair)
         await again.start()
         for list in ["soups", "stews"] { #expect(await again.rename("New", list: list) == .notChecked) }
-        #expect(again.create("Cakes") == "cakes-2")
+        #expect(await again.create("Cakes") == "cakes-2")
         #expect(try await world.published().tags.contains(["d", "cakes-2"]))
         world.events = newest
 
         let soups = Task { await lists.rename("New") }
         let stews = Task { await lists.rename("New", list: "stews") }
         try await world.nothingPublished()
-        #expect(lists.create("Cakes") == "cakes-2")
+        #expect(await lists.create("Cakes") == "cakes-2")
         #expect(try await world.published().tags.contains(["d", "cakes-2"]))
 
         await signer.goOn()
@@ -646,7 +683,7 @@ struct ListPrivatePartTests {
         let lists = world.open(as: keypair)
         await lists.start()
         #expect(lists.shown == nil)
-        #expect(lists.create("Soups") == "soups-2")
+        #expect(await lists.create("Soups") == "soups-2")
     }
 
     // MARK: - Two accounts
@@ -661,14 +698,14 @@ struct ListPrivatePartTests {
         var switchAccount: (() async -> Void)?
         let relays = ListRelays(
             fetch: { _, _, waitForAll in
-                guard waitForAll, let go = switchAccount else { return ([], false) }
+                guard waitForAll, let go = switchAccount else { return ([], false, false) }
                 switchAccount = nil
                 await go()
-                return ([], true)
+                return ([], true, true)
             },
-            publish: { event, _ in world.sent.append(event) }
+            publish: { event, _ in world.sent.append(event); return true }
         )
-        let lists = Lists(kind, world.keypair, relays)
+        let lists = Lists(kind, world.keypair, relays, KeptPosts())
         await lists.start()
         switchAccount = {
             if kind == .notes { await lists.notes.bootstrap(keypair: other.keypair) } else { await lists.people.bootstrap(keypair: other.keypair) }
@@ -684,5 +721,63 @@ struct ListPrivatePartTests {
             : await lists.people.renameList(dTag: "soups", newName: "Stews", keypair: other.keypair)
         #expect(refusal == .notChecked)
         try await world.nothingPublished()
+    }
+}
+
+/// A signer app holding the account's key. It can be out of reach, or wait for the member.
+@MainActor
+final class ListSigner: RemoteSigning {
+    struct NoAnswer: Error {}
+    let privkey: Data
+    let pubkey: String
+    var answers = true
+
+    init(privkey: Data, pubkey: String) {
+        self.privkey = privkey
+        self.pubkey = pubkey
+    }
+    func set(answers: Bool) { self.answers = answers }
+
+    private(set) var asked = 0
+    private var waits = false
+    private var waiting: [CheckedContinuation<Void, Never>] = []
+    func wait() { waits = true }
+    func goOn() {
+        waits = false
+        waiting.forEach { $0.resume() }
+        waiting = []
+    }
+
+    /// Asked to sign.
+    private(set) var signatures = 0
+    private var signs = true
+    private var encrypts = true
+    private var waitsToSign = false
+    func set(signs: Bool = true, encrypts: Bool = true) { self.signs = signs; self.encrypts = encrypts }
+    func waitToSign() { waitsToSign = true }
+    /// Only the request that is open now.
+    func signNow() { waiting.forEach { $0.resume() }; waiting = [] }
+    func signFromNowOn() { waitsToSign = false; signNow() }
+
+    @MainActor func signEvent(unsigned: [String: Any]) async throws -> NostrEvent {
+        signatures += 1
+        if waitsToSign { await withCheckedContinuation { waiting.append($0) } }
+        guard signs else { throw NoAnswer() }
+        return try NostrEvent.sign(
+            privkey32: privkey, pubkey: pubkey, kind: unsigned["kind"] as! Int, createdAt: unsigned["created_at"] as! Int,
+            tags: unsigned["tags"] as! [[String]], content: unsigned["content"] as! String)
+    }
+    @MainActor func nip44Encrypt(peerPubkeyHex: String, plaintext: String) async throws -> String {
+        guard encrypts else { throw NoAnswer() }
+        return try Nip44.encrypt(plaintext: plaintext, conversationKey: key(peerPubkeyHex))
+    }
+    @MainActor func nip44Decrypt(peerPubkeyHex: String, ciphertext: String) async throws -> String {
+        asked += 1
+        if waits { await withCheckedContinuation { waiting.append($0) } }
+        guard answers else { throw NoAnswer() }
+        return try Nip44.decrypt(payload: ciphertext, conversationKey: key(peerPubkeyHex))
+    }
+    private func key(_ peer: String) throws -> Data {
+        try Nip44.getConversationKey(privkey32: privkey, peerXonlyPubkey32: Hex.decode(peer)!)
     }
 }

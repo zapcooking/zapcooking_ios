@@ -342,6 +342,9 @@ struct VideoView: View {
             Image(systemName: "ellipsis")
                 .font(.system(size: 16, weight: .semibold))
                 .foregroundStyle(Color.wispOnSurface)
+                // Only the dots themselves could be tapped without it: 18 by 6 points.
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
                 .accessibilityLabel(ActionRowName.moreOptions.spoken())
         }
     }

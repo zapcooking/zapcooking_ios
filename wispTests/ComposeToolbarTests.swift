@@ -97,8 +97,8 @@ struct ComposeToolbarTests {
         #expect(!offered(by: Keypair(privkey: "", pubkey: reader)))
         #expect(!offered(.reply(parent: parent, root: nil)))
         #expect(!offered(.quote(parent)))
-        // Bites are off, so nobody gets it yet.
-        #expect(!ComposeView.offersBite(mode: .new, account: me, signer: me))
+        // The app's own switch is on.
+        #expect(ComposeView.offersBite(mode: .new, account: me, signer: me))
     }
 
     // MARK: - The More sheet: where the moved options live
@@ -415,6 +415,15 @@ struct ComposeToolbarTests {
             return UIGraphicsImageRenderer(bounds: window.bounds, format: format).image { _ in
                 window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
             }
+        }
+    }
+
+    // MARK: - The Bite's message next to the composer's own error
+
+    @Test func onlyTheErrorIsShown_atTheAccessibilitySizes() {
+        for size in DynamicTypeSize.allCases {
+            #expect(ComposeView.hasRoomForBite(size, besideError: false))
+            #expect(ComposeView.hasRoomForBite(size, besideError: true) == !size.isAccessibilitySize)
         }
     }
 
