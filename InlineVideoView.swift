@@ -265,7 +265,7 @@ struct InlineVideoView: View {
     /// in an app that decodes it (VLC and friends).
     private var unsupportedCard: some View {
         ZStack {
-            posterLayers
+            posterLayers.croppedToFrame()
             VStack(spacing: 8) {
                 Image(systemName: "video.slash")
                     .font(.system(size: 40))
@@ -462,7 +462,7 @@ struct InlineVideoView: View {
                     startPlaybackWithSupportCheck()
                 } label: {
                     ZStack {
-                        posterLayers
+                        posterLayers.croppedToFrame()
                         VStack(spacing: 8) {
                             Image(systemName: "play.circle.fill")
                                 .font(.system(size: 56))
