@@ -27,6 +27,21 @@ actor LinkPreviewService {
         options: [.caseInsensitive]
     )
 
+    /// Looks like a browser, because some large sites (YouTube among them) send others a page
+    /// without the preview tags. Also says it's a bot, as web's link preview does: sites with a
+    /// preview of their own for each link send a browser only the general one.
+    nonisolated static func pageRequest(_ url: URL) -> URLRequest {
+        var request = URLRequest(url: url)
+        request.setValue(
+            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15 "
+                + "ZapCookingBot/1.0 (+https://zap.cooking)",
+            forHTTPHeaderField: "User-Agent"
+        )
+        request.setValue("text/html,application/xhtml+xml", forHTTPHeaderField: "Accept")
+        request.timeoutInterval = 6
+        return request
+    }
+
     func cached(_ url: String) -> OpenGraphData? {
         cache[url]
     }
@@ -77,16 +92,7 @@ actor LinkPreviewService {
         // page renders; the click-through uses the original URL untouched.
         let fetchUrlString = sanitizeForFetch(urlString)
         guard let url = URL(string: fetchUrlString) else { return nil }
-        var request = URLRequest(url: url)
-        // Browser-realistic User-Agent — many large sites (notably YouTube)
-        // serve a stripped-down or interstitial page to bot-like UAs that
-        // omits the OG meta tags we need.
-        request.setValue(
-            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15",
-            forHTTPHeaderField: "User-Agent"
-        )
-        request.setValue("text/html,application/xhtml+xml", forHTTPHeaderField: "Accept")
-        request.timeoutInterval = 6
+        let request = Self.pageRequest(url)
 
         do {
             let (data, response) = try await URLSession.shared.data(for: request)
