@@ -7,15 +7,14 @@ import Testing
 ///
 /// The thread: TheGrinder's note `4786a7c2` ← Seraf `d16ccce6` ← Daniel's
 /// kind-1 `00000156` ← … a kind-1 by Toddstr (`108d80b3`) answering a muted
-/// comment (a "stray" kind-1 on a comment, hidden from the tree) ← Daniel's
-/// comment chain `00000d0d → a4c9d040 → 00000dbc → 082b11ac → 00000595 →
+/// comment ← Daniel's comment chain `00000d0d → a4c9d040 → 00000dbc → 082b11ac → 00000595 →
 /// 00000c52` (the tapped note) ← TheGrinder's reply `7589bcfe`.
 ///
 /// Two defects used to make the tapped note vanish:
 /// 1. The root climb stopped after one hop (a comment's `E` anchor), so the
 ///    thread opened on `00000156` with everything above it invisible.
-/// 2. The hidden stray severed its whole subtree — including the tapped
-///    comment — because its children only attached through it.
+/// 2. That kind-1 was hidden, which severed its whole subtree — including the
+///    tapped comment — because its children only attached through it.
 @MainActor
 struct LiveNotificationDeepLinkThreadTests {
 
