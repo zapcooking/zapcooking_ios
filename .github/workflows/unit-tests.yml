@@ -34,6 +34,8 @@ jobs:
     name: iOS unit tests
     runs-on: xcode-27
     timeout-minutes: 90
+    outputs:
+      tested: ${{ steps.judge.outputs.tested }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -89,6 +91,7 @@ jobs:
           echo "xcodebuild exit $code"
           [ "$code" -eq 0 ] || [ "$code" -eq 65 ]
       - name: Judge the results
+        id: judge
         # gate.sh passes only when at least one test ran and every failure is
         # in its KNOWN_FAILURES list, where each entry names its issue.
         if: ${{ !cancelled() && steps.tests.outcome != 'skipped' }}
@@ -104,6 +107,9 @@ jobs:
           } | tee -a "$GITHUB_STEP_SUMMARY"
           code=0
           sh ci_scripts/gate.sh --parse "$RUNNER_TEMP/unit.xcresult" > "$RUNNER_TEMP/verdict.txt" 2>&1 || code=$?
+          # 5 is no readable result and 6 is no tests: neither says anything
+          # about the code, and the last job says so.
+          case "$code" in 5|6) ;; *) echo "tested=yes" >> "$GITHUB_OUTPUT" ;; esac
           xcrun xcresulttool get test-results tests --path "$RUNNER_TEMP/unit.xcresult" | python3 -c '
           import json, sys
           def walk(node):
@@ -118,3 +124,25 @@ jobs:
           tee -a "$GITHUB_STEP_SUMMARY" < "$RUNNER_TEMP/verdict.txt"
           echo '```' >> "$GITHUB_STEP_SUMMARY"
           exit "$code"
+
+  # A job that gets no Mac is red too, and can't say why because it never
+  # starts. This one runs on Linux and says it: green here means the tests were
+  # judged, so a red above is a real one. Red here means nothing was tested.
+  tested:
+    name: Did the tests run?
+    needs: unit-tests
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Say whether anything was tested
+        env:
+          TESTED: ${{ needs.unit-tests.outputs.tested }}
+        run: |
+          if [ "$TESTED" = yes ]; then
+            echo "The tests ran. Their result is in the iOS unit tests job." | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            echo "**Nothing was tested.** GitHub had no Mac free, or the run broke before any test had a result. This isn't a failed test." >> "$GITHUB_STEP_SUMMARY"
+            echo "::error title=Nothing was tested::GitHub had no Mac free, or the run broke before any test had a result. This isn't a failed test."
+            exit 1
+          fi
