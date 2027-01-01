@@ -18,13 +18,21 @@ enum ShareSheetPresenter {
     /// Present the system share sheet for `url`. Call after dismissing any
     /// presenting popover — defer to the next runloop tick so the popover's
     /// dismissal has registered before we present on the VC beneath it.
-    static func present(url: String) {
-        guard let presenter = topmostPresenter() else { return }
+    ///
+    /// `message` goes along with the link, except when it's copied. `onClose` is called when
+    /// the sheet was closed or one of its actions has ended. False when there was nothing to present it on.
+    @discardableResult
+    static func present(url: String, message: String = "", onClose: (() -> Void)? = nil) -> Bool {
+        guard let presenter = topmostPresenter() else { return false }
 
         // Share as a `URL` when the string parses so iOS offers richer link
         // targets (Messages preview, Safari); fall back to text.
-        let items: [Any] = [LinkItemSource(link: url)]
+        var items: [Any] = [LinkItemSource(link: url)]
+        if !message.isEmpty { items.append(MessageItemSource(message)) }
         let activityVC = UIActivityViewController(activityItems: items, applicationActivities: nil)
+        if let onClose {
+            activityVC.completionWithItemsHandler = { _, _, _, _ in onClose() }
+        }
 
         // iPad requires a popover anchor or this crashes. We're decoupled from
         // the originating ellipsis button, so anchor centered on the presenter.
@@ -37,6 +45,7 @@ enum ShareSheetPresenter {
         }
 
         presenter.present(activityVC, animated: true)
+        return true
     }
 
     /// Walk the key window's VC chain to the topmost presented controller,
@@ -82,5 +91,21 @@ final class LinkItemSource: NSObject, UIActivityItemSource {
     ) -> Any? {
         if activityType == .copyToPasteboard { return link }
         return URL(string: link) ?? link
+    }
+}
+
+/// The words that go along with a link. Copy leaves them out, so what's copied is only the link.
+private final class MessageItemSource: NSObject, UIActivityItemSource {
+    private let message: String
+
+    init(_ message: String) { self.message = message }
+
+    func activityViewControllerPlaceholderItem(_ activityViewController: UIActivityViewController) -> Any { message }
+
+    func activityViewController(
+        _ activityViewController: UIActivityViewController,
+        itemForActivityType activityType: UIActivity.ActivityType?
+    ) -> Any? {
+        activityType == .copyToPasteboard ? nil : message
     }
 }

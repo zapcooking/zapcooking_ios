@@ -320,7 +320,7 @@ final class ThreadViewModel {
         guard event.pubkey != keypair.pubkey else { return }
         guard !PrivateInteractionStore.shared.contains(event.id) else { return }
         let snap = SafetyFilter.shared.snapshot
-        if snap.blockedPubkeys.contains(event.pubkey)
+        if snap.isBlocked(event.pubkey)
             || snap.reportedEventIds.contains(event.id)
             || snap.reportedPubkeys.contains(event.pubkey) {
             blockedEventIds.insert(event.id)
@@ -388,7 +388,7 @@ final class ThreadViewModel {
                 // Blocked / reported events stay on the blocked path — don't
                 // relabel them as WoT-hidden.
                 if blockedEventIds.contains(event.id)
-                    || snap.blockedPubkeys.contains(event.pubkey)
+                    || snap.isBlocked(event.pubkey)
                     || snap.reportedEventIds.contains(event.id)
                     || snap.reportedPubkeys.contains(event.pubkey) {
                     return false
@@ -834,7 +834,7 @@ final class ThreadViewModel {
 
         // Now load the full thread cache anchored at the resolved root.
         let cached = await eventStore.loadThreadCache(rootId: rootId)
-        let blockedPubkeys = SafetyFilter.shared.snapshot.blockedPubkeys
+        let safety = SafetyFilter.shared.snapshot
         // Kind 1111 replays alongside kind 1: `loadThreadCache` already
         // returns comments (their uppercase `E` root tag substring-matches),
         // and dropping them here made a reopened thread paint with the
@@ -852,7 +852,7 @@ final class ThreadViewModel {
                 // rows written before the source-level block filter shipped.
                 // Kept as a defensive placeholder so depth stays coherent for
                 // those; other safety drops (WoT, word filter) fully exclude.
-                if blockedPubkeys.contains(event.pubkey) {
+                if safety.isBlocked(event.pubkey) {
                     events[event.id] = event
                     blockedEventIds.insert(event.id)
                     continue
@@ -1270,7 +1270,7 @@ final class ThreadViewModel {
             return
         }
         let snap = SafetyFilter.shared.snapshot
-        if snap.blockedPubkeys.contains(event.pubkey)
+        if snap.isBlocked(event.pubkey)
             || snap.reportedEventIds.contains(event.id)
             || snap.reportedPubkeys.contains(event.pubkey) {
             // Keep as a placeholder; do not score for spam.
@@ -1431,7 +1431,7 @@ final class ThreadViewModel {
         }
     }
 
-    private func ingestEngagement(_ events: [NostrEvent]) {
+    func ingestEngagement(_ events: [NostrEvent]) {
         for event in events {
             // Skip events we've already counted (cache replay + live delivery
             // can otherwise double-count the same id). `seenEngagementIds`
@@ -1507,8 +1507,6 @@ final class ThreadViewModel {
                    let decoded = Bolt11.decode(bolt) {
                     sats = decoded.amountSats ?? 0
                 }
-                current.zapSats += sats
-                current.zapCount += 1
                 var zapperPubkey = event.pubkey
                 var message = ""
                 if let descTag = event.tags.first(where: { $0.first == "description" && $0.count >= 2 }),
@@ -1517,6 +1515,10 @@ final class ThreadViewModel {
                     if let p = descJson["pubkey"] as? String { zapperPubkey = p }
                     if let c = descJson["content"] as? String { message = c }
                 }
+                // `event.pubkey` is the wallet service; check who sent the zap.
+                if SafetyFilter.shared.snapshot.isBlocked(zapperPubkey) { continue }
+                current.zapSats.addSats(sats)
+                current.zapCount += 1
                 current.zappers.append(Zapper(pubkey: zapperPubkey, sats: sats, message: message))
                 MissingProfileWatcher.shared.observePubkeys([zapperPubkey])
             default: break

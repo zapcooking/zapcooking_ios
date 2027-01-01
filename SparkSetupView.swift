@@ -42,6 +42,7 @@ struct SparkSetupView: View {
                         mode = .pick
                         restoreEntry = ""
                         newMnemonic = nil
+                        restoreError = nil
                         store.resetRelayBackupSearch()
                     } label: {
                         HStack(spacing: 4) {
@@ -115,20 +116,27 @@ struct SparkSetupView: View {
                     icon: "plus.circle.fill",
                     title: "Create new wallet",
                     subtitle: "Generate a fresh 12-word seed phrase",
-                    action: { startCreate() }
+                    action: { restoreError = nil; startCreate() }
                 )
                 optionRow(
                     icon: "arrow.uturn.backward.circle.fill",
                     title: "Restore from seed phrase",
                     subtitle: "12 words from a Spark-based wallet",
-                    action: { mode = .restoreSeed }
+                    action: { restoreError = nil; mode = .restoreSeed }
                 )
                 optionRow(
                     icon: "icloud.and.arrow.down.fill",
                     title: "Restore from relays",
                     subtitle: "Encrypted backup from another device",
-                    action: { mode = .restoreRelays; Task { await store.searchRelayBackup() } }
+                    action: { restoreError = nil; mode = .restoreRelays; Task { await store.searchRelayBackup() } }
                 )
+            }
+
+            if let err = restoreError {
+                HStack(spacing: 8) {
+                    Image(systemName: "exclamationmark.circle.fill").foregroundStyle(.red)
+                    Text(err).font(.caption).foregroundStyle(.secondary)
+                }
             }
 
             if !store.canUseDefaultWallet {
@@ -481,7 +489,7 @@ struct SparkSetupView: View {
         if ok {
             dismiss()
         } else {
-            restoreError = store.lastStatus ?? "Failed to initialize wallet"
+            restoreError = store.phraseNotSaved ?? store.lastStatus ?? "Failed to initialize wallet"
         }
     }
 
@@ -492,7 +500,7 @@ struct SparkSetupView: View {
         if ok {
             dismiss()
         } else {
-            restoreError = store.lastStatus ?? "Failed to derive default wallet"
+            restoreError = store.phraseNotSaved ?? store.lastStatus ?? "Failed to derive default wallet"
         }
     }
 }

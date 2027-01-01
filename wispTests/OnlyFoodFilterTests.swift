@@ -88,6 +88,48 @@ struct OnlyFoodFilterTests {
         #expect(f.decideKind1(ev("ok", content: "tasty")) == .accept)
     }
 
+    /// Their own notes, and someone else's repost of one.
+    @Test func blocksTheThreeSpamAccounts() throws {
+        let f = filter(Config())
+        for pubkey in [
+            "3c0102537468870c595b65aac0e15869d18e268c055ad044c0aa40db5222b903",
+            "22cdf49c0c0b39ab4d7eafb500e1ca69efa7a0c91edf418d9a848b6f18997a67",
+            "e859f7912433cf3d3551e07dc31f9c964d4b464e3ff1449ddf0c2fbf8abc8d7f",
+        ] {
+            #expect(f.decideKind1(ev("spam", pubkey: pubkey, content: "food")) == .blockedPubkey)
+            #expect(f.decidePoll(ev("spam", pubkey: pubkey, content: "food")) == .blockedPubkey)
+            let inner: [String: Any] = [
+                "id": "spam", "pubkey": pubkey, "kind": 1, "created_at": now - 100,
+                "tags": [[String]](), "content": "food", "sig": ""
+            ]
+            let json = String(decoding: try JSONSerialization.data(withJSONObject: inner), as: UTF8.self)
+            let repost = NostrEvent(
+                id: "repost", pubkey: "good", kind: 6, createdAt: now - 50,
+                tags: [], content: json, sig: ""
+            )
+            #expect(f.decideRepost(repost).decision == .blockedPubkey)
+        }
+    }
+
+    /// Notes, polls and reposts, for every account on the list.
+    @Test func letterCaseInAKeyDoesntMatter() throws {
+        let f = filter(Config())
+        for key in OnlyFoodFilter.blockedPubkeys.map({ $0.uppercased() }) {
+            #expect(f.decideKind1(ev("spam", pubkey: key, content: "food")) == .blockedPubkey)
+            #expect(f.decidePoll(ev("spam", pubkey: key, content: "food")) == .blockedPubkey)
+            let inner: [String: Any] = [
+                "id": "spam", "pubkey": key, "kind": 1, "created_at": now - 100,
+                "tags": [[String]](), "content": "food", "sig": ""
+            ]
+            let json = String(decoding: try JSONSerialization.data(withJSONObject: inner), as: UTF8.self)
+            let repost = NostrEvent(
+                id: "repost", pubkey: "good", kind: 6, createdAt: now - 50,
+                tags: [], content: json, sig: ""
+            )
+            #expect(f.decideRepost(repost).decision == .blockedPubkey)
+        }
+    }
+
     @Test func structuralSpam_boundaries() {
         let f = filter(Config())
         let p = { (n: Int) in (0..<n).map { ["p", "p\($0)"] } }

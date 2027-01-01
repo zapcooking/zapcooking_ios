@@ -18,6 +18,12 @@ final class HashtagSetRepository {
 
     private(set) var hashtagSets: [HashtagSet] = []
 
+    @ObservationIgnored private let requests: AccountRequests
+
+    init(requests: AccountRequests? = nil) {
+        self.requests = requests ?? AccountRequests()
+    }
+
     @ObservationIgnored private var loadedFor: String?
     @ObservationIgnored private var hashtagSetUpdatedAt: [String: Int] = [:]
 
@@ -28,25 +34,28 @@ final class HashtagSetRepository {
     /// Hydrate from UserDefaults for the given pubkey, then async-merge from relays.
     func bootstrap(keypair: Keypair) async {
         let pubkey = keypair.pubkey
-        if loadedFor != pubkey {
-            loadFromDefaults(pubkey: pubkey)
-            loadedFor = pubkey
-        }
+        ensureLoaded(pubkey: pubkey)
 
         let relays = topWriteRelays(pubkey: pubkey)
-        let events = await RelayPool.query(
-            relays: relays + Self.indexerRelays,
-            filter: NostrFilter(
+        let events = await requests.query(
+            relays + Self.indexerRelays,
+            NostrFilter(
                 kinds: [Nip51Hashtags.kindHashtagSet],
                 authors: [pubkey],
                 limit: 200
             ),
-            timeout: 8
+            8
         )
 
         for event in events {
             ingestHashtagSetEvent(event, persist: true)
         }
+    }
+
+    private func ensureLoaded(pubkey: String) {
+        guard loadedFor != pubkey else { return }
+        loadFromDefaults(pubkey: pubkey)
+        loadedFor = pubkey
     }
 
     // MARK: - Lookup
@@ -61,6 +70,8 @@ final class HashtagSetRepository {
     func createHashtagSet(name: String, initialHashtags: [String] = [], keypair: Keypair) -> HashtagSet? {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
+        // Sign-up gets here before `bootstrap`, with another account's sets still loaded.
+        ensureLoaded(pubkey: keypair.pubkey)
 
         let dTag = uniqueDTag(forName: trimmed)
         let normalized = dedupePreservingOrder(initialHashtags.compactMap(Nip51Hashtags.normalize))
@@ -130,6 +141,8 @@ final class HashtagSetRepository {
     // MARK: - Ingest
 
     private func ingestHashtagSetEvent(_ event: NostrEvent, persist: Bool) {
+        // The account can switch while relays answer.
+        guard event.pubkey == loadedFor else { return }
         guard let parsed = Nip51Hashtags.parseHashtagSet(event) else { return }
         if let existingTs = hashtagSetUpdatedAt[parsed.dTag], event.createdAt <= existingTs {
             return

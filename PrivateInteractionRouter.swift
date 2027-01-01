@@ -80,7 +80,7 @@ enum PrivateInteractionRouter {
         // drop every inbound reaction on a fresh-login account (kind-7 isn't
         // WoT-exempt). Private reactions are addressed to specific recipients,
         // not spam.
-        if SafetyFilter.shared.snapshot.blockedPubkeys.contains(rumor.pubkey) { return }
+        if SafetyFilter.shared.snapshot.isBlocked(rumor.pubkey) { return }
 
         PrivateInteractionStore.shared.markPrivate(rumor.id)
         await EventPersistQueue.shared.enqueue(synthetic)
@@ -115,7 +115,7 @@ enum PrivateInteractionRouter {
     private static func handleDmReaction(rumor: Rumor, keypair: Keypair) {
         // Block-list only — DM reactions are addressed to specific recipients (like DMs),
         // so they bypass WoT/word/thread mutes the same way kind-14 messages do.
-        if SafetyFilter.shared.snapshot.blockedPubkeys.contains(rumor.pubkey) { return }
+        if SafetyFilter.shared.snapshot.isBlocked(rumor.pubkey) { return }
 
         // Target message is the last `e` tag (NIP-25).
         guard let eTag = rumor.tags.last(where: { $0.count >= 2 && $0[0] == "e" }), eTag.count >= 2 else { return }
@@ -169,7 +169,7 @@ enum PrivateInteractionRouter {
         // `SafetyFilter.shouldDrop(.feed)` here drops every private reply when
         // WoT is enabled because kind-1 isn't in `wotExemptKinds` — which
         // would silently swallow fresh-login users' entire DM inbox.
-        if SafetyFilter.shared.snapshot.blockedPubkeys.contains(rumor.pubkey) { return }
+        if SafetyFilter.shared.snapshot.isBlocked(rumor.pubkey) { return }
 
         // Mark before persisting so the seedCache filter excludes it on the
         // next public-feed reseed. Without this ordering, a backgrounded feed

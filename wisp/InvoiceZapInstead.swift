@@ -95,7 +95,7 @@ nonisolated enum InvoiceZapInstead {
     static func isDefinitive(_ failure: ZapSender.Failure) -> Bool {
         switch failure {
         case .noLightningAddress, .nostrZapsNotSupported, .amountOutOfRange: true
-        case .lnurlUnreachable, .invoiceFetchFailed, .noWallet, .payFailed: false
+        case .lnurlUnreachable, .invoiceFetchFailed, .invoiceAmountMismatch, .noWallet, .payFailed: false
         }
     }
 }

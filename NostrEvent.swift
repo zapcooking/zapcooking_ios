@@ -193,7 +193,7 @@ nonisolated struct NostrEvent {
     }
 }
 
-struct NostrFilter {
+nonisolated struct NostrFilter {
     var kinds: [Int]?
     var authors: [String]?
     var ids: [String]?

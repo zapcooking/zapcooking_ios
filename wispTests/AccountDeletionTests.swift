@@ -103,7 +103,8 @@ struct AccountDeletionTests {
     /// UserDefaults.
     private func seed(_ kp: Keypair) {
         NostrKey.save(kp, acceptance: .now())
-        WalletKeychain.saveSparkMnemonic("abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about", for: kp.pubkey)
+        try? WalletKeychain.saveSparkMnemonic("made up older phrase", for: kp.pubkey)
+        try? WalletKeychain.saveSparkMnemonic("abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about", for: kp.pubkey)
         WalletKeychain.saveNwcUri("nostr+walletconnect://x?relay=wss://r&secret=00", for: kp.pubkey)
         for key in ["onboarding_done_", "profile_", "wallet_mode_", "relay_settings_general_", "wisp_settings_quick_zap_enabled_"] {
             UserDefaults.standard.set(true, forKey: key + kp.pubkey)
@@ -223,6 +224,11 @@ struct AccountDeletionTests {
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let db = dir.appendingPathComponent("social_graph_\(doomed.pubkey).db")
         FileManager.default.createFile(atPath: db.path, contents: Data())
+        // Shots of a Bite that was never posted, for both.
+        for pubkey in [doomed.pubkey, keeper.pubkey] {
+            try FileManager.default.createDirectory(at: BiteShots.folder(for: pubkey), withIntermediateDirectories: true)
+        }
+        defer { BiteShots.forget(keeper.pubkey) }
 
         guard case .matched(let ids) = AccountDeletion.match(files: store.files, key32: key, pubkeyHex: doomed.pubkey) else {
             Issue.record("backup not matched"); return
@@ -241,6 +247,7 @@ struct AccountDeletionTests {
         #expect(left.allSatisfy { !$0.contains(doomed.pubkey) })
         #expect(left.contains("account_\(keeper.pubkey)"))
         #expect(left.contains("spark_seed_\(keeper.pubkey)"))
+        #expect(WalletKeychain.keptSparkMnemonics(for: keeper.pubkey) == ["made up older phrase"])
         #expect(NostrKey.loadAccount(pubkey: keeper.pubkey) != nil)
 
         let defaults = UserDefaults.standard.dictionaryRepresentation().keys
@@ -248,6 +255,8 @@ struct AccountDeletionTests {
         #expect(defaults.contains("wallet_mode_\(keeper.pubkey)"))
 
         #expect(!FileManager.default.fileExists(atPath: db.path))
+        #expect(!FileManager.default.fileExists(atPath: BiteShots.folder(for: doomed.pubkey).path))
+        #expect(FileManager.default.fileExists(atPath: BiteShots.folder(for: keeper.pubkey).path))
         #expect(AccountDeletion.match(files: store.files, key32: key, pubkeyHex: doomed.pubkey) == .noneForThisAccount)
         #expect(AccountDeletion.match(files: store.files, key32: key, pubkeyHex: keeper.pubkey) != .noneForThisAccount)
     }

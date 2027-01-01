@@ -38,8 +38,22 @@ nonisolated enum Bech32 {
         return (hrp, Data(converted))
     }
 
+    /// Whether an invoice (or any other bech32 string) arrived whole. Says nothing about who made it.
+    static func hasValidChecksum(_ str: String) -> Bool {
+        var lower = str.lowercased()
+        if lower.hasPrefix("lightning:") { lower = String(lower.dropFirst("lightning:".count)) }
+        guard let separator = lower.lastIndex(of: "1") else { return false }
+        var values = [UInt8]()
+        for character in lower[lower.index(after: separator)...] {
+            guard let value = charset.firstIndex(of: character) else { return false }
+            values.append(UInt8(value))
+        }
+        return values.count >= 6 && verifyChecksum(hrp: String(lower[..<separator]), values: values)
+    }
+
     private static func verifyChecksum(hrp: String, values: [UInt8]) -> Bool {
-        polymod(hrpExpand(hrp) + values) == 1
+        guard hrp.utf8.allSatisfy({ $0 < 128 }) else { return false }
+        return polymod(hrpExpand(hrp) + values) == 1
     }
 
     private static func hrpExpand(_ hrp: String) -> [UInt8] {

@@ -19,20 +19,35 @@ import Testing
 nonisolated final class FakeGroupSocket: GroupRelaySocket, @unchecked Sendable {
     private let lock = NSLock()
     private var _sent: [String] = []
+    private var _cancelled = false
     private let stream: AsyncStream<String>
     private let feedCont: AsyncStream<String>.Continuation
     private var iterator: AsyncStream<String>.AsyncIterator?
+    /// Settle it with true to open the connection, or false to fail it.
+    let opening = SocketOpening()
 
-    init() {
+    /// Answers what the app sends. By default this is a relay that never asks for a login.
+    private let answer: @Sendable (FakeGroupSocket, String) -> Void
+
+    static let withoutLogin: @Sendable (FakeGroupSocket, String) -> Void = { socket, text in
+        let parts = text.split(separator: "\"")
+        if parts.count > 3, parts[1] == "REQ", parts[3].hasPrefix("grp-login-") { socket.feed("[\"EOSE\",\"\(parts[3])\"]") }
+    }
+
+    init(opensAtOnce: Bool = true, answer: @escaping @Sendable (FakeGroupSocket, String) -> Void = FakeGroupSocket.withoutLogin) {
+        self.answer = answer
+        if opensAtOnce { opening.settle(true) }
         var c: AsyncStream<String>.Continuation!
         stream = AsyncStream { c = $0 }
         feedCont = c
     }
 
     func resume() {}
+    func opened() async -> Bool { await opening.value() }
 
     func send(_ text: String) {
         lock.lock(); _sent.append(text); lock.unlock()
+        answer(self, text)
     }
 
     func receive() async throws -> String {
@@ -41,7 +56,11 @@ nonisolated final class FakeGroupSocket: GroupRelaySocket, @unchecked Sendable {
         throw URLError(.networkConnectionLost)
     }
 
-    func cancel() { feedCont.finish() }
+    func cancel() {
+        opening.settle(false)
+        lock.lock(); _cancelled = true; lock.unlock()
+        feedCont.finish()
+    }
 
     // Test controls
     func feed(_ frame: String) { feedCont.yield(frame) }
@@ -49,6 +68,7 @@ nonisolated final class FakeGroupSocket: GroupRelaySocket, @unchecked Sendable {
     func dropConnection() { feedCont.finish() }
 
     var sent: [String] { lock.lock(); defer { lock.unlock() }; return _sent }
+    var cancelled: Bool { lock.lock(); defer { lock.unlock() }; return _cancelled }
     func reqCount(subId: String) -> Int {
         sent.filter { $0.hasPrefix("[\"REQ\",\"\(subId)\"") }.count
     }
@@ -67,10 +87,20 @@ nonisolated final class FakeGroupSocket: GroupRelaySocket, @unchecked Sendable {
 nonisolated final class FakeGroupTransport: GroupRelayTransport, @unchecked Sendable {
     private let lock = NSLock()
     private var _opened: [FakeGroupSocket] = []
+    /// How many sockets open at once. Later ones wait for the test.
+    private let openAtOnce: Int
+
+    private let answer: @Sendable (FakeGroupSocket, String) -> Void
+
+    init(openAtOnce: Int = .max, answer: @escaping @Sendable (FakeGroupSocket, String) -> Void = FakeGroupSocket.withoutLogin) {
+        self.openAtOnce = openAtOnce
+        self.answer = answer
+    }
 
     func open(url: URL) -> GroupRelaySocket {
-        let socket = FakeGroupSocket()
-        lock.lock(); _opened.append(socket); lock.unlock()
+        lock.lock(); defer { lock.unlock() }
+        let socket = FakeGroupSocket(opensAtOnce: _opened.count < openAtOnce, answer: answer)
+        _opened.append(socket)
         return socket
     }
 
@@ -188,13 +218,14 @@ private func closedFrame(_ subId: String, _ reason: String) -> String {
         await pool.ensureRelay(fakeRelayURL, keypair: first)
         await pool.ensureRelay(fakeRelayURL, keypair: first)
         #expect(transport.opened.count == 1)
-        await pool.ensureRelay(fakeRelayURL, keypair: try makeKeypair())
+        let second = try makeKeypair()
+        await pool.ensureRelay(fakeRelayURL, keypair: second)
         #expect(transport.opened.count == 2)
         let box = SubEventBox()
         _ = box.record(await pool.subscribe(relayUrl: fakeRelayURL, filter: groupFilter(), subId: "mine"))
         #expect(await eventually { transport.opened[1].reqCount(subId: "mine") == 1 })
         #expect(transport.opened[0].reqCount(subId: "mine") == 0)
-        await pool.releaseRelay(fakeRelayURL)
+        await pool.releaseRelay(fakeRelayURL, ownedBy: second.pubkey)
         #expect(await pool.authState(relayUrl: fakeRelayURL) == nil, "counted from one again")
     }
 

@@ -13,7 +13,7 @@ final class GroupRoomViewModel: EmojiComposing {
     let groupId: String
 
     @ObservationIgnored let repository: GroupRepository
-    @ObservationIgnored private let pool = GroupRelayPool.shared
+    @ObservationIgnored private let pool: GroupRelayPool
 
     var messageText: String = ""
     /// Custom-emoji `:shortcode` autocomplete state (EmojiComposing); `draft`
@@ -29,11 +29,13 @@ final class GroupRoomViewModel: EmojiComposing {
     var replyTarget: GroupMessage?
     var relayError: String?
 
-    init(keypair: Keypair, relayUrl: String, groupId: String, repository: GroupRepository) {
+    init(keypair: Keypair, relayUrl: String, groupId: String, repository: GroupRepository,
+         pool: GroupRelayPool = .shared) {
         self.keypair = keypair
         self.relayUrl = relayUrl
         self.groupId = groupId
         self.repository = repository
+        self.pool = pool
     }
 
     var room: GroupRoom? {
@@ -189,7 +191,8 @@ final class GroupRoomViewModel: EmojiComposing {
             return
         }
 
-        let result = await pool.publish(event, to: relayUrl)
+        // Right after the app opens, the relay may refuse a message that comes before the login.
+        let result = await pool.publishWithAuthRetry(event, to: relayUrl)
         switch result {
         case .ok, .duplicate, .timeout:
             // Optimistic local insert.
@@ -197,8 +200,9 @@ final class GroupRoomViewModel: EmojiComposing {
                                    content: text, createdAt: event.createdAt,
                                    replyToId: replyInfo?.id, emojiTags: emojiMap)
             repository.addMessage(msg, relayUrl: relayUrl, groupId: groupId)
-            messageText = ""
-            replyTarget = nil
+            // Sending can take a while, so what was typed or chosen in the meantime stays.
+            if messageText.trimmingCharacters(in: .whitespacesAndNewlines) == text { messageText = "" }
+            if replyTarget?.id == replyInfo?.id { replyTarget = nil }
         case .rejected(let m):
             sendError = m
         case .authRequired:
@@ -250,9 +254,17 @@ final class GroupRoomViewModel: EmojiComposing {
             return
         }
         // Optimistic local update.
-        repository.addReaction(messageId: messageId, reactorPubkey: keypair.pubkey,
-                               emoji: emoji, emojiUrl: nil,
-                               relayUrl: relayUrl, groupId: groupId)
-        _ = await pool.publish(event, to: relayUrl)
+        let added = repository.addReaction(messageId: messageId, reactorPubkey: keypair.pubkey,
+                                           emoji: emoji, emojiUrl: nil,
+                                           relayUrl: relayUrl, groupId: groupId)
+        switch await pool.publish(event, to: relayUrl) {
+        case .ok, .duplicate, .timeout:
+            break
+        case .rejected, .authRequired, .network:
+            // Nobody else gets it. One that was there before this call stays.
+            guard added else { return }
+            repository.removeReaction(messageId: messageId, reactorPubkey: keypair.pubkey,
+                                      emoji: emoji, relayUrl: relayUrl, groupId: groupId)
+        }
     }
 }

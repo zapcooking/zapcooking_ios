@@ -51,6 +51,7 @@ struct RecipeDetailView: View {
     @Binding var path: NavigationPath
 
     @State private var viewModel = RecipeDetailViewModel()
+    @State private var comments = RecipeCommentsViewModel()
     @State private var nourishScorer = NourishScorer.shared
     @State private var cookSession: CookModeSession?
     @State private var composeSession: RecipeComposeSession?
@@ -89,7 +90,16 @@ struct RecipeDetailView: View {
                 EngagementRepository.shared.markVisible(eventId: event.id, author: event.pubkey)
             }
         }
-        .onDisappear { viewModel.cancel() }
+        .task(id: route) {
+            // Its own task: the recipe never waits for its comments.
+            guard FeatureFlags.recipeCommentsEnabled else { return }
+            await comments.load(author: route.author, dTag: route.dTag)
+        }
+        .modifier(RecipeCommentsUpdates(comments: comments))
+        .onDisappear {
+            viewModel.cancel()
+            comments.stop()
+        }
         .nourishScoring(nourishScorer, key: nourishKey, step: nourishStep)
         .onReceive(NotificationCenter.default.publisher(for: .contentHidden)) { _ in
             if let event = viewModel.event, ReportedContent.shared.isHidden(event) {
@@ -411,6 +421,7 @@ struct RecipeDetailView: View {
                         .padding(.horizontal, 16)
                         .padding(.vertical, 8)
                     engagementBar(event)
+                    if FeatureFlags.recipeCommentsEnabled { commentsSection(event) }
                     Spacer().frame(height: 32)
                 }
             }
@@ -454,6 +465,17 @@ struct RecipeDetailView: View {
         }
     }
 
+    private func commentsSection(_ event: NostrEvent) -> some View {
+        RecipeCommentsSection(
+            viewModel: comments,
+            onWrite: activeUserIsWatchOnly ? nil : { composePresenter?.openReply(parent: event, root: nil) },
+            onProfileTap: { path.append(ProfileRoute(pubkey: $0)) },
+            onNoteTap: { path.append(ThreadRoute(eventId: $0, authorPubkey: $1)) },
+            onHashtagTap: { path.append(HashtagFeedRoute(tag: $0)) },
+            onRetry: { Task { await comments.retry() } }
+        )
+    }
+
     /// Signed-in: full engagement bar. Watch-only: bookmark only — the
     /// rest of the bar (reply / react / zap) stays gated like `ArticleView`.
     /// The branch is `RecipeEngagementBar.of(watchOnly:)` so the hermetic
@@ -471,7 +493,7 @@ struct RecipeDetailView: View {
             ArticleActionBar(
                 article: event,
                 keypair: keypair,
-                replyCount: 0,
+                replyCount: comments.rows.count,
                 authorProfile: viewModel.authorProfile,
                 zapsOnPosts: ZapGate.postZapVisible(recipientLud16: viewModel.authorProfile?.lud16),
                 knownBookmarkTarget: .recipeBookmark

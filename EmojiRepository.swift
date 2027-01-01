@@ -36,7 +36,12 @@ struct UserEmojiList {
 @MainActor
 final class EmojiRepository {
     static let shared = EmojiRepository()
-    private init() {}
+
+    @ObservationIgnored private let requests: AccountRequests
+
+    init(requests: AccountRequests? = nil) {
+        self.requests = requests ?? AccountRequests()
+    }
 
     // MARK: - Public state (observed)
 
@@ -77,6 +82,10 @@ final class EmojiRepository {
 
     private var loadedForPubkey: String?
 
+    /// False until we have the account's list, or a relay answered that there is none. An
+    /// edit publishes a whole new list, so before that it could replace one we couldn't read.
+    private var isListKnown = false
+
     private static func defaultsKey(for pubkey: String) -> String {
         "wisp.emoji.state.\(pubkey)"
     }
@@ -111,6 +120,10 @@ final class EmojiRepository {
     func refresh(for pubkey: String) async {
         if loadedForPubkey == pubkey { return }
         loadedForPubkey = pubkey
+        directEmojis = []
+        referencedPackAddrs = []
+        userListCreatedAt = 0
+        isListKnown = false
 
         loadPersisted(pubkey: pubkey)
 
@@ -121,12 +134,14 @@ final class EmojiRepository {
         // `(pubkey, d-tag)`, so re-ingesting cached events into the same ingest
         // path is correct and idempotent.
         let cachedSeed = await EventStore.shared.loadEmojiState(pubkey: pubkey)
+        guard loadedForPubkey == pubkey else { return }
         ingestUserList(cachedSeed.userList)
         for ev in cachedSeed.ownPacks {
             ingestEmojiSet(ev)
         }
         if !referencedPackAddrs.isEmpty {
             let cachedReferenced = await EventStore.shared.loadEmojiPacksByAddress(referencedPackAddrs)
+            guard loadedForPubkey == pubkey else { return }
             for ev in cachedReferenced {
                 ingestEmojiSet(ev)
             }
@@ -144,17 +159,17 @@ final class EmojiRepository {
         // Pull the user's kind-10030 (one event, replaceable) and any kind-30030 events
         // they have authored themselves. External packs (`a`-tag refs) are fetched in a
         // second pass below once we know which addresses to ask about.
-        let ownEvents = await RelayPool.query(
-            relays: writeRelays,
-            filter: NostrFilter(kinds: [10030, 30030], authors: [pubkey], limit: 50),
-            timeout: 6
+        let ownEvents = await requests.query(
+            writeRelays, NostrFilter(kinds: [10030, 30030], authors: [pubkey], limit: 50), 6
         )
-        ingestUserList(ownEvents.first { $0.kind == 10030 })
+        guard loadedForPubkey == pubkey else { return }
+        ingestUserList(Self.newestUserList(ownEvents, by: pubkey))
         for ev in ownEvents where ev.kind == 30030 {
             ingestEmojiSet(ev)
         }
         if !ownEvents.isEmpty {
             await EventStore.shared.persist(ownEvents)
+            guard loadedForPubkey == pubkey else { return }
         }
 
         await fetchReferencedPacks()
@@ -178,6 +193,7 @@ final class EmojiRepository {
         resolvedPacks = [:]
         resolvedCustomMap = [:]
         userListCreatedAt = 0
+        isListKnown = false
         loadedForPubkey = nil
     }
 
@@ -211,6 +227,7 @@ final class EmojiRepository {
     func addDirectEmoji(shortcode: String, url: String, keypair: Keypair) async throws {
         let trimmed = shortcode.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, !url.isEmpty else { return }
+        try await requireList(for: keypair.pubkey)
         if directEmojis.contains(where: { $0.shortcode == trimmed }) { return }
         var next = directEmojis
         next.append(CustomEmoji(shortcode: trimmed, url: url))
@@ -218,6 +235,7 @@ final class EmojiRepository {
     }
 
     func removeDirectEmoji(shortcode: String, keypair: Keypair) async throws {
+        try await requireList(for: keypair.pubkey)
         let next = directEmojis.filter { $0.shortcode != shortcode }
         guard next.count != directEmojis.count else { return }
         try await publishKind10030(directEmojis: next, packAddrs: referencedPackAddrs, keypair: keypair)
@@ -225,15 +243,36 @@ final class EmojiRepository {
 
     func addPackReference(_ addr: String, keypair: Keypair) async throws {
         guard isValidPackAddress(addr) else { return }
+        try await requireList(for: keypair.pubkey)
         if referencedPackAddrs.contains(addr) { return }
         let next = referencedPackAddrs + [addr]
         try await publishKind10030(directEmojis: directEmojis, packAddrs: next, keypair: keypair)
     }
 
     func removePackReference(_ addr: String, keypair: Keypair) async throws {
+        try await requireList(for: keypair.pubkey)
         let next = referencedPackAddrs.filter { $0 != addr }
         guard next.count != referencedPackAddrs.count else { return }
         try await publishKind10030(directEmojis: directEmojis, packAddrs: next, keypair: keypair)
+    }
+
+    /// Before an edit: make sure we have this account's list, or know there is none.
+    private func requireList(for pubkey: String) async throws {
+        if loadedForPubkey != pubkey { await refresh(for: pubkey) }
+        if loadedForPubkey == pubkey, !isListKnown {
+            let result = await requests.queryAll(
+                topWriteRelays(for: pubkey), NostrFilter(kinds: [10030], authors: [pubkey], limit: 1), 6
+            )
+            if loadedForPubkey == pubkey {
+                ingestUserList(Self.newestUserList(result.events, by: pubkey))
+                if result.relaysResponded > 0 { isListKnown = true }
+            }
+        }
+        guard loadedForPubkey == pubkey, isListKnown else { throw PublishError.listUnavailable }
+    }
+
+    private static func newestUserList(_ events: [NostrEvent], by pubkey: String) -> NostrEvent? {
+        events.filter { $0.kind == 10030 && $0.pubkey == pubkey }.max { $0.createdAt < $1.createdAt }
     }
 
     // MARK: - Composer search (existing API — unchanged)
@@ -251,14 +290,10 @@ final class EmojiRepository {
 
     // MARK: - Parsing helpers
 
+    /// No event means no answer, not an empty list, so it changes nothing.
     private func ingestUserList(_ event: NostrEvent?) {
-        guard let event else {
-            directEmojis = []
-            referencedPackAddrs = []
-            userListCreatedAt = 0
-            return
-        }
-        guard event.kind == 10030 else { return }
+        guard let event, event.kind == 10030 else { return }
+        isListKnown = true
         if event.createdAt <= userListCreatedAt { return }
 
         var direct: [CustomEmoji] = []
@@ -322,20 +357,20 @@ final class EmojiRepository {
         var fetched: [NostrEvent] = []
         await withTaskGroup(of: [NostrEvent].self) { group in
             for (author, refs) in byAuthor {
-                group.addTask { [author, refs] in
-                    let authorWrites = await RelayListRepository.shared.getWriteRelays(author)
+                group.addTask { [author, refs, requests] in
+                    let authorWrites = await requests.writeRelays(author)
                     let relays = authorWrites.isEmpty
                         ? ["wss://relay.primal.net", "wss://nos.lol"]
                         : Array(authorWrites.prefix(5))
-                    return await RelayPool.query(
-                        relays: relays,
-                        filter: NostrFilter(
+                    return await requests.query(
+                        relays,
+                        NostrFilter(
                             kinds: [30030],
                             authors: [author],
                             dTags: refs.map(\.dTag),
                             limit: refs.count
                         ),
-                        timeout: 6
+                        6
                     )
                 }
             }
@@ -435,6 +470,8 @@ final class EmojiRepository {
         case missingKey
         case noRelays
         case publishFailed
+        /// No list on the phone, and no relay answered whether there is one.
+        case listUnavailable
     }
 
     private func publishKind10030(directEmojis: [CustomEmoji], packAddrs: [String], keypair: Keypair) async throws {
@@ -461,9 +498,15 @@ final class EmojiRepository {
         let relays = topWriteRelays(for: keypair.pubkey)
         guard !relays.isEmpty else { throw PublishError.noRelays }
 
-        let succeeded = await RelayPool.publish(event: event, to: relays, timeout: 8)
+        let succeeded = await requests.publish(event, relays, 8)
         guard !succeeded.isEmpty else { throw PublishError.publishFailed }
 
+        // The account can switch while the signer or relays answer. Its list is still saved,
+        // but isn't the one loaded anymore.
+        guard loadedForPubkey == keypair.pubkey else {
+            await EventStore.shared.persist([event])
+            return
+        }
         // Apply optimistically — these are the values we just signed.
         self.directEmojis = directEmojis
         self.referencedPackAddrs = packAddrs

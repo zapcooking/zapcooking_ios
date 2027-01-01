@@ -170,22 +170,29 @@ nonisolated enum Nip57 {
         case privateRequiresLocalKey
     }
 
-    /// GET the LNURL callback with the signed zap request and return the bolt11 invoice (`pr`).
-    static func fetchInvoice(callback: String, amountMsats: Int64, zapRequest: NostrEvent) async -> String? {
+    enum InvoiceError: Swift.Error {
+        case fetchFailed
+        case amountMismatch
+    }
+
+    /// GET the LNURL callback with the signed zap request and return the bolt11 invoice (`pr`),
+    /// which is always for `amountMsats`.
+    static func fetchInvoice(callback: String, amountMsats: Int64, zapRequest: NostrEvent) async -> Result<String, InvoiceError> {
         let separator = callback.contains("?") ? "&" : "?"
         let zapJson = zapRequest.toJSON()
         guard let encoded = zapJson.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
               let url = URL(string: "\(callback)\(separator)amount=\(amountMsats)&nostr=\(encoded)") else {
-            return nil
+            return .failure(.fetchFailed)
         }
         var request = URLRequest(url: url)
         request.timeoutInterval = 15
         guard let (data, response) = try? await URLSession.shared.data(for: request),
               let http = response as? HTTPURLResponse, http.statusCode == 200,
-              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-            return nil
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let invoice = obj["pr"] as? String else {
+            return .failure(.fetchFailed)
         }
-        return obj["pr"] as? String
+        return InvoiceAmountCheck.passes(invoice, askedMsats: amountMsats) ? .success(invoice) : .failure(.amountMismatch)
     }
 
     /// Sats amount from a kind-9735 zap receipt's `bolt11` tag, or 0 if unparseable.

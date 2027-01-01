@@ -177,12 +177,12 @@ struct GroceryListTests {
         let new = try await signed(#"{"items":[]}"#, tags: [["d", "grocery-x"]], by: me)
         let signer = RefusingSigner()
         let key = "nip46_account_pubkeys", defaults = UserDefaults.standard
-        let saved = defaults.stringArray(forKey: key)
-        defaults.set((saved ?? []) + [me.pubkey], forKey: key)
+        defaults.set((defaults.stringArray(forKey: key) ?? []) + [me.pubkey], forKey: key)
         Signer.remoteSigningOverrides[me.pubkey] = signer
         defer {
             Signer.remoteSigningOverrides[me.pubkey] = nil
-            if let saved { defaults.set(saved, forKey: key) } else { defaults.removeObject(forKey: key) }
+            let rest = (defaults.stringArray(forKey: key) ?? []).filter { $0 != me.pubkey }
+            if rest.isEmpty { defaults.removeObject(forKey: key) } else { defaults.set(rest, forKey: key) }
         }
         let remote = Keypair(privkey: "", pubkey: me.pubkey)
         guard case .notUnlocked = try await GroceryEvents.read(old, keypair: remote) else {

@@ -16,6 +16,8 @@ final class ProfileRepository {
     private static let indexerRelays = RelayDefaults.indexers
 
     func get(_ pubkey: String) -> ProfileData? {
+        // A name and picture saved before the app blocked this account.
+        if MuteRepository.isAppBlocked(pubkey) { return nil }
         if let cached = cache[pubkey] { return cached }
         return loadFromDefaults(pubkey)
     }

@@ -9,8 +9,8 @@ import Observation
 actor FoodPhotoCache {
     static let shared = FoodPhotoCache()
 
-    private static let urlsKey = "splash_food_photos_v2"
-    private static let tsKey = "splash_food_photos_ts_v2"
+    private static let urlsKey = "splash_food_photos_v3"
+    private static let tsKey = "splash_food_photos_ts_v3"
     private static let ttl: TimeInterval = 24 * 60 * 60
 
     /// UserDefaults read — callable without awaiting the actor. Falls back to
@@ -133,7 +133,11 @@ actor FoodPhotoCache {
         return out
     }
 
-    private nonisolated static func extractImageUrls(from event: [String: Any]) -> [String] {
+    nonisolated static func extractImageUrls(from event: [String: Any]) -> [String] {
+        // This screen reads relays on its own connection, before anyone is signed in.
+        if let author = event["pubkey"] as? String, MuteRepository.isAppBlocked(author) { return [] }
+        // Nor is there a cover to tap here, so nothing marked as sensitive, recipes included.
+        if let tags = event["tags"] as? [[Any]], tags.contains(where: { $0.first as? String == "content-warning" }) { return [] }
         var urls: [String] = []
         if let tags = event["tags"] as? [[Any]] {
             for tag in tags {

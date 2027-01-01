@@ -514,19 +514,21 @@ final class RecipeRepository {
         // answered" into the entire feed.
         let answer: [NostrEvent]?
         let answered: Int
+        var blocked: [String: Int] = [:]
         if let fetchFeed {
             answer = await fetchFeed(filter)
             answered = fetchFeedAnswered()
         } else {
-            let (events, responded) = await RelayPool.queryDetailed(
+            let outcome = await RelayPool.queryReportingAuth(
                 relays: relays,
                 filter: filter,
                 timeout: 12,
                 waitForAllRelays: true,
                 eachRelayOnce: true
             )
-            answer = events.isEmpty && responded == 0 ? nil : events
-            answered = responded
+            blocked = outcome.blocked
+            answered = outcome.relaysResponded
+            answer = outcome.events.isEmpty && blocked.isEmpty && answered == 0 ? nil : outcome.events
         }
 
         // A cancelled job must not publish its results over a newer one.
@@ -546,18 +548,21 @@ final class RecipeRepository {
         guard !Task.isCancelled else { return .failed }
         guard var answer else { return .failed }
         // Some relays ignore `until` and send their newest again. Those say nothing about this page.
-        if let until { answer.removeAll { $0.createdAt > until } }
+        if let until {
+            answer.removeAll { $0.createdAt > until }
+            blocked = blocked.filter { $0.value <= until }
+        }
         // A short page reaches down to its last recipe. If the relay with most of them
         // was silent, that jumps over them. One that is always silent doesn't count:
         // other pages come back without it.
         let expected = until == nil || mostAnswered == 0 ? relays.count : mostAnswered
         mostAnswered = max(mostAnswered, answered)
-        guard let reach = Self.reach(of: answer, until: until, limit: limit) else { return .nothingOlder }
+        guard let reach = Self.reach(of: answer, blocked: blocked, until: until, limit: limit) else { return .nothingOlder }
         // A recipe dated in the future would make later ones look fetched already.
         let today = now()
         let newest = answer.map(\.createdAt).filter { $0 <= today }.max() ?? reach
         covered.add(top: until ?? newest, bottom: reach)
-        if Set(answer.map(\.id)).count < limit, answered < expected { covered.doubted(at: today) }
+        if Set(answer.map(\.id)).union(blocked.keys).count < limit, answered < expected { covered.doubted(at: today) }
         saveCoverage()
         return .moved
     }
@@ -567,8 +572,9 @@ final class RecipeRepository {
     /// Each relay sends its own newest `limit`, and they stop at different dates. Below
     /// the `limit`-th newest of them all, one relay may have recipes it didn't send.
     /// Counted before dropping articles that aren't recipes, as the relays count them.
-    static func reach(of events: [NostrEvent], until: Int?, limit: Int) -> Int? {
-        let dates = Dictionary(events.map { ($0.id, $0.createdAt) }, uniquingKeysWith: { first, _ in first })
+    /// For the same reason `blocked` holds the dates of what the app blocks.
+    static func reach(of events: [NostrEvent], blocked: [String: Int] = [:], until: Int?, limit: Int) -> Int? {
+        let dates = blocked.merging(events.map { ($0.id, $0.createdAt) }) { first, _ in first }
             .values.sorted(by: >)
         guard let oldest = dates.last else { return nil }
         let reach = dates.count >= limit ? dates[limit - 1] : oldest

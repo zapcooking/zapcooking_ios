@@ -929,6 +929,10 @@ problem App Review raised under 2.1(b) on 2026-10-26 (PR #177). So:
   no Cook+ copy, no price, no mention of buying — **for members too**.
   The one exception is Settings → Account → Delete Account, which names
   Cook+ as a separate web record for an existing customer.
+- **The member badge is US only too** (Chief, 2026-12-25). The chef hat after
+  a name on a profile (`MemberBadges`), Founders included, needs
+  `CookPlusRegion.shared.isUSStorefront`: anywhere else, or before the
+  country is known, there is no hat and no lookup. It isn't a button.
 - **The link.** On the US storefront, a non-member message carries one
   "Get Cook+" button (`CookPlusMembershipLink`) that opens
   `https://zap.cooking/membership` in Safari (external browser, never an

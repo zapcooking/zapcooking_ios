@@ -7,15 +7,55 @@ nonisolated enum PlannerText {
 
     static let notConfirmed = "This week couldn't be loaded. Check your connection and try again."
     static let notConfirmedWithPlan = "We couldn't check for newer changes to this week, so you can't edit it yet."
-    static let saveFailed = "Not saved yet. Check your connection and try again."
-    static let signerRefused = "Not saved yet. Your signer didn't approve it."
+    static let saveFailed = "Your changes to this week aren't saved yet. Check your connection and try again."
+    static let signerRefused = "Your signer didn't approve this save, so your changes to this week aren't saved. Check your signer and try again."
     static let dropped = "Your last change wasn't saved. This week was changed on another device and can't be edited here."
     static let refreshFailed = "This week couldn't be refreshed. Check your connection and try again."
     static let savedRecipesFailed = "Your saved recipes couldn't be loaded."
     static let tryAgain = "Try again"
+    static let retry = "Retry"
+    /// In an editor that was open when both sides turned out to have changed the week.
+    static let choiceNeeded = "This change isn't saved. Close this to see why."
+    static let showingMine = "Showing your version"
+    static let showingOther = "Showing the other version"
+    static let seeMine = "See mine"
+    static let seeOther = "See the other version"
+    static let keepMine = "Keep mine"
+    static let useOther = "Use the other version"
+
+    /// Names everything that was changed on both sides, so the cook knows what they're
+    /// choosing.
+    static func conflict(_ spots: [PlannerSpot]) -> String {
+        let names = spots.map { spot in
+            switch spot {
+            case .meal(let day, let meal): "\(self.day(day)) \(self.meal(meal).lowercased())"
+            case .dayNotes(let day): "\(self.day(day)) notes"
+            case .weekNotes: "Week notes"
+            }
+        }
+        guard spots.count == 1, let name = names.first else {
+            return "These were changed here and somewhere else: \(names.joined(separator: ", ")). "
+                + "Your changes to this week aren't saved yet. Choose one version for all of them. "
+                + "All other changes will be kept."
+        }
+        let isMeal = if case .meal = spots[0] { true } else { false }
+        return "\(name) \(isMeal ? "was" : "were") changed here and somewhere else, so your changes to this week "
+            + "aren't saved yet. Choose which version to keep. All other changes will be kept."
+    }
     static let locked = "Couldn't unlock this week's plan"
     static let lockedBody = "The plan exists but couldn't be decrypted — your signer may have denied the request."
     static let readOnly = "This week was created by a newer version of Zap Cooking and is read-only here."
+
+    /// Why a week can't be edited. `hasToChoose`: it was changed on another device too, and
+    /// the cook hasn't picked a version yet.
+    static func cannotEdit(_ state: PlannerWeekState?, hasToChoose: Bool = false) -> String {
+        if hasToChoose { return choiceNeeded }
+        return switch state {
+        case .loaded: readOnly
+        case .decryptFailed: locked
+        default: notConfirmedWithPlan
+        }
+    }
 
     static func day(_ key: MealPlanDayKey) -> String {
         switch key {
@@ -66,20 +106,23 @@ nonisolated enum PlannerText {
 /// A problem that stays under the header until it's solved. Android shows save
 /// errors as a toast, which is easy to miss.
 nonisolated struct PlannerNotice: Identifiable, Equatable {
-    enum Kind: String { case saveFailed, signerRefused, dropped, refreshFailed }
+    enum Kind: String { case saveFailed, signerRefused, conflict, dropped, refreshFailed }
 
     let kind: Kind
     let weekId: String
     /// Set when the notice is about a week that isn't on screen.
     let weekLabel: String?
+    /// For `.conflict`: what was changed on both sides.
+    var spots: [PlannerSpot] = []
 
     var id: String { "\(weekId)-\(kind.rawValue)" }
-    var canRetry: Bool { kind != .dropped }
+    var canRetry: Bool { kind != .dropped && kind != .conflict }
 
     var text: String {
         switch kind {
         case .saveFailed: PlannerText.saveFailed
         case .signerRefused: PlannerText.signerRefused
+        case .conflict: PlannerText.conflict(spots)
         case .dropped: PlannerText.dropped
         case .refreshFailed: PlannerText.refreshFailed
         }
@@ -88,19 +131,23 @@ nonisolated struct PlannerNotice: Identifiable, Equatable {
     /// Problems with saving are shown for every week, so moving to another week
     /// can't hide them. The week on screen comes first.
     static func all(
-        visible: String, unsaved: [String: PlannerUnsaved], dropped: Set<String>, refreshFailed: Set<String>
+        visible: String, unsaved: [String: PlannerUnsaved], dropped: Set<String>, refreshFailed: Set<String>,
+        conflicts: [String: PlannerConflict] = [:]
     ) -> [PlannerNotice] {
-        let weeks = Set(unsaved.keys).union(dropped).union(refreshFailed.contains(visible) ? [visible] : [])
+        let weeks = Set(unsaved.keys).union(refreshFailed.contains(visible) ? [visible] : [])
         return weeks.sorted { ($0 == visible ? "" : $0) < ($1 == visible ? "" : $1) }.compactMap { week in
             let kind: Kind
             switch unsaved[week] {
             case .failed: kind = .saveFailed
             case .signerRefused: kind = .signerRefused
-            case .saving: return nil
-            case nil: kind = dropped.contains(week) ? .dropped : .refreshFailed
+            case .conflict: kind = .conflict
+            case .blocked where dropped.contains(week): kind = .dropped
+            case .blocked, .saving: return nil
+            case nil: kind = .refreshFailed
             }
             return PlannerNotice(
-                kind: kind, weekId: week, weekLabel: week == visible ? nil : MealPlanWeek.displayRange(week)
+                kind: kind, weekId: week, weekLabel: week == visible ? nil : MealPlanWeek.displayRange(week),
+                spots: kind == .conflict ? conflicts[week]?.spots ?? [] : []
             )
         }
     }

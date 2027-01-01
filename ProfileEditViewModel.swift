@@ -68,7 +68,8 @@ final class ProfileEditViewModel {
         async let kind0: [NostrEvent] = RelayPool.query(
             relays: Self.indexerRelays,
             filter: NostrFilter(kinds: [0], authors: [keypair.pubkey], limit: 5),
-            timeout: 8
+            timeout: 8,
+            reconnectNow: true
         )
         async let _ = refreshBlossomServers()
 

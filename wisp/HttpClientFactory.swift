@@ -45,6 +45,21 @@ enum HttpClientFactory {
         return URLSession(configuration: config)
     }()
 
+    /// For requests that name a person the member is looking at. Nothing about
+    /// them may stay on the phone: no web cache, no cookies, nothing on disk.
+    static var untracedConfiguration: URLSessionConfiguration {
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = 10
+        config.timeoutIntervalForResource = 15
+        config.httpMaximumConnectionsPerHost = 4
+        config.urlCache = nil
+        config.requestCachePolicy = .reloadIgnoringLocalCacheData
+        config.httpCookieStorage = nil
+        return config
+    }
+
+    static let untracedClient = URLSession(configuration: untracedConfiguration)
+
     /// Fail-fast client for fragile endpoints whose long timeouts otherwise
     /// freeze adjacent UI work: `.well-known/nostr.json` (NIP-05),
     /// NIP-11 relay info, OpenGraph preview fetches. 5 s connect / 5 s

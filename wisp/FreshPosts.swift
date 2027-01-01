@@ -102,7 +102,7 @@ nonisolated enum FreshPosts {
     /// checks the `e` tags; web also checks the event's own id).
     static func isMuted(_ e: NostrEvent, by rules: SafetyFilterSnapshot) -> Bool {
         let author = e.pubkey.lowercased()
-        if rules.blockedPubkeys.contains(author) || rules.blockedPubkeys.contains(e.pubkey) { return true }
+        if rules.isBlocked(author) || rules.isBlocked(e.pubkey) { return true }
         if rules.reportedPubkeys.contains(e.pubkey) { return true }
         if rules.reportedEventIds.contains(e.id) { return true }
         if !rules.mutedWords.isEmpty, !e.content.isEmpty {

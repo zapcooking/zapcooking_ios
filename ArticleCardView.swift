@@ -210,9 +210,10 @@ struct ArticleCardView: View {
     // MARK: - Loaded card
 
     private func articleCard(_ event: NostrEvent) -> some View {
-        let title = firstTag(event, "title")
-        let summary = firstTag(event, "summary")
-        let image = firstTag(event, "image")
+        let covered = SensitivePosts.shared.isCovered(event)
+        let title = covered ? SensitivePosts.label : firstTag(event, "title")
+        let summary = covered ? nil : firstTag(event, "summary")
+        let image = covered ? nil : firstTag(event, "image")
         let publishedAt = firstTag(event, "published_at").flatMap { Int($0) }
 
         return ArticleTapLink(
@@ -356,7 +357,7 @@ struct ArticleCardView: View {
     }
 
     private func load() async {
-        if SafetyFilter.shared.snapshot.blockedPubkeys.contains(author) {
+        if SafetyFilter.shared.snapshot.isBlocked(author) {
             blocked = true
             loaded = true
             return

@@ -14,6 +14,22 @@ struct SendPaymentPreview: Equatable {
     let willConvert: Bool
 }
 
+/// What the send screen does once the preview is back.
+enum SendPreviewStep {
+    case pay
+    case confirm(SendPaymentPreview)
+    /// Show why, and ask for nothing more until the member taps again.
+    case stop(WalletError)
+
+    init(_ result: Result<SendPaymentPreview?, WalletError>) {
+        switch result {
+        case .success(.some(let preview)) where preview.willConvert: self = .confirm(preview)
+        case .success: self = .pay
+        case .failure(let error): self = .stop(error)
+        }
+    }
+}
+
 /// Bridges the SDK's buffered log lines into the unified log so connect
 /// failures carry their real cause instead of a terse one-liner. Registered
 /// via `initLogging` before the first connect; lives at file scope because
@@ -93,8 +109,9 @@ final class SparkWallet: Wallet {
         WalletKeychain.loadSparkMnemonic(for: pubkey)
     }
 
-    func saveMnemonic(_ mnemonic: String) {
-        WalletKeychain.saveSparkMnemonic(Nip78Backup.normalizeMnemonic(mnemonic), for: pubkey)
+    /// A different phrase already stored is kept. Throws if that or the save fails; nothing has changed then.
+    func saveMnemonic(_ mnemonic: String) throws {
+        try WalletKeychain.saveSparkMnemonic(Nip78Backup.normalizeMnemonic(mnemonic), for: pubkey)
         UserDefaults.standard.removeObject(forKey: "spark_seed_acked_\(pubkey)")
     }
 
@@ -117,7 +134,7 @@ final class SparkWallet: Wallet {
     func generateDefaultFromPrivkey(_ privkey: Data) throws -> String {
         let entropy = Self.deriveSparkEntropy(privkey: privkey)
         let mnemonic = try Bip39.mnemonic(fromEntropy: entropy)
-        saveMnemonic(mnemonic)
+        try saveMnemonic(mnemonic)
         return mnemonic
     }
 
@@ -478,12 +495,19 @@ final class SparkWallet: Wallet {
     /// Pay a resolved LNURL-pay endpoint (from a lightning address or lnurl: URI).
     func payLnurlPayRequest(_ payRequest: LnurlPayRequestDetails, amountSats: Int64) async -> Result<String, WalletError> {
         guard let sdk else { return .failure(.notConnected) }
+        if let problem = Self.amountProblem(payRequest, sats: amountSats) { return .failure(problem) }
+        var isPrepared = false
         do {
             emit("Preparing LNURL payment…")
             let prepare = try await sdk.prepareLnurlPay(request: PrepareLnurlPayRequest(
                 amount: BInt(amountSats),
                 payRequest: payRequest
             ))
+            guard Self.isForAmount(prepare, askedSats: amountSats) else {
+                emit(InvoiceAmountCheck.mismatchMessage)
+                return .failure(.invoiceAmountMismatch)
+            }
+            isPrepared = true
             emit("Sending payment…")
             let response = try await sdk.lnurlPay(request: LnurlPayRequest(prepareResponse: prepare))
             // lnurlPay returns a payment whose status may be FAILED without
@@ -504,9 +528,10 @@ final class SparkWallet: Wallet {
                 return .failure(.other("Payment failed — your sats were not sent"))
             }
         } catch {
-            let friendly = Self.friendlyPayError(error)
-            emit("Payment failed: \(friendly)")
-            return .failure(.other(friendly))
+            // "Nothing was paid" is certain only before the payment is sent.
+            let failure = isPrepared ? .other(Self.friendlyPayError(error)) : Self.lnurlPayError(error)
+            emit("Payment failed: \(failure.localizedDescription)")
+            return .failure(failure)
         }
     }
 
@@ -606,21 +631,53 @@ final class SparkWallet: Wallet {
         }
     }
 
+    private static func isForAmount(_ prepared: PrepareLnurlPayResponse, askedSats: Int64) -> Bool {
+        InvoiceAmountCheck.passes(
+            preparedSats: prepared.amountSats, invoiceMsats: prepared.invoiceDetails.amountMsat,
+            feeOnTop: prepared.feePolicy == .feesExcluded, askedSats: askedSats
+        )
+    }
+
     private func prepareLnurlPayment(payRequest: LnurlPayRequestDetails, amountSats: UInt64?) async -> Result<SendPaymentPreview, WalletError> {
         guard let sdk else { return .failure(.notConnected) }
         guard let amountSats else { return .failure(.other("Enter an amount first")) }
+        if let problem = Self.amountProblem(payRequest, sats: Int64(clamping: amountSats)) { return .failure(problem) }
         do {
             let prepare = try await sdk.prepareLnurlPay(request: PrepareLnurlPayRequest(
                 amount: BInt(Int64(clamping: amountSats)),
                 payRequest: payRequest
             ))
+            guard Self.isForAmount(prepare, askedSats: Int64(clamping: amountSats)) else {
+                return .failure(.invoiceAmountMismatch)
+            }
             return .success(SendPaymentPreview(
                 feeSats: prepare.feeSats,
                 willConvert: prepare.conversionEstimate != nil
             ))
         } catch {
-            return .failure(.other(Self.friendlyPayError(error)))
+            return .failure(Self.lnurlPayError(error))
         }
+    }
+
+    private static func amountProblem(_ payRequest: LnurlPayRequestDetails, sats: Int64) -> WalletError? {
+        guard (1...Bolt11.maxSats).contains(sats) else { return .other("Enter an amount first") }
+        return InvoiceAmountCheck.rangeProblem(
+            askedMsats: sats * 1000,
+            min: Int64(clamping: payRequest.minSendable), max: Int64(clamping: payRequest.maxSendable)
+        ).map { .other($0) }
+    }
+
+    /// An error from the SDK while it prepared an LNURL payment. The amount was in the
+    /// recipient's range already, so what the SDK says about it is about the invoice that came back.
+    static func lnurlPayError(_ error: Error) -> WalletError {
+        let raw = error.localizedDescription.lowercased()
+        let aboutTheInvoice = [
+            "invoice amount is different than the user chosen amount",
+            "amount is bigger than the maximum allowed", // also said of an invoice that names no amount
+            "amount is smaller than the minimum allowed",
+            "invalid invoice",
+        ]
+        return aboutTheInvoice.contains { raw.contains($0) } ? .invoiceAmountMismatch : .other(friendlyPayError(error))
     }
 
     private static func friendlyPayError(_ error: Error) -> String {

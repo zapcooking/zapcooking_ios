@@ -381,6 +381,8 @@ struct RelayLoginTests {
         /// What's waiting, and who each query was for and belonged to.
         private(set) var waiting = 0
         private(set) var queries: [(about: String?, account: String?, kinds: [Int])] = []
+        /// Every subscription, the notes it asks about, and who was active when it was opened.
+        private(set) var subscriptions: [(id: String, notes: [String], active: String?)] = []
         /// Switch to B right after this many more checks pass, so during the wait that follows.
         var checksLeft: Int?
         /// What relays have for A.
@@ -423,7 +425,8 @@ struct RelayLoginTests {
                     }
                 },
                 subscribe: { [self] _, filter, id, dedupe in
-                    RelayPool.subscribe(relays: [url], filter: filter, id: id, dedupeBeforeYield: dedupe, pool: pool)
+                    subscriptions.append((id, filter.eTags ?? [], accounts.active))
+                    return RelayPool.subscribe(relays: [url], filter: filter, id: id, dedupeBeforeYield: dedupe, pool: pool)
                 }
             )
         }
@@ -527,6 +530,11 @@ struct RelayLoginTests {
         }
     }
 
+    /// Without the private message rows: those come from the account signed in on this simulator (#320).
+    private func rows(_ store: NotificationRepository) -> [FlatNotificationItem] {
+        store.flatItems.filter { $0.kind != .dm }
+    }
+
     /// The store is shared, so what A still gets after a switch would be saved as B's, and B's
     /// requests would list A's notes.
     @Test(arguments: [1, 7]) func notifications_lateAnswers_arentSavedForTheNewAccount(_ kind: Int) async throws {
@@ -563,13 +571,21 @@ struct RelayLoginTests {
             let forB = NotificationsViewModel(keypair: b, repo: store, requests: startup.requests)
             await forB.start()
             let before = relay.values("REQ").count
+            let opened = startup.subscriptions.count
             startup.held = []
             await settle()
-            #expect(store.selfEventIds.isEmpty && store.flatItems.isEmpty)
+            #expect(store.selfEventIds.isEmpty && rows(store).isEmpty)
             await forB.refresh()
             #expect(await eventually { relay.values("REQ").count > before })
             await settle()
-            #expect(!relay.values("REQ").dropFirst(before).contains("notif-replies-etag"), "B has no notes to ask about")
+            // A's request can still reach the relay after the switch, so say whose each one was.
+            let whose = startup.subscriptions.enumerated().filter { $0.element.id == "notif-replies-etag" }.map { number, asked in
+                let about = asked.notes.contains(ofA.id) ? "A's notes" : "other notes"
+                let active = asked.active == a.pubkey ? "A" : "B"
+                let when = number < opened ? "before" : "after"
+                return "\(about), opened \(when) the count with \(active) active"
+            }
+            #expect(!relay.values("REQ").dropFirst(before).contains("notif-replies-etag"), "B has no notes to ask about: \(whose)")
             let saved = UserDefaults.standard.stringArray(forKey: "notif_self_eventids_\(b.pubkey)") ?? []
             #expect(saved.isEmpty)
             forA.stop()
@@ -607,6 +623,32 @@ struct RelayLoginTests {
             #expect(store.flatItems.contains { $0.kind == .pollEnded } == (checks == nil))
             notifications.stop()
             await EventStore.shared.removeByAuthor(a.pubkey)
+        }
+    }
+
+    /// What's saved on the phone is read without a relay, so the switch comes before `start`'s
+    /// own work gets its turn.
+    @Test(arguments: [false, true]) func notifications_savedOnes_arentLoadedAfterASwitch(_ switches: Bool) async throws {
+        try await withRelay(asks: false) { _, url in
+            let startup = Startup(url: url), a = startup.accounts.a, author = Accounts.person(24)
+            let keys = ["read_relays", "read_relays_ts", "write_relays", "self_eventids", "self_event_ts"]
+                .map { "notif_\($0)_\(a.pubkey)" }
+            func forget() { keys.forEach { UserDefaults.standard.removeObject(forKey: $0) } }
+            forget()
+            defer { forget() }
+            let saved = try await Signer.sign(
+                keypair: author, kind: 1, tags: [["p", a.pubkey]], content: "hello A",
+                createdAt: Int(Date().timeIntervalSince1970)
+            )
+            await EventStore.shared.persist([saved])
+            let store = NotificationRepository()
+            let notifications = NotificationsViewModel(keypair: a, repo: store, requests: startup.requests)
+            await notifications.start()
+            if switches { startup.accounts.open(startup.accounts.b) }
+            await settle()
+            #expect(rows(store).isEmpty == switches)
+            notifications.stop()
+            await EventStore.shared.removeByAuthor(author.pubkey)
         }
     }
 

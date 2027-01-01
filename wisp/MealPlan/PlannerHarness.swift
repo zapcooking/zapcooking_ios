@@ -6,14 +6,35 @@ import UIKit
 /// `-PlannerHarness <scenario>`. No login and no network: the account is a new key,
 /// the relays are made up here, and the recipes and photos are seeded. Encrypting,
 /// signing, loading and saving are the real thing.
+///
+/// `-CheffyHarness <answer>` adds Plan with Cheffy, which is never there without it.
+/// The recipes, the membership and Cheffy's answer are made up here too.
 struct PlannerHarness: View {
     enum Scenario: String {
         case week, empty, notConfirmed, notConfirmedPlan, locked, readOnly, notSaved, signerRefused
         /// Like `week`, with nothing saved, and the relays that know not answering.
         case savedFailed
         case savedEmpty
+        /// Another device changes Friday snack while the cook does.
+        case conflict
+        /// Nothing can be saved, as in `notSaved`, and unsent changes really are kept on
+        /// the phone. `reopened` is the same account later, with relays that work.
+        case closed, reopened
         /// `PlannerSection`, going to another account while the recipe picker is open.
         case switching
+    }
+
+    enum CheffyAnswer: String {
+        /// A meal for everything asked.
+        case plan
+        /// Two meals fewer, and some recipes that couldn't be loaded.
+        case partial
+        /// Never answers.
+        case slow
+        case problem
+        case notMember
+        /// Like `plan`, for someone who hasn't allowed AI yet.
+        case consent
     }
 
     static let weekId = "2026-W51"
@@ -21,6 +42,9 @@ struct PlannerHarness: View {
     static let today = MealPlanWeek.Day(year: 2026, month: 12, day: 18)
 
     private let scenario: Scenario
+    private let cheffy: CheffyPlanModel.Environment?
+    /// Opened from Cheffy's preview.
+    @State private var openRecipe: RecipeRoute?
     @State private var store: PlannerStore
     @State private var recipes: RecipeRepository
     @State private var bookmarks: RecipeBookmarkRepository
@@ -32,11 +56,15 @@ struct PlannerHarness: View {
     @Environment(\.colorScheme) private var systemColorScheme
     @Environment(\.colorSchemeContrast) private var contrast
 
-    init(scenario: Scenario) {
+    init(scenario: Scenario, cheffy answer: CheffyAnswer? = nil) {
         self.scenario = scenario
-        let key = Schnorr.randomPrivkey()
+        // The same made-up key each time, for the account that comes back.
+        let returns = scenario == .closed || scenario == .reopened
+        let key = returns ? Data(repeating: 7, count: 32) : Schnorr.randomPrivkey()
         let pubkey = (try? Schnorr.xonlyPubkey(privkey32: key)).map(Hex.encode) ?? ""
+        if scenario == .closed { MealPlanUnsent.forget(pubkey) }
         let keypair = Keypair(privkey: Hex.encode(key), pubkey: pubkey)
+        cheffy = answer.map { HarnessCheffy.environment($0, pubkey) }
         let relay = HarnessRelay(scenario: scenario)
         _relay = State(initialValue: relay)
         _store = State(initialValue: PlannerStore(keypair: keypair, env: relay.environment, weekId: Self.weekId))
@@ -66,8 +94,20 @@ struct PlannerHarness: View {
             } else if ready {
                 PlannerView(
                     store: store, recipes: recipes, bookmarks: bookmarks, currentDay: { Self.today },
-                    onBrowseRecipes: { went = "browse" }, onCreateRecipe: { went = "create" }
+                    onBrowseRecipes: { went = "browse" }, onCreateRecipe: { went = "create" },
+                    isCovered: openRecipe != nil, onOpenRecipe: { openRecipe = $0 },
+                    cheffy: cheffy ?? CheffyPlanModel.Environment()
                 )
+                .overlay {
+                    if let openRecipe {
+                        VStack {
+                            Text(openRecipe.dTag).accessibilityIdentifier("harness-recipe")
+                            Button("Back to the planner") { self.openRecipe = nil }
+                        }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .background(Color.wispBackground)
+                    }
+                }
             }
         }
         .background(Color.wispBackground)
@@ -89,12 +129,60 @@ struct PlannerHarness: View {
     }
 }
 
+@MainActor
+private enum HarnessCheffy {
+    static func environment(_ answer: PlannerHarness.CheffyAnswer, _ pubkey: String) -> CheffyPlanModel.Environment {
+        CookPlusRegion.shared.apply(countryCode: CookPlusRegion.usCountryCode)
+        let suite = "cheffy-harness"
+        let defaults = UserDefaults(suiteName: suite) ?? .standard
+        defaults.removePersistentDomain(forName: suite)
+        let consent = AiConsentStore(defaults: defaults, version: AiConsent.wording(nourishScoring: false, mealPlan: true).version)
+        if answer != .consent { consent.grant(pubkey: pubkey) }
+        let isMember = answer != .notMember
+        return CheffyPlanModel.Environment(
+            isVisible: { _ in true },
+            activePubkey: { pubkey },
+            consent: consent,
+            readMembership: { _ in MembershipStatus(found: isMember, isActive: isMember, owner: true) },
+            loadRecipes: { _, _ in
+                MealPlanRecipes(
+                    candidates: HarnessRecipes.events.compactMap { MealPlanCandidate($0) },
+                    failed: answer == .partial ? [.explore] : []
+                )
+            },
+            send: { request, _ in
+                switch answer {
+                case .slow:
+                    try? await Task.sleep(for: .seconds(600))
+                    return .problem(.timedOut)
+                case .problem: return .problem(.busy)
+                case .plan, .partial, .consent, .notMember: return .plan(meals(for: request, skipping: answer == .partial ? 2 : 0))
+                }
+            },
+            hold: { _ in }
+        )
+    }
+
+    private static func meals(for request: MealPlanGeneration.Request, skipping: Int) -> [MealPlanGeneration.Suggestion] {
+        let reasons = ["Quick enough for a weeknight.", "Uses up the fennel.", nil, "Good for leftovers tomorrow."]
+        return request.targets.dropLast(skipping).enumerated().compactMap { index, target in
+            let fitting = request.candidates.filter { SlotEligibility.fits(title: $0.title, tags: $0.tags, meal: target.slot) }
+            guard !fitting.isEmpty else { return nil }
+            return MealPlanGeneration.Suggestion(
+                day: target.day, slot: target.slot, a: fitting[index % fitting.count].a, reason: reasons[index % reasons.count]
+            )
+        }
+    }
+}
+
 /// One relay in memory, which answers as the scenario says.
 @MainActor
 private final class HarnessRelay {
     private let scenario: PlannerHarness.Scenario
     private var records: [NostrEvent] = []
     private var device: [String: NostrEvent] = [:]
+    /// The other device's version, which turns up at the check before a save.
+    private var changed: NostrEvent?
 
     init(scenario: PlannerHarness.Scenario) { self.scenario = scenario }
 
@@ -110,9 +198,22 @@ private final class HarnessRelay {
                   keypair, MealPlanEvents.tags(for: week), content, 1_766_000_000
               ) else { return }
         records = [event]
+        if scenario == .conflict {
+            let other = PlannerMutations.setSlot(
+                PlannerMutations.setSlot(MealPlan(json: json), .fri, .snack, to: PlannerMutations.textSlot("Fruit")),
+                .thu, .lunch, to: PlannerMutations.textSlot("Salad")
+            )
+            if let text = try? MealPlanSchema.serialize(other),
+               let content = try? await MealPlanCrypto.signer.encrypt(keypair, text) {
+                changed = try? await MealPlanCrypto.signer.sign(
+                    keypair, MealPlanEvents.tags(for: week), content, 1_766_000_100
+                )
+            }
+        }
         if scenario == .notConfirmedPlan { device[week] = event }
     }
 
+    private var keepsUnsent: Bool { scenario == .closed || scenario == .reopened }
     private var answers: Bool { scenario != .notConfirmed && scenario != .notConfirmedPlan }
 
     var environment: PlannerEnvironment {
@@ -123,6 +224,7 @@ private final class HarnessRelay {
             reader: PlannerRelayReader(
                 transport: PlannerRelayTransport(
                     subscribe: { [self] _, _, filter, sink in
+                        if scenario == .conflict, let changed, filter.dTags?.count == 1 { records.append(changed) }
                         for event in records where filter.dTags?.contains(where: { ["d", $0] == event.tags.first }) == true {
                             sink.onEvent(event, url)
                         }
@@ -134,7 +236,7 @@ private final class HarnessRelay {
                 clock: .live
             ),
             publish: { [self] event, _ in
-                if scenario == .notSaved { return [] }
+                if scenario == .notSaved || scenario == .closed { return [] }
                 records.append(event)
                 return [url]
             },
@@ -148,6 +250,8 @@ private final class HarnessRelay {
             ),
             deviceCopies: { [self] _ in device },
             keepDeviceCopy: { _ in },
+            unsent: { [self] in keepsUnsent ? try MealPlanUnsent.load($0) : [:] },
+            keepUnsent: { [self] in if keepsUnsent { MealPlanUnsent.save($0, for: $1) } },
             silentRelays: { PlannerSilentRelays.of($0) },
             isSignedIn: { _ in true },
             now: { 1_766_100_000 },

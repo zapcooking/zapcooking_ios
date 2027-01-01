@@ -141,7 +141,8 @@ struct BrandColorParityTests {
 
     // MARK: - Renders (evidence for the by-hand gate)
 
-    @Test func brandCarriers_render_onDarkAndLightGrounds() throws {
+    @Test func brandCarriers_render_onDarkAndLightGrounds() async throws {
+        try await Self.waitUntilDrawingWorks()
         let saved = ResolvedThemeProxy.current
         defer { ResolvedThemeProxy.update(saved) }
         for (name, palette, isDark) in [("dark", Themes.dark, true), ("light", Themes.light, false)] {
@@ -168,6 +169,30 @@ struct BrandColorParityTests {
     }
 
     // MARK: - Helpers
+
+    /// The first drawing in a new simulator can come out blank: iOS gives up on it after
+    /// about two seconds, and getting the graphics ready took ten on GitHub's machines.
+    /// Draws a plain blue shape, symbol and word until they show. The checks themselves
+    /// aren't repeated, so a blank brand view still fails.
+    private static func waitUntilDrawingWorks() async throws {
+        let blue = 0xFF0000FF
+        let color = Color(.sRGB, red: 0, green: 0, blue: 1)
+        let limit = Duration.seconds(60)
+        let clock = ContinuousClock()
+        let start = clock.now
+        var shown = 0
+        repeat {
+            let throwaway = VStack {
+                Circle().fill(color).frame(width: 56, height: 56).shadow(color: .black.opacity(0.25), radius: 8, y: 4)
+                Image(systemName: "square.fill").foregroundStyle(color)
+                Text("warm-up").font(.body).foregroundStyle(color)
+            }
+            shown = render(throwaway.padding(24).background(.white), name: "warm-up")?.count(argb: blue, tolerance: 6) ?? 0
+            if shown > 40 { return }
+            try await Task.sleep(for: .milliseconds(100))
+        } while clock.now - start < limit
+        try #require(shown > 40, "the simulator drew nothing in \(limit), so the brand colours weren't checked")
+    }
 
     private static func argb(_ color: Color) throws -> Int { try argb(UIColor(color)) }
 

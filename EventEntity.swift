@@ -45,7 +45,10 @@ nonisolated class EventEntity {
         self.insertedAt = Int(Date().timeIntervalSince1970)
     }
 
+    /// Nil for what an account the app blocks wrote, and for a repost of it. The row stays
+    /// on the phone: saved before the block, it is hidden, not deleted.
     func toNostrEvent() -> NostrEvent? {
+        guard !MuteRepository.isAppBlocked(pubkey) else { return nil }
         let parsedTags: [[String]]
         if let data = tags.data(using: .utf8),
            let arr = try? JSONSerialization.jsonObject(with: data) as? [[String]] {
@@ -53,7 +56,7 @@ nonisolated class EventEntity {
         } else {
             parsedTags = []
         }
-        return NostrEvent(
+        let event = NostrEvent(
             id: eventId,
             pubkey: pubkey,
             kind: kind,
@@ -62,5 +65,8 @@ nonisolated class EventEntity {
             content: content,
             sig: sig
         )
+        if kind == 6 || kind == 16, let inner = SafetyFilter.repostInnerPubkey(event),
+           MuteRepository.isAppBlocked(inner) { return nil }
+        return event
     }
 }

@@ -72,6 +72,30 @@ struct ActionRowItem: View {
     }
 }
 
+/// What VoiceOver says for a control in the row: what it does, and how many when there are any.
+/// Without this it only reads the count.
+nonisolated enum ActionRowName: String {
+    case reply = "Reply"
+    case like = "Like"
+    case repost = "Repost"
+    case zap = "Zap"
+    case addToList = "Add to List"
+    case moreOptions = "More options"
+    case showDetails = "Show details"
+    case hideDetails = "Hide details"
+
+    /// The full number, not the short one on screen.
+    func spoken(_ count: Int = 0) -> String { spoken(count > 0 ? count.formatted() : nil) }
+    func spoken(_ amount: String?) -> String { amount.map { "\(rawValue), \($0)" } ?? rawValue }
+}
+
+extension View {
+    /// `isOn`: this account liked, reposted, zapped or saved it. VoiceOver says "selected".
+    func actionRowName(_ spoken: String, isOn: Bool = false) -> some View {
+        accessibilityLabel(spoken).accessibilityAddTraits(isOn ? .isSelected : [])
+    }
+}
+
 /// `ActionRowItem` as a plain button — the shape every tap-only control in
 /// the row uses.
 struct ActionRowButton: View {

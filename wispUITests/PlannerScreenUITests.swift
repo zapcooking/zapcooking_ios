@@ -233,17 +233,95 @@ final class PlannerScreenUITests: XCTestCase {
         field.tap()
         field.typeText("Popcorn")
         app.buttons["planner-editor-save"].tap()
-        let notice = app.staticTexts["Not saved yet. Check your connection and try again."]
+        let notice = app.staticTexts["Your changes to this week aren't saved yet. Check your connection and try again."]
         XCTAssertTrue(notice.waitForExistence(timeout: 20))
         XCTAssertEqual(element(app, "planner-fri-snack").label, "Friday snack, Popcorn")
         shoot("not-saved")
         app.buttons["Next week"].tap()
         wait(element(app, "planner-week"), label: "Week 52 (Dec 21–27)")
-        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'Week 51' AND label CONTAINS 'Not saved yet'")).firstMatch.waitForExistence(timeout: 5),
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'Week 51' AND label CONTAINS 'saved yet'")).firstMatch.waitForExistence(timeout: 5),
                       app.debugDescription)
         shoot("not-saved-other-week")
         app.buttons["planner-today"].tap()
         wait(element(app, "planner-week"), label: "Week 51 (Dec 14–20)")
+    }
+
+    private func addPopcorn(_ app: XCUIApplication) {
+        open(app, "planner-fri-snack")
+        let field = app.textFields["planner-editor-text"]
+        XCTAssertTrue(field.waitForExistence(timeout: 10))
+        field.tap()
+        field.typeText("Popcorn")
+        app.buttons["planner-editor-save"].tap()
+    }
+
+    /// #301: the same meal changed on another device. Both versions can be looked at,
+    /// and nothing can be edited until one is chosen.
+    func testChoosingBetweenTwoVersions() {
+        for (button, label, light) in [
+            ("planner-conflict-keep", "Friday snack, Popcorn", false),
+            ("planner-conflict-use", "Friday snack, Fruit", true),
+        ] {
+            let app = launch("conflict", light: light)
+            addPopcorn(app)
+            let notice = element(app, "planner-notice-conflict")
+            XCTAssertTrue(notice.waitForExistence(timeout: 30), app.debugDescription)
+            XCTAssertTrue(notice.label.hasPrefix("Friday snack was changed here and somewhere else"), notice.label)
+            let snack = element(app, "planner-fri-snack")
+            wait(snack, label: "Friday snack, Popcorn")
+            XCTAssertFalse(app.buttons["planner-fri-snack"].exists, "must not be a button")
+            sleep(1)
+            shoot("conflict-mine-\(light ? "light" : "dark")")
+            app.buttons["planner-conflict-see"].tap()
+            wait(snack, label: "Friday snack, Fruit")
+            wait(element(app, "planner-conflict-showing"), label: "Showing the other version")
+            sleep(1)
+            shoot("conflict-other-\(light ? "light" : "dark")")
+            XCTAssertEqual(element(app, "planner-thu-lunch").label, "Thursday lunch, Salad")
+
+            app.buttons["Next week"].tap()
+            let open = app.buttons["Open"]
+            XCTAssertTrue(open.waitForExistence(timeout: 10), app.debugDescription)
+            open.tap()
+            app.buttons[button].tap()
+            XCTAssertTrue(notice.waitForNonExistence(timeout: 20))
+            wait(snack, label: label)
+            XCTAssertTrue(app.buttons["planner-fri-snack"].waitForExistence(timeout: 5))
+            app.terminate()
+        }
+    }
+
+    func testConflictLargestText() {
+        let app = launch("conflict", largest: true)
+        addPopcorn(app)
+        let notice = element(app, "planner-notice-conflict")
+        XCTAssertTrue(notice.waitForExistence(timeout: 30), app.debugDescription)
+        for _ in 0..<12 where !notice.isHittable { app.swipeDown() }
+        sleep(1)
+        shoot("conflict-largest-text")
+        let keep = app.buttons["planner-conflict-keep"]
+        for _ in 0..<8 where !keep.isHittable { app.swipeUp(velocity: .slow) }
+        keep.tap()
+        XCTAssertTrue(notice.waitForNonExistence(timeout: 20))
+    }
+
+    /// #301: a change that couldn't be sent is still there after the app was closed, and
+    /// is then saved without the cook doing anything.
+    func testUnsentChangeSurvivesClosingTheApp() {
+        var app = launch("closed")
+        addPopcorn(app)
+        wait(element(app, "planner-fri-snack"), label: "Friday snack, Popcorn")
+        app.terminate()
+
+        app = launch("reopened")
+        wait(element(app, "planner-fri-snack"), label: "Friday snack, Popcorn")
+        XCTAssertTrue(app.staticTexts["Saving…"].waitForNonExistence(timeout: 30))
+        XCTAssertFalse(element(app, "planner-notice-saveFailed").exists)
+        app.terminate()
+
+        // Saved, so nothing is left on the phone to bring back.
+        app = launch("reopened")
+        wait(element(app, "planner-fri-snack"), label: "Friday snack, empty")
     }
 
     // MARK: - Picker

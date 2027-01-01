@@ -36,8 +36,8 @@ nonisolated enum Nip51UserLists {
         }
         guard let dTag, !dTag.isEmpty else { return nil }
 
-        guard let privateMembers = await decodePrivateTags(
-            event: event,
+        guard let (part, privateMembers) = await decodePrivateTags(
+            event.content,
             keypair: keypair,
             tagName: "p",
             validate: { isHexPubkey($0) }
@@ -52,7 +52,8 @@ nonisolated enum Nip51UserLists {
             name: title ?? dTag,
             publicMembers: publicMembers,
             privateMembers: privateOnly,
-            createdAt: event.createdAt
+            createdAt: event.createdAt,
+            privatePart: part
         )
     }
 
@@ -100,8 +101,8 @@ nonisolated enum Nip51UserLists {
         }
         guard let dTag, !dTag.isEmpty else { return nil }
 
-        guard let privateNotes = await decodePrivateTags(
-            event: event,
+        guard let (part, privateNotes) = await decodePrivateTags(
+            event.content,
             keypair: keypair,
             tagName: "e",
             validate: { isHexId($0) }
@@ -115,7 +116,8 @@ nonisolated enum Nip51UserLists {
             name: title ?? dTag,
             publicNotes: publicNotes,
             privateNotes: privateOnly,
-            createdAt: event.createdAt
+            createdAt: event.createdAt,
+            privatePart: part
         )
     }
 
@@ -157,30 +159,32 @@ nonisolated enum Nip51UserLists {
         )
     }
 
-    /// Decrypt `event.content` (NIP-44) and pull out values for `tagName`,
-    /// keeping only entries that pass `validate`. Returns [] on any failure
-    /// (empty content, decrypt error, malformed JSON) — silent so a partial
-    /// failure doesn't drop the public part of the list. Exception: a remote
-    /// signer that doesn't answer (offline, request declined) returns nil, so
-    /// the caller skips the event rather than adopting it with no private
-    /// members — the next edit would republish it that way and erase them.
-    private static func decodePrivateTags(
-        event: NostrEvent,
+    /// Decrypt a list's `content` (NIP-44) and pull out values for `tagName`,
+    /// keeping only entries that pass `validate`. Text that can't be decrypted,
+    /// or that isn't a list of tags, comes back as `.unreadable` with no entries,
+    /// so the public part of the list still shows and the text can be kept.
+    ///
+    /// A remote signer that doesn't answer (offline, request declined) returns
+    /// nil: that says nothing about the text, so the caller skips the event and
+    /// asks again later.
+    static func decodePrivateTags(
+        _ payload: String,
         keypair: Keypair,
         tagName: String,
         validate: (String) -> Bool
-    ) async -> [String]? {
-        let payload = event.content
-        guard !payload.isEmpty else { return [] }
+    ) async -> (part: ListPrivatePart, entries: [String])? {
+        guard !payload.isEmpty else { return (.readable, []) }
         let plaintext: String
         do {
             plaintext = try await Signer.nip44Decrypt(keypair: keypair, peerPubkey: keypair.pubkey, payload: payload)
+        } catch Signer.SignerError.malformedPayload {
+            return (.unreadable(payload), [])
         } catch {
-            return keypair.isRemote ? nil : []
+            return keypair.isRemote ? nil : (.unreadable(payload), [])
         }
         guard let data = plaintext.data(using: .utf8),
               let arr = try? JSONSerialization.jsonObject(with: data) as? [[Any]] else {
-            return []
+            return (.unreadable(payload), [])
         }
         var seen = Set<String>()
         var out: [String] = []
@@ -193,7 +197,7 @@ nonisolated enum Nip51UserLists {
                 out.append(normalized)
             }
         }
-        return out
+        return (.readable, out)
     }
 
     /// Compact JSON for `[["p","<hex>"], …]`. Hand-rolled to avoid pulling in

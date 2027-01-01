@@ -90,41 +90,36 @@ struct EmptyStateGroundTests {
     // MARK: - Ground check across every theme
 
     /// Samples one flat pixel per fill in Cheffy's 64-unit space, away from
-    /// any feature: the left cheek (face), the centre toque puff (hat), the
-    /// left eye's centre (ink — the highlight sits up-right of it). Face and
-    /// hat are judged against the theme ground they sit on; ink against the
-    /// face it sits on. Max-channel delta, 0–255.
+    /// any edge: the left cheek (face), the left toque puff (hat), the bolt's
+    /// centre, the open eye (ink) and the outline beside the left cheek. The
+    /// figure has to stand off every theme ground: the white hat does that on
+    /// dark, the dark outline on light. Max-channel delta, 0–255.
     @Test func cheffy_readsOnEveryThemeGround_lightAndDark() throws {
         let saved = ResolvedThemeProxy.current
         defer { ResolvedThemeProxy.update(saved) }
-        var softestFace = (delta: 255, ground: "")
-        do {
-            for (isDark, palette) in [(true, Themes.dark), (false, Themes.light)] {
-                let label = isDark ? "dark" : "light"
-                ResolvedThemeProxy.update(Self.theme(palette: palette, isDark: isDark))
-                let raster = try #require(Self.render(
-                    ZStack {
-                        palette.background
-                        CheffyIcon(size: 64, expression: .neutral)
-                    }
-                    .frame(width: 64, height: 64),
-                    scale: 1
-                ))
-                let ground = raster.rgb(2, 2)
-                let face = raster.rgb(17, 42)
-                let hat = raster.rgb(32, 10)
-                let ink = raster.rgb(25, 39)
-                let faceDelta = Self.delta(face, ground)
-                if faceDelta < softestFace.delta { softestFace = (faceDelta, label) }
-                #expect(faceDelta >= 30, "\(label): face \(face) on ground \(ground)")
-                #expect(Self.delta(hat, ground) >= 60, "\(label): hat \(hat) on ground \(ground)")
-                #expect(Self.delta(ink, face) >= 90, "\(label): ink \(ink) on face \(face)")
-                // The hat really is the theme primary, so the sample hit the toque.
-                #expect(Self.delta(hat, try Self.rgb(ResolvedThemeProxy.current.primary)) <= 4, "\(label): hat \(hat)")
-            }
+        for (isDark, palette) in [(true, Themes.dark), (false, Themes.light)] {
+            let label = isDark ? "dark" : "light"
+            ResolvedThemeProxy.update(Self.theme(palette: palette, isDark: isDark))
+            let raster = try #require(Self.render(
+                ZStack {
+                    palette.background
+                    CheffyIcon(size: 64, expression: .neutral)
+                }
+                .frame(width: 64, height: 64),
+                scale: 1
+            ))
+            let ground = raster.rgb(2, 2)
+            let face = raster.rgb(17, 42)
+            let hat = raster.rgb(22, 16)
+            let bolt = raster.rgb(32, 18)
+            let ink = raster.rgb(24, 42)
+            let outline = raster.rgb(12, 45)
+            #expect(max(Self.delta(hat, ground), Self.delta(outline, ground)) >= 60, "\(label): hat \(hat), outline \(outline) on ground \(ground)")
+            #expect(Self.delta(ink, face) >= 90, "\(label): ink \(ink) on face \(face)")
+            #expect(Self.delta(bolt, hat) >= 90, "\(label): bolt \(bolt) on hat \(hat)")
+            // The bolt is always Zap orange, never the theme accent.
+            #expect(Self.delta(bolt, (0xEC, 0x47, 0x00)) <= 4, "\(label): bolt \(bolt)")
         }
-        // Documented worst case so a palette change that softens it shows up here.
-        #expect(softestFace.delta >= 30, "softest face-vs-ground: \(softestFace)")
     }
 
     // MARK: - Helpers

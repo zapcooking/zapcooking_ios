@@ -9,6 +9,7 @@ struct AddProfileToListSheet: View {
 
     @Environment(\.dismiss) private var dismiss
     @State private var repo = PeopleListRepository.shared
+    @State private var refusal: ListEditRefusal?
     @State private var profileRepo = ProfileRepository.shared
     @State private var showCreate = false
     @State private var newListName = ""
@@ -43,6 +44,7 @@ struct AddProfileToListSheet: View {
                 Button("Done") { dismiss() }
             }
         }
+        .listEditRefusalAlert($refusal)
         .alert("New people list", isPresented: $showCreate) {
             TextField("List name", text: $newListName)
             Button("Cancel", role: .cancel) {}
@@ -50,7 +52,7 @@ struct AddProfileToListSheet: View {
                 let trimmed = newListName.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !trimmed.isEmpty else { return }
                 if let created = repo.createList(name: trimmed, keypair: keypair) {
-                    repo.addMember(normalized, to: created.dTag, isPrivate: isPrivate, keypair: keypair)
+                    Task { refusal = await repo.addMember(normalized, to: created.dTag, isPrivate: isPrivate, keypair: keypair) }
                 }
             }
         } message: {
@@ -122,10 +124,12 @@ struct AddProfileToListSheet: View {
     private func listRow(_ list: PeopleList) -> some View {
         let alreadyIn = list.publicMembers.contains(normalized) || list.privateMembers.contains(normalized)
         return Button {
-            if alreadyIn {
-                repo.removeMember(normalized, from: list.dTag, keypair: keypair)
-            } else {
-                repo.addMember(normalized, to: list.dTag, isPrivate: isPrivate, keypair: keypair)
+            Task {
+                refusal = if alreadyIn {
+                    await repo.removeMember(normalized, from: list.dTag, keypair: keypair)
+                } else {
+                    await repo.addMember(normalized, to: list.dTag, isPrivate: isPrivate, keypair: keypair)
+                }
             }
         } label: {
             HStack(spacing: 12) {

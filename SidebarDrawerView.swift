@@ -26,6 +26,7 @@ struct SidebarDrawerView: View {
     var onOpenCustomEmojis: () -> Void = {}
     var onOpenLists: () -> Void = {}
     var onOpenPolls: () -> Void = {}
+    var onOpenBites: () -> Void = {}
     /// Memories ("On this day") sheet — the user's own notes 1/2/3 years back.
     var onOpenMemories: () -> Void = {}
     var onOpenHashtagSets: () -> Void = {}
@@ -50,6 +51,8 @@ struct SidebarDrawerView: View {
     /// Settings → Account: Delete Account (Guideline 5.1.1(v) asks that it
     /// be easy to find, so it is the first Settings row).
     var onOpenAccount: () -> Void = {}
+    /// Meal plan changes that logging out would delete.
+    var unsavedMeals: (Keypair) -> UnsavedLogout.Source = { .live($0) }
 
     @Environment(AppSettings.self) private var settings
     @Environment(WalletStore.self) private var walletStore
@@ -58,6 +61,12 @@ struct SidebarDrawerView: View {
     @State private var settingsExpanded = false
     @State private var showAccountSwitcher = false
     @State private var showLogoutConfirm = false
+    @State private var unsavedLogout: UnsavedLogout?
+    @State private var logsOutWhenClosed = false
+    @State private var hasSavedMessages = true
+    @State private var hasWalletPhrase = true
+    /// One that isn't live yet.
+    @State private var hasBite = false
     @State private var showQRSheet = false
     @State private var showStatusEditor = false
     @State private var statusDraft = ""
@@ -66,7 +75,15 @@ struct SidebarDrawerView: View {
     @State private var crashTapCount = 0
     @State private var crashTapResetTask: Task<Void, Never>?
 
-    private var hasEmbeddedWallet: Bool { false }
+    private var logoutAccount: LogoutQuestion.Account {
+        if keypair.isRemote { return .signerApp }
+        if keypair.isWatchOnly { return .watchOnly }
+        return .key
+    }
+    private var logoutText: String {
+        let text = LogoutQuestion.text(for: logoutAccount, hasWalletPhrase: hasWalletPhrase, hasSavedMessages: hasSavedMessages)
+        return hasBite ? "\(BitesText.logout)\n\n\(text)" : text
+    }
     private var displayName: String { profile?.displayString ?? truncatedPubkey }
     private var truncatedPubkey: String {
         Nip19.shortNpub(hex: pubkey)
@@ -188,19 +205,19 @@ struct SidebarDrawerView: View {
             Button("Cancel", role: .cancel) {}
             Button("Logout", role: .destructive) { onLogout() }
         } message: {
-            if keypair.isRemote {
-                // The key never lived here, and logging out ends the signer
-                // session (endSession tells the signer, then the app key is
-                // deleted) — so the backup warnings below don't apply.
-                Text("Your private key stays in your signer app, and logging out ends the session there too. Sign back in with a fresh bunker link from your signer app anytime.")
-            } else if keypair.isWatchOnly {
-                Text("Sign back in with your npub anytime to resume watching this account.")
-            } else if hasEmbeddedWallet {
-                Text("This removes the account from this device. If you created it with Continue with Apple, you can restore it with Apple and your PIN. Otherwise you\u{2019}ll need your private key (nsec), so back it up before logging out.\n\nBack up your wallet recovery phrase. Without it, your funds cannot be recovered.")
-            } else {
-                Text("This removes the account from this device. If you created it with Continue with Apple, you can restore it with Apple and your PIN. Otherwise you\u{2019}ll need your private key (nsec), so back it up before logging out.")
-            }
+            Text(logoutText)
         }
+        .sheet(item: $unsavedLogout, onDismiss: {
+            guard logsOutWhenClosed else { return }
+            logsOutWhenClosed = false
+            onLogout()
+        }) { question in
+            UnsavedLogoutSheet(question: question, reminders: logoutText, onStay: { unsavedLogout = nil })
+                // However it's closed: staying, unless the cook chose to leave.
+                .onDisappear { question.stay() }
+        }
+        // It was about the account that was active.
+        .onChange(of: pubkey) { unsavedLogout = nil }
         .alert("Update Status", isPresented: $showStatusEditor) {
             TextField("What are you up to?", text: $statusDraft)
             Button("Cancel", role: .cancel) {}
@@ -371,6 +388,11 @@ struct SidebarDrawerView: View {
             DrawerRow(icon: "fork.knife", label: "My Kitchen") {
                 onSelectTab(.kitchen)
             }
+            if FeatureFlags.bitesEnabled {
+                DrawerRow(icon: "play.rectangle.on.rectangle", label: BitesText.name) {
+                    onOpenBites()
+                }
+            }
             DrawerRow(
                 icon: "network",
                 label: "Feed Relay",
@@ -448,7 +470,16 @@ struct SidebarDrawerView: View {
             label: "Logout",
             tint: .red
         ) {
-            showLogoutConfirm = true
+            Task {
+                hasWalletPhrase = LogoutQuestion.hasWalletPhrase(pubkey)
+                hasBite = BiteShots.isWaiting(in: BiteShots.folder(for: pubkey))
+                hasSavedMessages = await LogoutQuestion.hasSavedMessages(pubkey)
+                unsavedLogout = UnsavedLogout(unsavedMeals(keypair)) {
+                    logsOutWhenClosed = true
+                    unsavedLogout = nil
+                }
+                if unsavedLogout == nil { showLogoutConfirm = true }
+            }
         }
     }
 

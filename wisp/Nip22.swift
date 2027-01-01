@@ -242,6 +242,28 @@ nonisolated enum Nip22 {
         return tags
     }
 
+    /// Tags for a comment on `recipe` itself, as the website writes them: the recipe's
+    /// address is both root and parent. Nil when it isn't a recipe, so replies to other
+    /// posts and articles don't change.
+    ///
+    /// An unsigned kind 30023 is a recipe too: it stands in for the recipe when a saved
+    /// comment is opened again (`ComposeViewModel.loadDraft`).
+    static func buildRecipeCommentTags(on recipe: NostrEvent, relayHint: String = "") -> [[String]]? {
+        guard recipe.kind == RecipeParser.recipeKind,
+              recipe.sig.isEmpty || RecipeParser.isRecipe(recipe),
+              let dTag = tagValue(recipe, "d") else { return nil }
+        let relay = RelayUrlValidator.sanitizePublicHint(tagValue(recipe, "relay") ?? "")
+            ?? RelayUrlValidator.publicHintOrEmpty(relayHint)
+        func tag(_ parts: String...) -> [String] { relay.isEmpty ? parts : parts + [relay] }
+        let address = "\(recipe.kind):\(recipe.pubkey):\(dTag)"
+        let kind = String(recipe.kind)
+        return [
+            tag("A", address), ["K", kind], tag("P", recipe.pubkey),
+            tag("a", address), ["k", kind], tag("p", recipe.pubkey),
+            ["e", recipe.id, relay, recipe.pubkey],
+        ]
+    }
+
     /// Whether `event` belongs on the thread screen rooted at `targets` — the
     /// thread's root id and/or focal id, plus any NIP-22 comment anchors.
     ///

@@ -22,6 +22,13 @@ final class EmojiImageCache: ObservableObject {
         memory[url]
     }
 
+    #if DEBUG
+    /// For the screenshot screens: an emoji without loading it.
+    func seed(_ image: UIImage, for url: String) {
+        memory[url] = image
+    }
+    #endif
+
     /// Triggers async load if not cached and not failed. Posts version updates as images arrive.
     /// Network fetches are skipped when the user has disabled `autoLoadMedia`; on-disk hits
     /// still surface because they're effectively free.

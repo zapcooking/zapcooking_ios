@@ -244,6 +244,7 @@ enum WalletError: Error, LocalizedError {
     case timeout
     case unsupportedEncryption
     case insufficientBalance
+    case invoiceAmountMismatch
     case other(String)
 
     var errorDescription: String? {
@@ -254,6 +255,7 @@ enum WalletError: Error, LocalizedError {
         case .timeout: "Request timed out"
         case .unsupportedEncryption: "Wallet does not support requested encryption"
         case .insufficientBalance: "Insufficient balance"
+        case .invoiceAmountMismatch: InvoiceAmountCheck.mismatchMessage
         case .other(let m): m
         }
     }

@@ -9,9 +9,10 @@ struct PeopleListEditorView: View {
     var onViewFeed: ((PeopleList) -> Void)? = nil
 
     @Environment(\.dismiss) private var dismiss
-    @State private var repo = PeopleListRepository.shared
+    @State var repo = PeopleListRepository.shared
     @State private var profileRepo = ProfileRepository.shared
     @State private var showAddMember = false
+    @State private var refusal: ListEditRefusal?
 
     private var list: PeopleList? { repo.list(dTag: dTag) }
 
@@ -37,6 +38,7 @@ struct PeopleListEditorView: View {
                 AddToPeopleListPickerSheet(keypair: keypair, dTag: dTag)
             }
         }
+        .listEditRefusalAlert($refusal)
         .task {
             queueMissingProfiles()
         }
@@ -136,7 +138,7 @@ struct PeopleListEditorView: View {
             Spacer()
 
             Button {
-                repo.setMemberPrivacy(pubkey, in: dTag, isPrivate: !isPrivate, keypair: keypair)
+                Task { refusal = await repo.setMemberPrivacy(pubkey, in: dTag, isPrivate: !isPrivate, keypair: keypair) }
             } label: {
                 Image(systemName: isPrivate ? "lock.fill" : "lock.open")
                     .font(.system(size: 13))
@@ -144,9 +146,11 @@ struct PeopleListEditorView: View {
                     .frame(width: 32, height: 32)
             }
             .buttonStyle(.plain)
+            .accessibilityLabel(isPrivate ? "Private" : "Public")
+            .accessibilityIdentifier("list-member-privacy")
 
             Button(role: .destructive) {
-                repo.removeMember(pubkey, from: dTag, keypair: keypair)
+                Task { refusal = await repo.removeMember(pubkey, from: dTag, keypair: keypair) }
             } label: {
                 Image(systemName: "xmark.circle.fill")
                     .font(.system(size: 18))

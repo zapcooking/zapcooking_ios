@@ -21,6 +21,7 @@ final class MemoriesViewModel {
     private(set) var loaded = false
 
     @ObservationIgnored private let repo: MemoriesRepository
+    @ObservationIgnored private var deletedPosts: DeletedPosts?
     let pubkey: String
 
     /// Bumped by every load/refresh; a completion applies its result only if
@@ -33,6 +34,10 @@ final class MemoriesViewModel {
     init(pubkey: String, repo: MemoriesRepository? = nil) {
         self.pubkey = pubkey
         self.repo = repo ?? .shared
+        deletedPosts = DeletedPosts { [weak self] isDeleted in
+            guard let self else { return }
+            groups = groups.map { $0.without(isDeleted) }
+        }
     }
 
     var allEmpty: Bool { loaded && groups.allSatisfy { $0.events.isEmpty } }
@@ -49,7 +54,7 @@ final class MemoriesViewModel {
         defer { if mine == generation { loading = false } }
         let result = await repo.getMemoriesCached(pubkey: pubkey)
         guard mine == generation else { return }
-        groups = result
+        groups = result.map { $0.without(DeletedPosts.wasDeleted) }
         loaded = true
     }
 
@@ -66,7 +71,7 @@ final class MemoriesViewModel {
         let (fresh, refreshed) = await repo.refreshMemories(pubkey: pubkey)
         guard mine == generation else { return }
         if refreshed {
-            groups = fresh
+            groups = fresh.map { $0.without(DeletedPosts.wasDeleted) }
             loaded = true
         } else {
             // Timeout-empty refresh: keep the current (cached) data, explain why.

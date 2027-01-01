@@ -3,6 +3,7 @@ import UIKit
 
 @main
 struct wispApp: App {
+    @UIApplicationDelegateAdaptor private var delegate: WispAppDelegate
     @State private var settings = AppSettings.shared
     @State private var powPrefs = PowPreferences.shared
     @State private var audioPlayer = AudioPlayerStore.shared
@@ -83,6 +84,8 @@ struct wispApp: App {
                 EmojiReactionHarness()
             } else if ProcessInfo.processInfo.arguments.contains("-WalletAddressHarness") {
                 WalletAddressHarness()
+            } else if ProcessInfo.processInfo.arguments.contains("-WalletPhraseHarness") {
+                WalletPhraseHarness()
             } else if ProcessInfo.processInfo.arguments.contains("-RecipeGridHarness") {
                 RecipeGridHarness()
             } else if let scenario = Self.launchValue(of: "-RecipeFeedSpreadHarness")
@@ -120,7 +123,10 @@ struct wispApp: App {
                       ProcessInfo.processInfo.arguments.indices.contains(flag + 1),
                       let scenario = PlannerHarness.Scenario(
                           rawValue: ProcessInfo.processInfo.arguments[flag + 1]) {
-                PlannerHarness(scenario: scenario)
+                PlannerHarness(
+                    scenario: scenario,
+                    cheffy: Self.launchValue(of: "-CheffyHarness").flatMap(PlannerHarness.CheffyAnswer.init(rawValue:))
+                )
             } else if let flag = ProcessInfo.processInfo.arguments.firstIndex(of: "-InvoiceCardHarness"),
                       ProcessInfo.processInfo.arguments.indices.contains(flag + 1),
                       let scenario = InvoiceCardHarness.Scenario(rawValue: ProcessInfo.processInfo.arguments[flag + 1]) {
@@ -135,11 +141,23 @@ struct wispApp: App {
             } else if let scenario = Self.launchValue(of: "-InboxNoticeHarness")
                 .flatMap(InboxNoticeHarness.Scenario.init(rawValue:)) {
                 InboxNoticeHarness(scenario: scenario)
+            } else if let scenario = Self.launchValue(of: "-LogoutQuestionHarness")
+                .flatMap(LogoutQuestionHarness.Scenario.init(rawValue:)) {
+                LogoutQuestionHarness(scenario: scenario)
+            } else if ProcessInfo.processInfo.arguments.contains("-ListRefusalHarness") {
+                ListRefusalHarness()
+            } else if ProcessInfo.processInfo.arguments.contains("-LeaveGroupHarness") {
+                LeaveGroupHarness()
             } else if ProcessInfo.processInfo.arguments.contains("-VideoCardHarness") {
                 VideoCardHarness()
                     .environment(settings)
                     .environment(powPrefs)
                     .environment(audioPlayer)
+            } else if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil {
+                // Hosting the unit tests: the real screen would load pictures and
+                // hold up the main thread under them. Not set in UI tests, where
+                // the app is a separate process.
+                Color.clear
             } else {
                 rootContent
             }

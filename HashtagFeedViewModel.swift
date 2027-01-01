@@ -25,6 +25,7 @@ final class HashtagFeedViewModel {
 
     @ObservationIgnored private var hideObserved = false
     @ObservationIgnored private var hideObserver: NSObjectProtocol?
+    @ObservationIgnored private var deletedPosts: DeletedPosts?
     @ObservationIgnored private var seenIds: Set<String> = []
     @ObservationIgnored private var profileUpdatesTask: Task<Void, Never>?
     @ObservationIgnored private var sweepSourceId: UUID?
@@ -67,6 +68,7 @@ final class HashtagFeedViewModel {
     func start() async {
         ensureProfileUpdatesSubscription()
         observeContentHidden()
+        deletedPosts = DeletedPosts { [weak self] isDeleted in self?.events.removeAll(where: isDeleted) }
         guard !isLoading, events.isEmpty else { return }
         await load()
     }

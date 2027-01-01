@@ -251,7 +251,8 @@ final class PollTallyRepository {
 
         if let closedAt = Nip69.parseClosedAt(pollEvent), event.createdAt > closedAt { return }
         guard let optionIndex = Nip69.getZapPollOptionFromZapReceipt(event) else { return }
-        guard let zapperPubkey = Nip57.zapperPubkey(receipt: event) else { return }
+        guard let zapperPubkey = Nip57.zapperPubkey(receipt: event),
+              !MuteRepository.isAppBlocked(zapperPubkey) else { return }
         let sats = Nip57.zapAmountSats(receipt: event)
         guard sats > 0 else { return }
 
@@ -311,8 +312,8 @@ final class PollTallyRepository {
             current.totalSats = max(0, current.totalSats - prev.sats)
         }
 
-        current.satsCounts[optionIndex, default: 0] += sats
-        current.totalSats += sats
+        current.satsCounts[optionIndex, default: 0].addSats(sats)
+        current.totalSats.addSats(sats)
         voters[zapperPubkey] = (ts, optionIndex, sats)
         zapPollVoters[pollId] = voters
 

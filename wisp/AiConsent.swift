@@ -1,7 +1,7 @@
 import Foundation
 
 /// AI data-sharing consent (App Review Guideline 5.1.2(i)): the Cook+ AI
-/// features (Cheffy chat, Note Review, AI alt text, Nourish scoring) send the member's
+/// features (Cheffy chat, Note Review, AI alt text, Nourish scoring, Plan with Cheffy) send the member's
 /// content to OpenAI through zap.cooking, so the app asks once, before
 /// the first request that would reach OpenAI, and sends nothing until
 /// the member taps Allow.

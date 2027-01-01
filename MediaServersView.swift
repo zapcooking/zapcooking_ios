@@ -21,6 +21,7 @@ struct MediaServersView: View {
                 if keypair.isWatchOnly {
                     watchOnlyBanner
                 }
+                listStatus
                 VStack(alignment: .leading, spacing: 16) {
                     addServerRow(vm: vm)
                     if let err = viewModel.errorMessage {
@@ -36,18 +37,42 @@ struct MediaServersView: View {
                     }
                     serverList
                 }
-                .disabled(keypair.isWatchOnly)
-                .opacity(keypair.isWatchOnly ? 0.4 : 1)
+                .disabled(!canEdit)
+                .opacity(canEdit ? 1 : 0.4)
             }
             .padding(20)
         }
         .background(Color.wispBackground.ignoresSafeArea())
+        .task { await viewModel.load() }
         .navigationTitle("Media Servers")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarLeading) {
                 Button("Cancel") { dismiss() }
             }
+        }
+    }
+
+    private var canEdit: Bool { !keypair.isWatchOnly && viewModel.listState == .read }
+
+    @ViewBuilder
+    private var listStatus: some View {
+        switch viewModel.listState {
+        case .read: EmptyView()
+        case .reading:
+            HStack(spacing: 10) {
+                ProgressView().accessibilityHidden(true)
+                Text("Checking your server list\u{2026}").foregroundStyle(.secondary)
+            }
+            .font(.subheadline)
+        case .unread:
+            VStack(alignment: .leading, spacing: 8) {
+                Text("We couldn\u{2019}t read your server list, so you can\u{2019}t change it now. Check your connection and try again.")
+                Button("Try again") { Task { await viewModel.load() } }
+                    .buttonStyle(.borderedProminent)
+                    .tint(Color.wispPrimary)
+            }
+            .font(.subheadline)
         }
     }
 

@@ -57,6 +57,7 @@ final class SearchViewModel {
     @ObservationIgnored private let profileRepo = ProfileRepository.shared
     @ObservationIgnored private var hideObserved = false
     @ObservationIgnored private var hideObserver: NSObjectProtocol?
+    @ObservationIgnored private var deletedPosts: DeletedPosts?
     @ObservationIgnored private var debounceTask: Task<Void, Never>?
     @ObservationIgnored private var searchTask: Task<Void, Never>?
     @ObservationIgnored private var authorDebounceTask: Task<Void, Never>?
@@ -100,6 +101,7 @@ final class SearchViewModel {
     func start() {
         loadPreferences()
         observeContentHidden()
+        deletedPosts = DeletedPosts { [weak self] isDeleted in self?.notes.removeAll(where: isDeleted) }
         if profileUpdatesTask == nil {
             profileUpdatesTask = Task { @MainActor [weak self] in
                 for await pk in MissingProfileWatcher.shared.updates {
@@ -145,6 +147,7 @@ final class SearchViewModel {
         if let hideObserver { NotificationCenter.default.removeObserver(hideObserver) }
         hideObserver = nil
         hideObserved = false
+        deletedPosts = nil
     }
 
     deinit {
@@ -768,7 +771,7 @@ final class SearchViewModel {
                 if let bolt = event.tags.first(where: { $0.first == "bolt11" && $0.count >= 2 })?[1],
                    let decoded = Bolt11.decode(bolt),
                    let sats = decoded.amountSats {
-                    current.zapSats += sats
+                    current.zapSats.addSats(sats)
                     current.zapCount += 1
                 } else {
                     current.zapCount += 1
@@ -801,11 +804,11 @@ final class SearchViewModel {
                 guard myCounter == self.authorCounter else { return }
                 var seen = Set<String>()
                 var results: [ProfileData] = []
-                let blocked = SafetyFilter.shared.snapshot.blockedPubkeys
+                let safety = SafetyFilter.shared.snapshot
                 for event in events where event.kind == 0 {
                     // Same rule as `handlePeopleResults`: blocked users never
                     // surface, here in the author-filter autocomplete.
-                    if blocked.contains(event.pubkey) { continue }
+                    if safety.isBlocked(event.pubkey) { continue }
                     guard seen.insert(self.canonicalPubkey(event.pubkey)).inserted else { continue }
                     if let profile = self.profileRepo.updateFromEvent(event) {
                         results.append(profile)

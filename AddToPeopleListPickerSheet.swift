@@ -17,6 +17,7 @@ struct AddToPeopleListPickerSheet: View {
     @State private var profileRepo = ProfileRepository.shared
     @State private var query: String = ""
     @State private var isPrivate: Bool = false
+    @State private var refusal: ListEditRefusal?
 
     private var list: PeopleList? { peopleRepo.list(dTag: dTag) }
 
@@ -51,6 +52,7 @@ struct AddToPeopleListPickerSheet: View {
             .padding(20)
         }
         .background(Color.wispBackground.ignoresSafeArea())
+        .listEditRefusalAlert($refusal)
         .navigationTitle("Add member")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -80,8 +82,7 @@ struct AddToPeopleListPickerSheet: View {
             privacyToggle
 
             Button {
-                peopleRepo.addMember(normalized, to: dTag, isPrivate: isPrivate, keypair: keypair)
-                dismiss()
+                add(normalized)
             } label: {
                 Text("Add to \u{201C}\(list?.name ?? "list")\u{201D}")
                     .font(.subheadline.weight(.semibold))
@@ -121,8 +122,7 @@ struct AddToPeopleListPickerSheet: View {
 
             if let parsed = parsedPubkey(query) {
                 Button {
-                    peopleRepo.addMember(parsed, to: dTag, isPrivate: isPrivate, keypair: keypair)
-                    dismiss()
+                    add(parsed)
                 } label: {
                     HStack {
                         Image(systemName: "plus.circle.fill")
@@ -186,8 +186,7 @@ struct AddToPeopleListPickerSheet: View {
                        (list?.privateMembers.contains(pubkey) ?? false)
         Button {
             guard !alreadyIn else { return }
-            peopleRepo.addMember(pubkey, to: dTag, isPrivate: isPrivate, keypair: keypair)
-            dismiss()
+            add(pubkey)
         } label: {
             HStack(spacing: 12) {
                 CachedAvatarView(url: profile?.picture, size: 36)
@@ -215,10 +214,17 @@ struct AddToPeopleListPickerSheet: View {
         .disabled(alreadyIn)
     }
 
+    /// Closes the picker once the member is in. If the list wasn't changed it stays open and says why.
+    private func add(_ pubkey: String) {
+        Task {
+            refusal = await peopleRepo.addMember(pubkey, to: dTag, isPrivate: isPrivate, keypair: keypair)
+            if refusal == nil { dismiss() }
+        }
+    }
+
     private func tryAddFromQuery() {
         guard let parsed = parsedPubkey(query) else { return }
-        peopleRepo.addMember(parsed, to: dTag, isPrivate: isPrivate, keypair: keypair)
-        dismiss()
+        add(parsed)
     }
 
     private func parsedPubkey(_ raw: String) -> String? {

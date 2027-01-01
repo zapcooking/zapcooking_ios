@@ -140,6 +140,7 @@ enum FeedTabRouting {
         PeopleListFeedRoute.self,
         NoteListFeedRoute.self,
         TrendingFeedRoute.self,
+        BitesRoute.self,
     ]
 
     /// What the deleted OnlyFood stack registered (Profile, Thread, Article,

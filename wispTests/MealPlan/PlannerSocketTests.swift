@@ -85,7 +85,7 @@ struct PlannerSocketTests {
         let read = await PlannerRelayReader().read(
             weeks: [week], author: me.pubkey, relays: PlannerRelays(own: [url], extra: []), everyRelay: true
         )[week]
-        #expect(read?.event?.id == event.id)
+        #expect(read?.events.map(\.id) == [event.id])
         #expect(read?.complete == true)
         #expect(read?.unfinished.isEmpty == true)
     }

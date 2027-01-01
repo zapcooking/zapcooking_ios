@@ -126,10 +126,13 @@ final class GroupRepository {
         rebuildList()
     }
 
+    /// True if this reaction wasn't there yet.
+    @discardableResult
     func addReaction(messageId: String, reactorPubkey: String, emoji: String,
-                     emojiUrl: String?, relayUrl: String, groupId: String) {
+                     emojiUrl: String?, relayUrl: String, groupId: String) -> Bool {
         let key = "\(relayUrl)|\(groupId)"
-        guard var room = roomsByKey[key] else { return }
+        guard var room = roomsByKey[key] else { return false }
+        var added = false
         if let emojiUrl, !emojiUrl.isEmpty {
             room.reactionEmojiUrls[emoji] = emojiUrl
         }
@@ -140,8 +143,22 @@ final class GroupRepository {
                 reactors.append(reactorPubkey)
                 msg.reactions[emoji] = reactors
                 room.messages[idx] = msg
+                added = true
             }
         }
+        roomsByKey[key] = room
+        rebuildList()
+        return added
+    }
+
+    func removeReaction(messageId: String, reactorPubkey: String, emoji: String,
+                        relayUrl: String, groupId: String) {
+        let key = "\(relayUrl)|\(groupId)"
+        guard var room = roomsByKey[key],
+              let idx = room.messages.firstIndex(where: { $0.id == messageId }),
+              var reactors = room.messages[idx].reactions[emoji] else { return }
+        reactors.removeAll { $0 == reactorPubkey }
+        room.messages[idx].reactions[emoji] = reactors.isEmpty ? nil : reactors
         roomsByKey[key] = room
         rebuildList()
     }

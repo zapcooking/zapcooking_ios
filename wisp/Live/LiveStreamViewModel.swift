@@ -218,10 +218,9 @@ final class LiveStreamViewModel: EmojiComposing {
                 reachedOldestHistory = true
                 return
             }
-            if added > 0 {
-                if page.count < limit && allAnswered { reachedOldestHistory = true }
-                return
-            }
+            // Not "fewer than a page": blocked accounts' messages are dropped before
+            // they're counted, so a full page can look short.
+            if added > 0 { return }
             if page.count >= limit {
                 // A full page of already-loaded messages: widen and retry.
                 guard limit < LiveStreamRepository.maxChatMessages else {

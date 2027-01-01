@@ -145,7 +145,7 @@ extension GroupRoom {
     @MainActor
     var visibleMessages: [GroupMessage] {
         let reported = ReportedContent.shared
-        let blocked = MuteRepository.shared.blockedPubkeys
+        let blocked = MuteRepository.shared.blockedPubkeys.union(MuteRepository.appBlockedPubkeys)
         return messages.removingHidden(
             eventIds: reported.eventIds,
             pubkeys: reported.pubkeys.union(blocked)

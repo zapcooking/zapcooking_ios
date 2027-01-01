@@ -15,6 +15,9 @@ final class WalletStore {
     private(set) var balanceMsats: Int64?
     private(set) var isConnected: Bool = false
     private(set) var lastStatus: String?
+    /// Why the last Spark setup changed nothing. Nil once a phrase has been saved.
+    private(set) var phraseNotSaved: String?
+    private static let phraseNotSavedMessage = "Couldn't save this wallet on your phone, so nothing was changed."
     /// Non-nil when the configured NWC wallet failed a liveness probe — the
     /// string was revoked or the wallet went unresponsive. WalletView
     /// surfaces it as an alert; `disconnect()` clears it.
@@ -84,8 +87,9 @@ final class WalletStore {
     }
     private(set) var nwcBackupSearchState: NwcBackupSearchState = .idle
 
-    init(keypair: Keypair) {
+    init(keypair: Keypair, wallet: Wallet? = nil) {
         self.keypair = keypair
+        self.wallet = wallet
         self.mode = WalletMode.load(for: keypair.pubkey)
         self.balanceMsats = WalletCache.loadBalance(for: keypair.pubkey)
         self.transactions = WalletCache.loadTransactions(for: keypair.pubkey)
@@ -246,8 +250,10 @@ final class WalletStore {
         do {
             _ = try scratch.generateDefaultFromPrivkey(privkey)
         } catch {
+            phraseNotSaved = Self.phraseNotSavedMessage
             return false
         }
+        phraseNotSaved = nil
         Self.clearSkipAutoCreate(for: keypair.pubkey)
         try? await switchToMode(.spark)
         return isConnected
@@ -407,11 +413,17 @@ final class WalletStore {
         return isConnected
     }
 
-    /// Save a Spark mnemonic and connect.
+    /// Save a Spark mnemonic and connect. If it can't be saved, the wallet in use is left as it is.
     @discardableResult
     func connectSpark(mnemonic: String) async -> Bool {
         let spark = SparkWallet(pubkey: keypair.pubkey)
-        spark.saveMnemonic(mnemonic)
+        do {
+            try spark.saveMnemonic(mnemonic)
+        } catch {
+            phraseNotSaved = Self.phraseNotSavedMessage
+            return false
+        }
+        phraseNotSaved = nil
         disconnect()
         clearDisplayState()
         wireUp(spark)
@@ -587,6 +599,7 @@ final class WalletStore {
     /// Pay a lightning address via LNURL-pay. For Spark uses the native SDK path;
     /// for NWC resolves the LNURL manually and pays the resulting bolt11.
     func payLightningAddress(_ address: String, amountSats: Int64) async -> Result<String, WalletError> {
+        guard (1...Bolt11.maxSats).contains(amountSats) else { return .failure(.other("Enter an amount first")) }
         // Spark: parse + pay via the SDK's native LNURL-pay path.
         if let spark = wallet as? SparkWallet {
             let result = await spark.parseAndPayLnurl(address, amountSats: amountSats)
