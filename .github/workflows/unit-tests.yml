@@ -1,17 +1,25 @@
-# Runs the wispTests suite on an iPhone simulator for every pull request.
+# Runs the wispTests suite on an iPhone simulator once a day on main, and by
+# hand for a chosen branch. It's an extra check: a full Mac run is still
+# needed before a merge or a release.
 # No secrets, no signing certificate, nothing is published. UI tests
 # (wispUITests), signed builds and opt-in live tests stay on the Mac.
 name: Unit tests
 
 on:
-  # No branch filter, so PRs stacked on another branch are tested too.
-  pull_request:
+  # Not on every pull request: GitHub is often short of Macs, and a job that
+  # gets none within 15 minutes shows as failed without running a test.
+  schedule:
+    - cron: '30 10 * * *' # UTC, 5:30 AM in New York in winter
+  # "Run workflow" on the Actions page. The chosen branch needs this file.
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: unit-tests-${{ github.event.pull_request.number }}
+  # By event too, so a manual run on main and the daily one can't cancel each
+  # other. A second manual run on the same branch replaces the first.
+  group: unit-tests-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
 env:
@@ -27,11 +35,8 @@ jobs:
     runs-on: xcode-27
     timeout-minutes: 90
     steps:
-      # The default checkout is the PR merged into its base. Depth 2 brings in
-      # both parents, so the summary can name the two commits that were tested.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 2
           persist-credentials: false
       - name: Find the simulator
         run: |
@@ -91,11 +96,7 @@ jobs:
           {
             echo "## iOS unit tests"
             echo
-            if git rev-parse -q --verify HEAD^2 >/dev/null; then
-              echo "Tested: PR commit \`$(git rev-parse HEAD^2)\` merged into base commit \`$(git rev-parse HEAD^1)\`"
-            else
-              echo "Tested: commit \`$(git rev-parse HEAD)\`"
-            fi
+            echo "Tested: \`$GITHUB_REF_NAME\` at commit \`$(git rev-parse HEAD)\`"
             echo
             echo "Not run here, only on the Mac: LiveNip22ThreadTests, LiveNotificationDeepLinkThreadTests, wispUITests."
             echo

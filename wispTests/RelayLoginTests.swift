@@ -381,6 +381,8 @@ struct RelayLoginTests {
         /// What's waiting, and who each query was for and belonged to.
         private(set) var waiting = 0
         private(set) var queries: [(about: String?, account: String?, kinds: [Int])] = []
+        /// Every subscription, the notes it asks about, and who was active when it was opened.
+        private(set) var subscriptions: [(id: String, notes: [String], active: String?)] = []
         /// Switch to B right after this many more checks pass, so during the wait that follows.
         var checksLeft: Int?
         /// What relays have for A.
@@ -423,7 +425,8 @@ struct RelayLoginTests {
                     }
                 },
                 subscribe: { [self] _, filter, id, dedupe in
-                    RelayPool.subscribe(relays: [url], filter: filter, id: id, dedupeBeforeYield: dedupe, pool: pool)
+                    subscriptions.append((id, filter.eTags ?? [], accounts.active))
+                    return RelayPool.subscribe(relays: [url], filter: filter, id: id, dedupeBeforeYield: dedupe, pool: pool)
                 }
             )
         }
@@ -568,13 +571,21 @@ struct RelayLoginTests {
             let forB = NotificationsViewModel(keypair: b, repo: store, requests: startup.requests)
             await forB.start()
             let before = relay.values("REQ").count
+            let opened = startup.subscriptions.count
             startup.held = []
             await settle()
             #expect(store.selfEventIds.isEmpty && rows(store).isEmpty)
             await forB.refresh()
             #expect(await eventually { relay.values("REQ").count > before })
             await settle()
-            #expect(!relay.values("REQ").dropFirst(before).contains("notif-replies-etag"), "B has no notes to ask about")
+            // A's request can still reach the relay after the switch, so say whose each one was.
+            let whose = startup.subscriptions.enumerated().filter { $0.element.id == "notif-replies-etag" }.map { number, asked in
+                let about = asked.notes.contains(ofA.id) ? "A's notes" : "other notes"
+                let active = asked.active == a.pubkey ? "A" : "B"
+                let when = number < opened ? "before" : "after"
+                return "\(about), opened \(when) the count with \(active) active"
+            }
+            #expect(!relay.values("REQ").dropFirst(before).contains("notif-replies-etag"), "B has no notes to ask about: \(whose)")
             let saved = UserDefaults.standard.stringArray(forKey: "notif_self_eventids_\(b.pubkey)") ?? []
             #expect(saved.isEmpty)
             forA.stop()
