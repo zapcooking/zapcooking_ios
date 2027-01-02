@@ -1,17 +1,20 @@
-# Runs the wispTests suite on an iPhone simulator for every pull request.
+# Runs the wispTests suite on an iPhone simulator once a day on main, and by
+# hand for a chosen branch. It's an extra check: a full Mac run is still
+# needed before a merge or a release.
 # No secrets, no signing certificate, nothing is published. UI tests
 # (wispUITests), signed builds and opt-in live tests stay on the Mac.
 name: Unit tests
 
 on:
-  # No branch filter, so PRs stacked on another branch are tested too.
   pull_request:
 
 permissions:
   contents: read
 
 concurrency:
-  group: unit-tests-${{ github.event.pull_request.number }}
+  # By event too, so a manual run on main and the daily one can't cancel each
+  # other. A second manual run on the same branch replaces the first.
+  group: unit-tests-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
 env:
@@ -23,15 +26,14 @@ env:
 
 jobs:
   unit-tests:
-    name: iOS unit tests
+    name: Red proofs
     runs-on: xcode-27
     timeout-minutes: 90
+    outputs:
+      tested: ${{ steps.broken-judge.outputs.tested }}
     steps:
-      # The default checkout is the PR merged into its base. Depth 2 brings in
-      # both parents, so the summary can name the two commits that were tested.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 2
           persist-credentials: false
       - name: Find the simulator
         run: |
@@ -60,8 +62,66 @@ jobs:
         # Simulators are slow to start on a runner, so allow more than the
         # script's default two minutes.
         run: PREBOOT_TIMEOUT_SECONDS=600 sh ci_scripts/preboot-sim.sh "$UDID"
-      - name: Run the tests
-        id: tests
+        id: simulator
+      - name: No tests - run
+        id: none
+        if: ${{ !cancelled() && steps.simulator.outcome == 'success' }}
+        # The two suites skipped here read real relays and have no off switch.
+        # Some relays refuse GitHub's machines, so they can't pass here: run
+        # them on the Mac. The summary says they weren't run.
+        # xcodebuild exits 65 when any test fails, including the known ones,
+        # so the next step decides from the result file. Any other exit code
+        # means the run itself broke.
+        run: |
+          set +e
+          xcodebuild test-without-building \
+            -project wisp.xcodeproj -scheme wisp \
+            -destination "platform=iOS Simulator,id=$UDID" \
+            -derivedDataPath "$RUNNER_TEMP/DerivedData" \
+            -skipPackagePluginValidation \
+            -parallel-testing-enabled NO \
+            -only-testing:wispTests/NoSuchSuite \
+            -resultBundlePath "$RUNNER_TEMP/none.xcresult"
+          code=$?
+          echo "xcodebuild exit $code"
+          [ "$code" -eq 0 ] || [ "$code" -eq 65 ]
+      - name: No tests - judge
+        id: none-judge
+        # gate.sh passes only when at least one test ran and every failure is
+        # in its KNOWN_FAILURES list, where each entry names its issue.
+        if: ${{ !cancelled() && steps.none.outcome != 'skipped' }}
+        run: |
+          {
+            echo "## iOS unit tests"
+            echo
+            echo "Tested: \`$GITHUB_REF_NAME\` at commit \`$(git rev-parse HEAD)\`"
+            echo
+            echo "Not run here, only on the Mac: LiveNip22ThreadTests, LiveNotificationDeepLinkThreadTests, wispUITests."
+            echo
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+          code=0
+          sh ci_scripts/gate.sh --parse "$RUNNER_TEMP/none.xcresult" > "$RUNNER_TEMP/none.txt" 2>&1 || code=$?
+          # 5 is no readable result and 6 is no tests: neither says anything
+          # about the code, and the last job says so.
+          case "$code" in 5|6) ;; *) echo "tested=yes" >> "$GITHUB_OUTPUT" ;; esac
+          xcrun xcresulttool get test-results tests --path "$RUNNER_TEMP/none.xcresult" | python3 -c '
+          import json, sys
+          def walk(node):
+              if node.get("nodeType") == "Test Case":
+                  if node.get("result") == "Skipped":
+                      print("skipped:", node.get("nodeIdentifier") or node["name"])
+                  return
+              for child in node.get("children", []):
+                  walk(child)
+          for node in json.load(sys.stdin)["testNodes"]:
+              walk(node)' >> "$RUNNER_TEMP/none.txt" || code=1
+          tee -a "$GITHUB_STEP_SUMMARY" < "$RUNNER_TEMP/none.txt"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          exit "$code"
+      - name: Broken test - run
+        id: broken
+        if: ${{ !cancelled() && steps.simulator.outcome == 'success' }}
         # The two suites skipped here read real relays and have no off switch.
         # Some relays refuse GitHub's machines, so they can't pass here: run
         # them on the Mac. The summary says they weren't run.
@@ -79,31 +139,31 @@ jobs:
             -only-testing:wispTests \
             -skip-testing:wispTests/LiveNip22ThreadTests \
             -skip-testing:wispTests/LiveNotificationDeepLinkThreadTests \
-            -resultBundlePath "$RUNNER_TEMP/unit.xcresult"
+            -resultBundlePath "$RUNNER_TEMP/broken.xcresult"
           code=$?
           echo "xcodebuild exit $code"
           [ "$code" -eq 0 ] || [ "$code" -eq 65 ]
-      - name: Judge the results
+      - name: Broken test - judge
+        id: broken-judge
         # gate.sh passes only when at least one test ran and every failure is
         # in its KNOWN_FAILURES list, where each entry names its issue.
-        if: ${{ !cancelled() && steps.tests.outcome != 'skipped' }}
+        if: ${{ !cancelled() && steps.broken.outcome != 'skipped' }}
         run: |
           {
             echo "## iOS unit tests"
             echo
-            if git rev-parse -q --verify HEAD^2 >/dev/null; then
-              echo "Tested: PR commit \`$(git rev-parse HEAD^2)\` merged into base commit \`$(git rev-parse HEAD^1)\`"
-            else
-              echo "Tested: commit \`$(git rev-parse HEAD)\`"
-            fi
+            echo "Tested: \`$GITHUB_REF_NAME\` at commit \`$(git rev-parse HEAD)\`"
             echo
             echo "Not run here, only on the Mac: LiveNip22ThreadTests, LiveNotificationDeepLinkThreadTests, wispUITests."
             echo
             echo '```'
           } | tee -a "$GITHUB_STEP_SUMMARY"
           code=0
-          sh ci_scripts/gate.sh --parse "$RUNNER_TEMP/unit.xcresult" > "$RUNNER_TEMP/verdict.txt" 2>&1 || code=$?
-          xcrun xcresulttool get test-results tests --path "$RUNNER_TEMP/unit.xcresult" | python3 -c '
+          sh ci_scripts/gate.sh --parse "$RUNNER_TEMP/broken.xcresult" > "$RUNNER_TEMP/broken.txt" 2>&1 || code=$?
+          # 5 is no readable result and 6 is no tests: neither says anything
+          # about the code, and the last job says so.
+          case "$code" in 5|6) ;; *) echo "tested=yes" >> "$GITHUB_OUTPUT" ;; esac
+          xcrun xcresulttool get test-results tests --path "$RUNNER_TEMP/broken.xcresult" | python3 -c '
           import json, sys
           def walk(node):
               if node.get("nodeType") == "Test Case":
@@ -113,7 +173,29 @@ jobs:
               for child in node.get("children", []):
                   walk(child)
           for node in json.load(sys.stdin)["testNodes"]:
-              walk(node)' >> "$RUNNER_TEMP/verdict.txt" || code=1
-          tee -a "$GITHUB_STEP_SUMMARY" < "$RUNNER_TEMP/verdict.txt"
+              walk(node)' >> "$RUNNER_TEMP/broken.txt" || code=1
+          tee -a "$GITHUB_STEP_SUMMARY" < "$RUNNER_TEMP/broken.txt"
           echo '```' >> "$GITHUB_STEP_SUMMARY"
           exit "$code"
+
+  # A job that gets no Mac is red too, and can't say why because it never
+  # starts. This one runs on Linux and says it: green here means the tests were
+  # judged, so a red above is a real one. Red here means nothing was tested.
+  tested:
+    name: Did the tests run?
+    needs: unit-tests
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Say whether anything was tested
+        env:
+          TESTED: ${{ needs.unit-tests.outputs.tested }}
+        run: |
+          if [ "$TESTED" = yes ]; then
+            echo "The tests ran. Their result is in the iOS unit tests job." | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            echo "**Nothing was tested.** GitHub had no Mac free, or the run broke before any test had a result. This isn't a failed test." >> "$GITHUB_STEP_SUMMARY"
+            echo "::error title=Nothing was tested::GitHub had no Mac free, or the run broke before any test had a result. This isn't a failed test."
+            exit 1
+          fi

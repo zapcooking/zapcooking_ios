@@ -84,7 +84,8 @@ KNOWN="${GATE_KNOWN_FAILURES:-$KNOWN_FAILURES}"
 # --- judge a result bundle -------------------------------------------------
 # Prints "<passed> passed / <failed> failed / <skipped> skipped / <total> total",
 # lists every failure, and exits non-zero unless: total > 0 AND every failure
-# is in KNOWN. A known failure that happens to pass is reported, not fatal.
+# is in KNOWN AND as many failures are named as are counted. A known failure
+# that happens to pass is reported, not fatal.
 judge() {
   bundle="$1"
   if [ ! -d "$bundle" ]; then
@@ -110,10 +111,11 @@ result = s.get("result")
 print(f"gate: {passed} passed / {failed} failed / {skipped} skipped / {total} total  (bundle result: {result})")
 known = {k.strip() for k in os.environ.get("GATE_KNOWN", "").split() if k.strip()}
 known_funcs = {k.split("/")[-1] for k in known}
-seen_known, unexpected = set(), []
+seen_known, unexpected, named = set(), [], set()
 for f in s.get("testFailures", []) or []:
     blob = " ".join(str(v) for v in f.values())
     name = str(f.get("testName") or f.get("testIdentifierString") or f.get("testIdentifier") or "?")
+    named.add((f.get("targetName"), f.get("testIdentifierString") or f.get("testIdentifier") or name))
     func = re.sub(r"\(.*$", "", name.split("/")[-1])
     hit = next((k for k in known if k.split("/")[-1] == func and (k.split("/")[0] in blob)), None)
     if hit is None and func in known_funcs:
@@ -133,6 +135,8 @@ if total == 0:
     print("gate: FAIL — zero tests in the bundle. A gate that runs nothing is not green."); rc = 6
 if unexpected:
     print(f"gate: FAIL — {len(unexpected)} failure(s) outside the known set (KNOWN_FAILURES in gate.sh): " + ", ".join(unexpected)); rc = 7
+if failed != len(named):
+    print(f"gate: FAIL — the bundle counts {failed} failed test(s) but names {len(named)}, so a failure may be missing above."); rc = rc or 8
 for k in sorted(known - seen_known):
     print(f"gate:   note    known failure did not fail this run: {k}")
 ran = os.environ.get("GATE_RAN") or "(--parse: tree not recorded)"
