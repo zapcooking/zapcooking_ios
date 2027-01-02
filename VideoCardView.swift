@@ -133,6 +133,7 @@ struct VideoCardContent: View {
                         Rectangle().fill(Color.clear)
                     }
                 )
+                .croppedToFrame()
             }
             Image(systemName: "play.circle.fill")
                 .font(.system(size: 44))

@@ -168,7 +168,7 @@ struct NoteReviewSheet: View {
             } failure: {
                 Color.wispSurfaceVariant
             }
-            .frame(maxWidth: .infinity)
+            .croppedToFrame()
             .frame(height: 220)
             .clipShape(RoundedRectangle(cornerRadius: 12))
             .accessibilityLabel("Photo from the note")
