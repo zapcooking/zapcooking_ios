@@ -402,7 +402,7 @@ final class SparkWallet: Wallet {
     func checkLightningAddressAvailable(username: String) async -> Bool {
         guard let sdk else { return false }
         return (try? await sdk.checkLightningAddressAvailable(
-            req: CheckLightningAddressRequest(username: username)
+            request: CheckLightningAddressRequest(username: username)
         )) ?? false
     }
 
@@ -681,6 +681,13 @@ final class SparkWallet: Wallet {
     }
 
     private static func friendlyPayError(_ error: Error) -> String {
+        // Matched by case: the Swift bindings describe an SDK error as a dump of
+        // its fields, which carries no readable text for this one.
+        if case SdkError.ConversionAmountOutOfRange(_, let tooSmall, _, _) = error {
+            return tooSmall
+                ? "The amount to convert from your USD balance is below the minimum."
+                : "The amount to convert from your USD balance is above the maximum. Try a smaller payment."
+        }
         let raw = error.localizedDescription
         let lower = raw.lowercased()
         if lower.contains("alreadyexists") || lower.contains("preimage request already exists") {
@@ -707,7 +714,7 @@ final class SparkWallet: Wallet {
             let response = try await sdk.receivePayment(
                 request: ReceivePaymentRequest(
                     paymentMethod: ReceivePaymentMethod.bolt11Invoice(
-                        description: description.isEmpty ? "Zap Cooking wallet" : description,
+                        description: .memo(memo: description.isEmpty ? "Zap Cooking wallet" : description),
                         amountSats: amountSats,
                         expirySecs: UInt32(min(expirySecs, Int64(UInt32.max))),
                         paymentHash: nil,
