@@ -242,6 +242,36 @@ nonisolated enum Nip22 {
         return tags
     }
 
+    /// `event` as a comment, or nil when it isn't one. Private answers to comments that were sent
+    /// before are saved as kind 1, with the tags of a comment.
+    static func asComment(_ event: NostrEvent) -> NostrEvent? {
+        if isComment(event) { return event }
+        guard event.kind == 1, event.sig.isEmpty,
+              event.tags.contains(where: { $0.count >= 2 && ["E", "A", "I"].contains($0[0]) }) else { return nil }
+        return NostrEvent(id: event.id, pubkey: event.pubkey, kind: kindComment, createdAt: event.createdAt,
+                          tags: event.tags, content: event.content, sig: event.sig)
+    }
+
+    /// Tags for a note (kind 1) that answers `comment`. Only private answers are notes: a public
+    /// answer to a comment is a comment (`buildReplyTags`).
+    ///
+    /// The conversation starts at the post in the comment's `E`: its lowercase `e` can be another
+    /// comment. An article or web page isn't a post a note can name as its start, so the note
+    /// names only the comment then.
+    static func buildNoteReplyTags(to comment: NostrEvent, relayHint: String = "", rootRelayHint: String? = nil) -> [[String]] {
+        func link(_ id: String, _ hint: String, _ marker: String, _ author: String?) -> [String] {
+            ["e", id, hint, marker] + (author.map { $0.isEmpty ? [] : [$0] } ?? [])
+        }
+        let hint = RelayUrlValidator.publicHintOrEmpty(relayHint)
+        let person = ["p", comment.pubkey]
+        let isUnderPost = tagValue(comment, "A") == nil && tagValue(comment, "I") == nil
+        guard isUnderPost, let start = rootEventId(of: comment), start != comment.id else {
+            return [link(comment.id, hint, "root", comment.pubkey), person]
+        }
+        let startHint = self.rootRelayHint(of: comment) ?? RelayUrlValidator.publicHintOrEmpty(rootRelayHint)
+        return [link(start, startHint, "root", rootAuthor(of: comment)), link(comment.id, hint, "reply", comment.pubkey), person]
+    }
+
     /// Tags for a comment on `recipe` itself, as the website writes them: the recipe's
     /// address is both root and parent. Nil when it isn't a recipe, so replies to other
     /// posts and articles don't change.

@@ -21,8 +21,8 @@ nonisolated final class FollowsCache: @unchecked Sendable {
     private var setByPubkey: [String: Set<String>] = [:]
     /// `created_at` of the kind-3 that produced the stored follow set, per
     /// pubkey. Used by `reconcile` to refuse a stale relay copy. 0 means
-    /// "unknown" — e.g. a set persisted before this field existed; in that
-    /// case any relay copy is allowed to replace it.
+    /// "unknown", also for a set saved without checking its kind-3
+    /// (`CheckedMark`); in that case any checked copy may replace it.
     private var createdAtByPubkey: [String: Int] = [:]
 
     private init() {}
@@ -33,6 +33,10 @@ nonisolated final class FollowsCache: @unchecked Sendable {
 
     nonisolated private static func createdAtKey(for pubkey: String) -> String {
         "follow_pubkeys_ts_\(pubkey)"
+    }
+
+    nonisolated private static func savedCreatedAt(for pubkey: String) -> Int {
+        CheckedMark.date(3, pubkey, saved: UserDefaults.standard.integer(forKey: createdAtKey(for: pubkey)))
     }
 
     /// Returns the follow array for `pubkey`, loading from UserDefaults on
@@ -77,11 +81,19 @@ nonisolated final class FollowsCache: @unchecked Sendable {
             return cached
         }
         lock.unlock()
-        let ts = UserDefaults.standard.integer(forKey: Self.createdAtKey(for: pubkey))
+        let ts = Self.savedCreatedAt(for: pubkey)
         lock.lock()
         createdAtByPubkey[pubkey] = ts
         lock.unlock()
         return ts
+    }
+
+    /// The date of a set that was saved without checking its kind-3, 0 when it has none. Nil when
+    /// there's no such set.
+    nonisolated func uncheckedDate(for pubkey: String) -> Int? {
+        guard storedCreatedAt(for: pubkey) == 0 else { return nil }
+        let date = UserDefaults.standard.integer(forKey: Self.createdAtKey(for: pubkey))
+        return date > 0 || !follows(for: pubkey).isEmpty ? date : nil
     }
 
     /// Runs `body` only while the stored follow list is still the one whose
@@ -95,7 +107,7 @@ nonisolated final class FollowsCache: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         let current = createdAtByPubkey[pubkey]
-            ?? UserDefaults.standard.integer(forKey: Self.createdAtKey(for: pubkey))
+            ?? Self.savedCreatedAt(for: pubkey)
         guard current == stamp else { return false }
         body()
         return true
@@ -105,9 +117,11 @@ nonisolated final class FollowsCache: @unchecked Sendable {
     /// UserDefaults so callers reading via the legacy key still see the
     /// fresh value. `createdAt` is the `created_at` of the kind-3 this set
     /// came from (the just-published event for local edits) — stored so
-    /// `reconcile` can tell a fresher relay copy from a stale one.
+    /// `reconcile` can tell a fresher relay copy from a stale one. That kind-3
+    /// must be one the account signed: the next follow signs what's saved here.
     nonisolated func update(pubkey: String, follows: [String], createdAt: Int) {
         let set = Set(follows)
+        if storedCreatedAt(for: pubkey) == 0 { CheckedMark.keepOld(Self.key(for: pubkey)) }
         _ = followsSet(for: pubkey)   // load the stored set before comparing
         lock.lock()
         // A different follow set means the Follows feed's sync point no
@@ -122,6 +136,7 @@ nonisolated final class FollowsCache: @unchecked Sendable {
         lock.unlock()
         UserDefaults.standard.set(follows, forKey: Self.key(for: pubkey))
         UserDefaults.standard.set(createdAt, forKey: Self.createdAtKey(for: pubkey))
+        CheckedMark.set(3, pubkey, date: createdAt)
         // Notify avatar follow-status badges (and anything else tracking the
         // follow set) to re-query. `update` is `nonisolated` and may run off
         // the main thread; post on the main actor so observers (which mutate
@@ -142,11 +157,19 @@ nonisolated final class FollowsCache: @unchecked Sendable {
     /// out-of-band change (which carries a newer timestamp) replace the frozen
     /// snapshot while refusing a stale relay copy that would undo a fresher
     /// local edit. Returns true if it replaced the stored set.
+    /// Ignores an event that isn't `pubkey`'s own signed kind-3. `certain` when it comes from
+    /// `OwnEventReader`: only that may replace an unchecked set with an older one.
     @discardableResult
-    nonisolated func reconcile(pubkey: String, follows: [String], createdAt: Int) -> Bool {
-        guard createdAt > storedCreatedAt(for: pubkey) else { return false }
-        update(pubkey: pubkey, follows: follows, createdAt: createdAt)
+    nonisolated func reconcile(pubkey: String, with event: NostrEvent, certain: Bool = false) -> Bool {
+        guard event.kind == 3, event.pubkey == pubkey, event.createdAt > storedCreatedAt(for: pubkey),
+              certain || CheckedMark.quickReadMayUse(event, saved: UserDefaults.standard.integer(forKey: Self.createdAtKey(for: pubkey))),
+              event.hasValidSignature() else { return false }
+        update(pubkey: pubkey, follows: Self.follows(in: event), createdAt: event.createdAt)
         return true
+    }
+
+    nonisolated static func follows(in event: NostrEvent) -> [String] {
+        event.tags.compactMap { $0.count >= 2 && $0[0] == "p" ? $0[1] : nil }
     }
 
     /// Drop the cache entry for `pubkey`. Called from `NostrKey.deleteAccount`.

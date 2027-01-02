@@ -70,7 +70,7 @@ struct DiscoverGroupsView: View {
         case .success:
             groups.removeAll { $0.id == group.id }
         case .failure(let e):
-            error = "Join failed: \(e)"
+            error = GroupRoomViewModel.describeJoin(e)
         }
     }
 }

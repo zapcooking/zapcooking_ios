@@ -160,7 +160,7 @@ struct VideoCardHarness: View {
             content: #"{"name":"marc","display_name":"Marc"}"#,
             sig: ""
         )
-        ProfileRepository.shared.updateFromEvent(event)
+        ProfileRepository.shared.showUnsigned(event)
     }
 
     private static func randomKeypair() -> Keypair {

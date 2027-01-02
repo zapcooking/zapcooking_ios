@@ -207,7 +207,7 @@ final class TrendingFeedViewModel {
 
         var seenPubkeys = Set<String>()
         var collected: [ProfileData] = []
-        for event in results where event.kind == 0 {
+        for event in SearchViewModel.verifiedKind0Results(results) {
             if !seenPubkeys.insert(event.pubkey).inserted { continue }
             if let profile = profileRepo.updateFromEvent(event) {
                 collected.append(profile)

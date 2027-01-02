@@ -13,21 +13,18 @@ import Foundation
 @MainActor
 struct DeletionTests {
 
-    private let alice = String(repeating: "a", count: 64)
-    private let bob = String(repeating: "b", count: 64)
+    private let aliceKey = TestSigner(), bobKey = TestSigner()
+    private var alice: String { aliceKey.pubkey }
+    private var bob: String { bobKey.pubkey }
     private let noteId = String(repeating: "1", count: 64)
     private let otherNoteId = String(repeating: "2", count: 64)
 
     private func event(kind: Int, pubkey: String, tags: [[String]], content: String = "") -> NostrEvent {
-        NostrEvent(
-            id: String(repeating: "e", count: 64),
-            pubkey: pubkey,
-            kind: kind,
-            createdAt: 1_700_000_000,
-            tags: tags,
-            content: content,
-            sig: String(repeating: "c", count: 128)
-        )
+        (pubkey == bob ? bobKey : aliceKey).event(kind, tags: tags, content: content)
+    }
+
+    private func isDeleted(_ id: String, by author: String) -> Bool {
+        DeletionTracker.shared.isDeleted(eventId: id, author: author)
     }
 
     // MARK: - Ingest
@@ -42,8 +39,8 @@ struct DeletionTests {
             ["e", otherNoteId],
             ["p", bob]
         ]))
-        #expect(DeletionTracker.shared.isDeleted(noteId))
-        #expect(DeletionTracker.shared.isDeleted(otherNoteId))
+        #expect(isDeleted(noteId, by: alice))
+        #expect(isDeleted(otherNoteId, by: alice))
     }
 
     @Test func ingestIgnoresNonDeletionKinds() {
@@ -52,8 +49,8 @@ struct DeletionTests {
         DeletionTracker.shared.clear()
         defer { DeletionTracker.shared.clear() }
 
-        DeletionTracker.shared.ingest(event(kind: 1, pubkey: alice, tags: [["e", noteId]]))
-        #expect(!DeletionTracker.shared.isDeleted(noteId))
+        #expect(!DeletionTracker.shared.ingest(event(kind: 1, pubkey: alice, tags: [["e", noteId]])))
+        #expect(!isDeleted(noteId, by: alice))
     }
 
     @Test func ingestRejectsMismatchedAuthorHint() {
@@ -66,7 +63,8 @@ struct DeletionTests {
         DeletionTracker.shared.ingest(event(kind: 5, pubkey: bob, tags: [
             ["e", noteId, "wss://relay.example.com", alice]
         ]))
-        #expect(!DeletionTracker.shared.isDeleted(noteId))
+        #expect(!isDeleted(noteId, by: alice))
+        #expect(!isDeleted(noteId, by: bob))
     }
 
     @Test func ingestAcceptsMissingOrEmptyAuthorHint() {
@@ -81,47 +79,39 @@ struct DeletionTests {
         DeletionTracker.shared.ingest(event(kind: 5, pubkey: bob, tags: [
             ["e", otherNoteId, "", ""]
         ]))
-        #expect(DeletionTracker.shared.isDeleted(noteId))
-        #expect(DeletionTracker.shared.isDeleted(otherNoteId))
+        #expect(isDeleted(noteId, by: alice))
+        #expect(isDeleted(otherNoteId, by: bob))
     }
 
-    @Test func reingestReportsNoChange() {
+    @Test func aRequestThatComesAgainStillCounts() async {
         DeletionTracker.shared.clear()
         defer { DeletionTracker.shared.clear() }
 
         let deletion = event(kind: 5, pubkey: alice, tags: [["e", noteId]])
         #expect(DeletionTracker.shared.ingest(deletion))
-        #expect(!DeletionTracker.shared.ingest(deletion))
-        #expect(!DeletionTracker.shared.ingestBatch([deletion]))
+        #expect(DeletionTracker.shared.ingest(deletion))
+        #expect(await DeletionTracker.shared.ingestBatch([deletion]).map(\.id) == [deletion.id])
+        #expect(isDeleted(noteId, by: alice))
     }
 
-    @Test func ingestBatchDedupesAcrossEvents() {
+    @Test func aBatchReturnsOnlyWhatCounts() async {
         DeletionTracker.shared.clear()
         defer { DeletionTracker.shared.clear() }
 
-        let first = event(kind: 5, pubkey: alice, tags: [["e", noteId]])
-        var secondTags = first.tags
-        secondTags.append(["k", "1"])
-        let second = NostrEvent(
-            id: String(repeating: "f", count: 64),
-            pubkey: alice,
-            kind: 5,
-            createdAt: 1_700_000_001,
-            tags: secondTags,
-            content: "",
-            sig: String(repeating: "c", count: 128)
-        )
-        #expect(DeletionTracker.shared.ingestBatch([first, second]))
-        #expect(DeletionTracker.shared.ingestBatch([first, second]) == false)
-        #expect(DeletionTracker.shared.isDeleted(noteId))
+        let genuine = event(kind: 5, pubkey: alice, tags: [["e", noteId]])
+        let unsigned = aliceKey.event(5, tags: [["e", otherNoteId]], isSigned: false)
+        let note = event(kind: 1, pubkey: alice, tags: [["e", otherNoteId]])
+        #expect(await DeletionTracker.shared.ingestBatch([unsigned, genuine, note]).map(\.id) == [genuine.id])
+        #expect(isDeleted(noteId, by: alice))
+        #expect(!isDeleted(otherNoteId, by: alice))
     }
 
     @Test func clearDropsEverything() {
         DeletionTracker.shared.clear()
         DeletionTracker.shared.ingest(event(kind: 5, pubkey: alice, tags: [["e", noteId]]))
-        #expect(DeletionTracker.shared.isDeleted(noteId))
+        #expect(isDeleted(noteId, by: alice))
         DeletionTracker.shared.clear()
-        #expect(!DeletionTracker.shared.isDeleted(noteId))
+        #expect(!isDeleted(noteId, by: alice))
     }
 
     // MARK: - SafetyFilter chokepoint
@@ -169,9 +159,7 @@ struct DeletionTests {
         #expect(Nip09.deletedEventIds(deletion) == [noteId, noteId])
     }
 
-    /// A kind-5 with mixed hints must not record the mismatched target's
-    /// signer either: the strict lookup the quote card uses reads the signer
-    /// map, and it has to agree with the id set the app-wide gate reads.
+    /// A kind-5 with mixed hints must not record the mismatched target's signer.
     @Test func ingestRecordsNoSignerForAMismatchedHint() {
         DeletionTracker.shared.clear()
         defer { DeletionTracker.shared.clear() }
@@ -180,12 +168,10 @@ struct DeletionTests {
             ["e", otherNoteId, "wss://relay.example.com", bob],
             ["e", ""],
         ]))
-        #expect(DeletionTracker.shared.isDeleted(noteId))
-        #expect(DeletionTracker.shared.isDeleted(eventId: noteId, author: alice))
-        #expect(!DeletionTracker.shared.isDeleted(otherNoteId))
-        #expect(!DeletionTracker.shared.isDeleted(eventId: otherNoteId, author: alice))
-        #expect(!DeletionTracker.shared.isDeleted(eventId: otherNoteId, author: bob))
-        #expect(!DeletionTracker.shared.isDeleted(""))
+        #expect(isDeleted(noteId, by: alice))
+        #expect(!isDeleted(otherNoteId, by: alice))
+        #expect(!isDeleted(otherNoteId, by: bob))
+        #expect(!isDeleted("", by: alice))
     }
 
     @Test func deletedEventIdsIgnoresOtherKinds() {
@@ -209,24 +195,15 @@ struct DeletionTests {
 
     // MARK: - Registry attribution
 
-    /// The app-wide gate and the quote card read the same store but ask
-    /// different questions: the gate trusts the kind-5's optional author
-    /// hint, the card demands the signer match the author it already knows.
-    /// A stranger's kind-5 must not make the card claim the author retracted
-    /// their note.
+    /// The signer must match the author the caller already knows. A stranger's
+    /// kind-5 must not make a card claim the author retracted their note.
     @Test func strictLookupRejectsAStrangersRequest() {
         DeletionTracker.shared.clear()
         defer { DeletionTracker.shared.clear() }
 
         let target = "aa" + String(repeating: "0", count: 62)
-        let owner = "bb" + String(repeating: "0", count: 62)
-        let stranger = "cc" + String(repeating: "0", count: 62)
-        let request = NostrEvent(
-            id: "dd" + String(repeating: "0", count: 62),
-            pubkey: stranger, kind: Nip09.kindDeletion, createdAt: 0,
-            tags: [["e", target]], content: "", sig: ""
-        )
-        DeletionTracker.shared.ingest(request)
+        let (owner, stranger) = (alice, bob)
+        #expect(DeletionTracker.shared.ingest(event(kind: 5, pubkey: stranger, tags: [["e", target]])))
         #expect(!DeletionTracker.shared.isDeleted(eventId: target, author: owner))
         #expect(DeletionTracker.shared.isDeleted(eventId: target, author: stranger))
     }
@@ -239,12 +216,7 @@ struct DeletionTests {
         defer { DeletionTracker.shared.clear() }
 
         let target = "ee" + String(repeating: "0", count: 62)
-        let signer = "ff" + String(repeating: "0", count: 62)
-        DeletionTracker.shared.ingest(NostrEvent(
-            id: "01" + String(repeating: "0", count: 62),
-            pubkey: signer, kind: Nip09.kindDeletion, createdAt: 0,
-            tags: [["e", target]], content: "", sig: ""
-        ))
+        #expect(DeletionTracker.shared.ingest(event(kind: 5, pubkey: alice, tags: [["e", target]])))
         #expect(!DeletionTracker.shared.isDeleted(eventId: target, author: nil))
     }
 

@@ -31,6 +31,24 @@ struct EncryptedFileMetadata: Codable, Equatable {
     let blurhash: String?
 }
 
+/// What trying again needs. Part of the message, so it's deleted with it.
+struct DmUnsent: Codable, Equatable {
+    struct Copy: Codable, Equatable {
+        /// The signed gift wrap.
+        let wrap: String
+        /// The first time it was sent.
+        let at: Int
+    }
+
+    let rumor: Rumor
+    var missed: [String]
+    var copies: [String: Copy] = [:]
+
+    /// So long, trying again sends the very same gift wrap, and whoever has it already doesn't get
+    /// it twice. Later it's a new one, with the same message inside.
+    static let sameCopyFor = 24 * 60 * 60
+}
+
 struct DmMessage: Identifiable, Equatable, Codable {
     /// Delivery lifecycle for an outgoing message. Received messages and anything
     /// loaded from disk are always `.sent` (the default makes decoding old rows safe).
@@ -47,7 +65,7 @@ struct DmMessage: Identifiable, Equatable, Codable {
     /// Rumor's createdAt (the actual semantic time the message was authored), NOT the wrap's
     /// randomized time.
     let createdAt: Int
-    let giftWrapId: String
+    var giftWrapId: String
     let rumorId: String
     let replyToId: String?
     /// All conversation participants except the local user, sorted.
@@ -63,12 +81,20 @@ struct DmMessage: Identifiable, Equatable, Codable {
     /// decoded from disk (which predate this field) are unaffected — see the custom
     /// `init(from:)` below, which actually applies these defaults on decode.
     var sendState: SendState = .sent
+    /// Set on our own message while somebody doesn't have it.
+    var unsent: DmUnsent? = nil
+    /// The rumor id as calculated here. `rumorId` is what the sender's app wrote. Nil on older rows.
+    var checkedId: String? = nil
+
+    static let pendingPrefix = "pending:"
+    /// Nobody else has it yet.
+    var isPending: Bool { id.hasPrefix(Self.pendingPrefix) }
 
     var isFile: Bool { fileMetadata != nil }
 
     enum CodingKeys: String, CodingKey {
         case id, senderPubkey, content, createdAt, giftWrapId, rumorId
-        case replyToId, participants, relayUrls, reactions, emojiMap, fileMetadata, sendState
+        case replyToId, participants, relayUrls, reactions, emojiMap, fileMetadata, sendState, unsent, checkedId
     }
 }
 
@@ -94,6 +120,8 @@ extension DmMessage {
         emojiMap = try c.decodeIfPresent([String: String].self, forKey: .emojiMap) ?? [:]
         fileMetadata = try c.decodeIfPresent(EncryptedFileMetadata.self, forKey: .fileMetadata)
         sendState = try c.decodeIfPresent(SendState.self, forKey: .sendState) ?? .sent
+        unsent = try c.decodeIfPresent(DmUnsent.self, forKey: .unsent)
+        checkedId = try c.decodeIfPresent(String.self, forKey: .checkedId)
     }
 }
 

@@ -26,7 +26,10 @@ final class QuotedNoteCache {
         "wss://eden.nostr.land"
     ]
 
-    func cached(eventId: String) -> NostrEvent? { cache[eventId] }
+    /// The cache stays when the member opens another account.
+    func cached(eventId: String) -> NostrEvent? {
+        cache[eventId].flatMap { PrivatePostAccess.shared.mayShow($0) ? $0 : nil }
+    }
 
     func cache(_ event: NostrEvent) {
         cache[event.id] = event
@@ -37,7 +40,7 @@ final class QuotedNoteCache {
     /// a quoted note the user has already scrolled past is free to retrieve),
     /// and finally fans out to the embedded hint + default relays.
     func fetch(eventId: String, relayHints: [String], author: String? = nil) async -> NostrEvent? {
-        if let cached = cache[eventId] { return cached }
+        if let cached = cached(eventId: eventId) { return cached }
         if let stored = await EventStore.shared.eventsByIds([eventId]).first {
             cache[eventId] = stored
             return stored
@@ -51,7 +54,7 @@ final class QuotedNoteCache {
     /// the tap-to-retry affordance on the "Quoted note not found" card and by
     /// the view's one automatic redundancy retry.
     func refetch(eventId: String, relayHints: [String], author: String? = nil, attempt: Int) async -> NostrEvent? {
-        if let cached = cache[eventId] { return cached }
+        if let cached = cached(eventId: eventId) { return cached }
         if let existing = inflight[eventId] { return await existing.value }
         return await runFetch(eventId: eventId, relayHints: relayHints, author: author, attempt: attempt)
     }

@@ -49,7 +49,7 @@ struct BlockInstantHideTests {
             MuteRepository.shared.unbind()
             ReportedContent.shared.unbind()
             for key in [MuteRepository.wordsKey(pk), MuteRepository.pubkeysKey(pk),
-                        MuteRepository.threadsKey(pk), MuteRepository.updatedAtKey(pk),
+                        MuteRepository.threadsKey(pk), MuteRepository.updatedAtKey(pk), MuteRepository.unpublishedKey(pk),
                         ReportedContent.eventIdsKey(pk), ReportedContent.coordinatesKey(pk),
                         ReportedContent.pubkeysKey(pk)] {
                 UserDefaults.standard.removeObject(forKey: key)

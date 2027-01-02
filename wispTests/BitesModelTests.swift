@@ -210,5 +210,5 @@ struct BitesModelTests {
         #expect(await eventually { gone == nil })
     }
 
-    @Test func bitesIsOff() { #expect(!FeatureFlags.bitesEnabled) }
+    @Test func bitesIsOn() { #expect(FeatureFlags.bitesEnabled) }
 }

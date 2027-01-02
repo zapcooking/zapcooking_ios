@@ -205,12 +205,19 @@ struct ContentView: View {
             runFeedDefaultMigration()
         }
         .onChange(of: keypair?.pubkey) { _, newPubkey in
+            // The new account may not see the private replies and reactions of the one before:
+            // set before its first screen reads anything, and without the counts in memory.
+            if let newPubkey { PrivateInteractionStore.shared.bind(activePubkey: newPubkey) }
+            EngagementRepository.shared.clear()
             PlannerSession.shared.accountChanged(to: newPubkey)
             BitePosting.shared.accountChanged(to: newPubkey)
+            GrocerySession.shared.accountChanged(to: newPubkey)
             if let keypair { PlannerSession.shared.sendUnsent(for: keypair) }
             if let pk = newPubkey {
                 AppSettings.shared.loadQuickZapSettings(for: pk)
-                RecipeBookmarkRepository.shared.activate(pubkey: pk)
+                // From this phone only. What is in the lists is saved wherever it came from.
+                RecipeBookmarkRepository.shared.paintFromCache(pubkey: pk)
+                NoteListRepository.shared.activate(pubkey: pk)
             } else {
                 RecipeBookmarkRepository.shared.reset()
             }

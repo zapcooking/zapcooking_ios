@@ -165,9 +165,10 @@ final class RecipeCommentsViewModel {
         if status != new { status = new }
     }
 
-    /// A comment written on this phone, once a relay has it.
+    /// A comment written on this phone, once a relay has it. Not a private one: this screen shows
+    /// what the relays have, and asks them about each comment.
     func published(_ event: NostrEvent) {
-        guard coordinate != nil else { return }
+        guard coordinate != nil, !PrivateInteractionStore.shared.contains(event.id) else { return }
         take(event)
     }
 

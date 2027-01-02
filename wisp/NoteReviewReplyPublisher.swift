@@ -145,6 +145,8 @@ struct RelayNoteReviewReplyPublisher: NoteReviewReplyPublishing {
     func publish(content: String, parent: NostrEvent, keypair: Keypair) async -> NoteReviewPublishOutcome {
         // A watch-only / empty key cannot sign — "your signer, not the relays".
         if !Signer.canSign(keypair) { return .signRejected }
+        // This answer is public, so a private reply never gets one.
+        if await PrivateInteractionStore.shared.isPrivate(parent.id) { return .failed }
         let hints = await transport.relayHints(for: parent)
         let tags = Self.replyTags(
             parent: parent,

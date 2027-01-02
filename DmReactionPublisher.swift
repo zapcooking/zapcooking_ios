@@ -10,25 +10,26 @@ import Foundation
 @MainActor
 enum DmReactionPublisher {
     enum SendError: Swift.Error {
-        case noOwnRelays
-        case wrapFailed(Swift.Error)
-        case publishFailed
+        /// Nobody else's relay accepted it. The reaction is off the message again.
+        case notDelivered
+        /// The member has this reaction on the message already.
+        case alreadyThere
     }
 
     /// React to `message` in the conversation identified by `conversationKey` whose
     /// other participants are `participants` (excluding the local user). Applies the
-    /// reaction optimistically to `DmRepository` before publishing.
+    /// reaction optimistically to `DmRepository` before publishing, and takes it off again
+    /// unless a relay of at least one other person accepts it. One that's there already isn't sent
+    /// again: taking it off when that fails would undo the first one.
     @discardableResult
     static func react(
         message: DmMessage,
         participants: [String],
         conversationKey: String,
         keypair: Keypair,
-        picked: PickedEmoji
+        picked: PickedEmoji,
+        logins: RelayLogins = .shared
     ) async throws -> Bool {
-        let ownRelays = await resolveOwnDmRelays(keypair: keypair)
-        guard !ownRelays.isEmpty else { throw SendError.noOwnRelays }
-
         let rumorCreatedAt = NostrClock.now()
         var tags: [[String]] = []
         tags.append(["e", message.rumorId])
@@ -55,47 +56,50 @@ enum DmReactionPublisher {
             timestamp: rumorCreatedAt,
             emojiUrl: customEmojiUrl
         )
-        DmRepository.shared.addReaction(
+        let repo = DmRepository.shared
+        guard !repo.hasReaction(conversationKey: conversationKey, targetRumorId: message.rumorId,
+                                by: keypair.pubkey, emoji: picked.content) else { throw SendError.alreadyThere }
+        let isNew = repo.addReaction(
             conversationKey: conversationKey,
             targetRumorId: message.rumorId,
-            reaction: reaction
+            reaction: reaction,
+            isSaved: false // only once somebody has it, also if the account is switched meanwhile
         )
 
-        // One wrap per recipient + self; same rumor → same rumor id on every device.
-        var recipients = participants
-        recipients.append(keypair.pubkey)
-        var wraps: [(wrap: NostrEvent, targets: [String])] = []
-        do {
-            for recipient in recipients {
-                let isSelf = recipient == keypair.pubkey
-                let relays = isSelf ? ownRelays : await PeerRelayResolver.resolveDmTargets(pubkey: recipient)
-                guard !relays.isEmpty else { continue }
-                let wrap = try await Nip17.wrapRumorWithSigner(
-                    keypair: keypair,
-                    recipientPubkey: recipient,
-                    rumor: rumor
-                )
-                wraps.append((wrap, relays))
-                _ = DmRepository.shared.markGiftWrapSeen(wrap.id)
-            }
-        } catch {
-            throw SendError.wrapFailed(error)
+        // One wrap per person; same rumor → same rumor id on every device.
+        let others = participants.filter { $0 != keypair.pubkey }
+        let addresses = await PrivateDelivery.addresses(of: others)
+        var wraps: [String: NostrEvent] = [:]
+        for recipient in others where addresses.relays[recipient]?.isEmpty != true {
+            wraps[recipient] = try? await Nip17.wrapRumorWithSigner(
+                keypair: keypair, recipientPubkey: recipient, rumor: rumor
+            )
         }
-        guard !wraps.isEmpty else { throw SendError.publishFailed }
+        func sendOwnCopy() async -> Bool {
+            let relays = await resolveOwnDmRelays(keypair: keypair, logins: logins)
+            guard !relays.isEmpty, let own = try? await Nip17.wrapRumorWithSigner(
+                keypair: keypair, recipientPubkey: keypair.pubkey, rumor: rumor
+            ) else { return false }
+            _ = repo.markGiftWrapSeen(own.id)
+            return await !PrivateDelivery.send(
+                [PrivateDelivery.Copy(recipient: keypair.pubkey, wrap: own, relays: relays)], from: keypair.pubkey
+            ).isEmpty
+        }
+        // A chat with oneself has only the own copy, so there a relay must accept that one.
+        let isDelivered = others.isEmpty
+            ? await sendOwnCopy()
+            : await !PrivateDelivery.deliver(wraps, to: addresses, from: keypair.pubkey).isEmpty
+        guard isDelivered else {
+            if isNew {
+                repo.removeReaction(conversationKey: conversationKey, targetRumorId: message.rumorId,
+                                    by: keypair.pubkey, emoji: picked.content)
+            }
+            throw SendError.notDelivered
+        }
+        repo.saveReactions(conversationKey: conversationKey, targetRumorId: message.rumorId)
 
-        var anyAccepted = false
-        await withTaskGroup(of: Bool.self) { group in
-            for entry in wraps {
-                group.addTask {
-                    let accepted = await RelayPool.publish(
-                        event: entry.wrap, to: entry.targets, timeout: 8, account: .sender(keypair.pubkey)
-                    )
-                    return !accepted.isEmpty
-                }
-            }
-            for await ok in group { if ok { anyAccepted = true } }
-        }
-        guard anyAccepted else { throw SendError.publishFailed }
+        // The own copy last: only this account can read it, so it proves nothing about the others.
+        if !others.isEmpty { _ = await sendOwnCopy() }
 
         EmojiRepository.shared.recordUse(picked.frequencyKey)
         return true
@@ -104,9 +108,8 @@ enum DmReactionPublisher {
     /// Own DM relays for the self-copy: kind-10050 if present, else NIP-65 write relays
     /// (matches the lenient fallback the DM send path uses so reactions work for users
     /// without an explicit kind-10050 list).
-    private static func resolveOwnDmRelays(keypair: Keypair) async -> [String] {
-        RelaySettingsRepository.shared.ensureLoaded(pubkey: keypair.pubkey)
-        let dm = RelaySettingsRepository.shared.dmRelays
+    private static func resolveOwnDmRelays(keypair: Keypair, logins: RelayLogins) async -> [String] {
+        let dm = await PeerRelayResolver.ownMessageRelays(of: keypair.pubkey, isActive: logins.isActive(keypair.pubkey))
         if !dm.isEmpty { return dm }
         return await RelayListRepository.shared.getWriteRelays(keypair.pubkey)
     }

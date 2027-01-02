@@ -139,14 +139,15 @@ struct RelayDecommissionTests {
 
     // MARK: - Caches
 
-    @Test func relayListRepository_ingestDropsDecommissioned_keepsMarkers() {
-        let pubkey = "ab" + String(repeating: "c", count: 62)
+    @Test func relayListRepository_ingestDropsDecommissioned_keepsMarkers() throws {
+        let key = Schnorr.randomPrivkey()
+        let pubkey = Hex.encode(try Schnorr.xonlyPubkey(privkey32: key))
         defer { UserDefaults.standard.removeObject(forKey: "relaylist_\(pubkey)") }
-        let event = makeEvent(kind: 10002, tags: [
+        let event = try NostrEvent.sign(privkey32: key, pubkey: pubkey, kind: 10002, createdAt: 1_800_000_000, tags: [
             ["r", "wss://dead.example"],
             ["r", "wss://nos.lol", "read"],
             ["r", "wss://relay.primal.net", "write"],
-        ], pubkey: pubkey, createdAt: 1_800_000_000)
+        ], content: "")
         #expect(RelayListRepository.shared.ingest(event, decommissioned: dead))
         #expect(RelayListRepository.shared.cachedReadRelays(pubkey) == ["wss://nos.lol"])
     }

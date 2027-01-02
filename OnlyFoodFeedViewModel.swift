@@ -131,8 +131,12 @@ final class OnlyFoodFeedViewModel {
         self.query = query ?? OnlyFoodRelay.query
         self.seedCache = seedCache ?? {
             // Before any post, from the phone or a relay: right after a launch nobody may have read
-            // yet who deleted what.
-            DeletionTracker.shared.ingestBatch(await EventStore.shared.loadDeletionEvents())
+            // yet who deleted what. The first time after an update this takes longer, and the old
+            // ids hide those posts meanwhile, as in `FeedViewModel.start`.
+            let check = Task {
+                await DeletionTracker.shared.checkSavedRequests { await EventStore.shared.loadDeletionEvents() }
+            }
+            if !DeletionTracker.shared.isHidingOldIds { await check.value }
             let cached = await EventStore.shared.seedCache()
             return cached.filter { OnlyFoodFeedViewModel.kinds.contains($0.kind) && FoodHashtags.hasFoodTag($0) }
         }

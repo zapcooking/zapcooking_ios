@@ -725,6 +725,8 @@ struct RecipeDetailView: View {
     private func startCooking() {
         guard let recipe = viewModel.recipe, !recipe.content.directions.isEmpty else { return }
         cookSession = CookModeSession.snapshot(recipe: recipe, scale: viewModel.scale)
+        // The kitchen may be offline next time.
+        if let id = viewModel.event?.id { Task { await EventStore.shared.keep(id: id) } }
     }
 
     static func scaleLabel(_ value: Double) -> String {

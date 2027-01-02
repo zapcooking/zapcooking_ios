@@ -93,10 +93,12 @@ final class DraftsViewModel {
             parsed.append(draft)
         }
 
-        // Deduplicate by trimmed text content — keep newest among identical drafts.
+        // Deduplicate by trimmed text content — keep newest among identical drafts. A private
+        // answer and a public post with the same text are two drafts.
         var latestByContent: [String: Nip37.Draft] = [:]
         for draft in parsed {
             let key = draft.content.trimmingCharacters(in: .whitespacesAndNewlines)
+                + (draft.privateReply == true ? "\u{0}private" : "")
             if let existing = latestByContent[key], existing.createdAt >= draft.createdAt { continue }
             latestByContent[key] = draft
         }

@@ -63,6 +63,10 @@ nonisolated struct OnlyFoodFilter: Sendable {
     var isThreadMuted: @Sendable (String) -> Bool
     var isDeleted: @Sendable (String) -> Bool
     var isWotFiltered: @Sendable (String) -> Bool
+    /// Deleted by its author, or a repost of a post that was. `isDeleted` is about reports.
+    var isDeletedByAuthor: @Sendable (NostrEvent) -> Bool
+    /// The signed copy of a post inside a repost.
+    var repostedCopy: @Sendable (NostrEvent) -> NostrEvent?
 
     init(
         nowSeconds: @escaping @Sendable () -> Int = { Int(Date().timeIntervalSince1970) },
@@ -71,7 +75,9 @@ nonisolated struct OnlyFoodFilter: Sendable {
         containsMutedWord: @escaping @Sendable (String) -> Bool,
         isThreadMuted: @escaping @Sendable (String) -> Bool,
         isDeleted: @escaping @Sendable (String) -> Bool,
-        isWotFiltered: @escaping @Sendable (String) -> Bool
+        isWotFiltered: @escaping @Sendable (String) -> Bool,
+        isDeletedByAuthor: @escaping @Sendable (NostrEvent) -> Bool = { DeletionTracker.shared.isDeleted($0) },
+        repostedCopy: @escaping @Sendable (NostrEvent) -> NostrEvent? = { RepostedPost.copy(in: $0) }
     ) {
         self.nowSeconds = nowSeconds
         self.blockedPubkeys = blockedPubkeys
@@ -80,14 +86,16 @@ nonisolated struct OnlyFoodFilter: Sendable {
         self.isThreadMuted = isThreadMuted
         self.isDeleted = isDeleted
         self.isWotFiltered = isWotFiltered
+        self.isDeletedByAuthor = isDeletedByAuthor
+        self.repostedCopy = repostedCopy
     }
 
     /// Production: mute / block / structural / reply, plus the opt-in OnlyFood
     /// web-of-trust gate read from ``OnlyFoodWotGate`` (default OFF; fails
     /// open while the social graph is not ready or the curator seed has not
     /// loaded, so it cannot blank the feed). `isDeleted` is the reporter-local
-    /// hide set (successful NIP-56), not NIP-09 tombstones — those are still
-    /// untracked here.
+    /// hide set (successful NIP-56). `isDeletedByAuthor` is about NIP-09
+    /// deletion requests.
     static func live() -> OnlyFoodFilter {
         OnlyFoodFilter(
             isUserBlocked: {
@@ -115,7 +123,7 @@ nonisolated struct OnlyFoodFilter: Sendable {
         if event.createdAt > nowSeconds() + Self.futureSkewSeconds { return .futureDated }
         if isAppListed(event.pubkey) { return .blockedPubkey }
         if isUserBlocked(event.pubkey) { return .userBlocked }
-        if isDeleted(event.id) { return .deleted }
+        if isDeleted(event.id) || isDeletedByAuthor(event) { return .deleted }
         if containsMutedWord(event.content) { return .mutedWord }
         let threadRoot = Nip10.rootId(of: event) ?? Nip10.replyTarget(of: event) ?? event.id
         if isThreadMuted(threadRoot) { return .threadMuted }
@@ -137,8 +145,8 @@ nonisolated struct OnlyFoodFilter: Sendable {
     }
 
     /// NIP-18 repost (kind 6). Android's pre-checks run on the OUTER event;
-    /// the inner note is parsed from `content` (blank or unparseable → drop
-    /// silently) and then judged: app blocklist → user-blocked → reported → muted word
+    /// the inner note is the signed copy in `content` (without one → drop
+    /// silently) and is then judged: app blocklist → user-blocked → reported → muted word
     /// on the inner content → structural spam on the inner note → web of
     /// trust, which drops only when BOTH the reposter and the inner author
     /// fail — a trusted reposter surfacing a stranger's food note is allowed.
@@ -148,8 +156,7 @@ nonisolated struct OnlyFoodFilter: Sendable {
     /// list insert, so that rule lives at the insert site, not here.
     func decideRepost(_ event: NostrEvent) -> (decision: Decision, inner: NostrEvent?) {
         if let pre = preCheck(event) { return (pre, nil) }
-        let trimmed = event.content.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, let inner = NostrEvent.fromJSON(trimmed), inner.kind == 1 else {
+        guard let inner = repostedCopy(event), inner.kind == 1 else {
             return (.unparseable, nil)
         }
         if isAppListed(inner.pubkey) { return (.blockedPubkey, inner) }
@@ -166,7 +173,7 @@ nonisolated struct OnlyFoodFilter: Sendable {
         if event.createdAt > nowSeconds() + Self.futureSkewSeconds { return .futureDated }
         if isAppListed(event.pubkey) { return .blockedPubkey }
         if isUserBlocked(event.pubkey) { return .userBlocked }
-        if isDeleted(event.id) { return .deleted }
+        if isDeleted(event.id) || isDeletedByAuthor(event) { return .deleted }
         return nil
     }
 

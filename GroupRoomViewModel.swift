@@ -103,23 +103,87 @@ final class GroupRoomViewModel: EmojiComposing {
     /// removal, so the member cannot rejoin by invite; the members list
     /// updates when the relay's next kind-39002 arrives. Returns why it
     /// failed, or nil.
-    func removeFromRoom(_ pubkey: String) async -> String? {
-        guard let listVM = GroupListViewModelRegistry.shared else {
-            return "The room list isn't loaded. Go back to Chat Rooms and try again."
+    func removeFromRoom(_ pubkey: String, _ listVM: GroupListViewModel?) async -> RoomNotice? {
+        guard let listVM else {
+            return RoomNotice(title: Self.couldNotRemove, message: Self.listNotLoaded)
         }
         switch await listVM.removeUser(relayUrl: relayUrl, groupId: groupId, targetPubkey: pubkey) {
         case .success: return nil
-        case .failure(let error): return Self.describe(error)
+        case .failure(let error): return Self.removalNotice(error)
+        }
+    }
+
+    /// Admin: kind 9000 with the admin role. Returns why it failed, or nil.
+    func promote(_ pubkey: String, _ listVM: GroupListViewModel?) async -> RoomNotice? {
+        guard let listVM else {
+            return RoomNotice(title: Self.couldNotPromote, message: Self.listNotLoaded)
+        }
+        switch await listVM.putUser(relayUrl: relayUrl, groupId: groupId, targetPubkey: pubkey, roles: ["admin"]) {
+        case .success: return nil
+        case .failure(let error): return Self.promotionNotice(error)
+        }
+    }
+
+    static func describe(_ error: JoinError) -> String {
+        switch error {
+        case .rejected(let message): return describe(AdminError.rejected(message: message))
+        case .timeout: return describe(AdminError.timeout)
+        case .network: return describe(AdminError.network)
+        case .authRequired: return describe(AdminError.notAuthenticated)
+        case .invalidLink: return "That invite link isn't valid."
         }
     }
 
     static func describe(_ error: AdminError) -> String {
         switch error {
-        case .notAuthenticated: return "The relay wants you signed in as an admin. Reopen the room and try again."
+        case .notAuthenticated: return "The relay wants you signed in. Try again."
         case .rejected(let message): return message.isEmpty ? "The relay rejected the request." : "The relay rejected the request: \(message)"
-        case .timeout: return "The relay didn't answer in time. Try again."
+        case .timeout: return "The relay didn't answer in time, so we don't know if it worked. Try again."
         case .network: return "Couldn't reach the relay."
         }
+    }
+
+    // With no answer the change may have worked, so none of these say it failed.
+
+    /// `action` as in "Delete" or "Invite".
+    static func describe(_ error: AdminError, action: String) -> String {
+        error == .timeout ? describe(error) : "\(action) failed. \(describe(error))"
+    }
+
+    static func describeJoin(_ error: JoinError) -> String {
+        error == .timeout ? describe(error) : "Join failed. \(describe(error))"
+    }
+
+    static func describeLeave(_ error: AdminError) -> String {
+        let reason = "You may still be a member. \(describe(error))"
+        return error == .timeout ? reason : "Couldn't leave the group. \(reason)"
+    }
+
+    /// The relay made the room. `error` is about its name and privacy.
+    static func describeSettings(_ error: AdminError) -> String {
+        error == .timeout
+            ? "The room was created, but we don't know if its name and privacy were saved. Try again."
+            : "The room was created, but its name and privacy weren't saved. \(describe(error))"
+    }
+
+    static let couldNotRemove = "Couldn't remove that member"
+    static let couldNotPromote = "Couldn't promote that member"
+    static let listNotLoaded = "The room list isn't loaded. Go back to Chat Rooms and try again."
+
+    static func promotionNotice(_ error: AdminError) -> RoomNotice {
+        RoomNotice(title: error == .timeout ? "We couldn't confirm the promotion" : couldNotPromote,
+                   message: describe(error))
+    }
+
+    static func removalNotice(_ error: AdminError) -> RoomNotice {
+        RoomNotice(title: error == .timeout ? "We couldn't confirm the removal" : couldNotRemove,
+                   message: describe(error))
+    }
+
+    /// For a tapped room link.
+    static func joinNotice(_ error: JoinError) -> RoomNotice {
+        RoomNotice(title: error == .timeout ? "We couldn't confirm that you joined" : "Couldn't join the room",
+                   message: describe(error))
     }
 
     func setReplyTarget(_ message: GroupMessage?) { replyTarget = message }
@@ -257,7 +321,8 @@ final class GroupRoomViewModel: EmojiComposing {
         let added = repository.addReaction(messageId: messageId, reactorPubkey: keypair.pubkey,
                                            emoji: emoji, emojiUrl: nil,
                                            relayUrl: relayUrl, groupId: groupId)
-        switch await pool.publish(event, to: relayUrl) {
+        // Like a message: right after the app opens, the relay wants the login first.
+        switch await pool.publishWithAuthRetry(event, to: relayUrl) {
         case .ok, .duplicate, .timeout:
             break
         case .rejected, .authRequired, .network:

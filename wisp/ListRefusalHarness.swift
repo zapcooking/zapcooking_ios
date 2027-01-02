@@ -17,9 +17,9 @@ struct ListRefusalHarness: View {
                 tags: [["d", "soup-cooks"], ["title", "Soup cooks"], ["p", String(repeating: "a1", count: 32)]],
                 content: "text the app can't read", createdAt: 1_700_000_000
             )
-            return (list.map { [$0] } ?? [], waitForAll)
+            return (list.map { [$0] } ?? [], waitForAll, true)
         },
-        publish: { _, _ in }
+        publish: { _, _ in true }
     ))
     @Environment(\.colorScheme) private var systemColorScheme
     @Environment(\.colorSchemeContrast) private var contrast

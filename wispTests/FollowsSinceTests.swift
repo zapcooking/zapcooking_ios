@@ -229,8 +229,9 @@ import Testing
     }
 
     private func note(at createdAt: Int, by pubkey: String = String(repeating: "a", count: 64)) -> NostrEvent {
+        // From a relay, so it has a signature. A saved post without one is private.
         NostrEvent(id: UUID().uuidString, pubkey: pubkey, kind: 1, createdAt: createdAt,
-                   tags: [], content: "", sig: "")
+                   tags: [], content: "", sig: "made-up")
     }
 
     @Test func refresh_emptyList_loadsLikeAColdStart() {

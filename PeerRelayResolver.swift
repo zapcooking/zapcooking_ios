@@ -22,32 +22,36 @@ struct PeerDeliveryRelays: Equatable {
 /// senders publish gift wraps to the recipient's *inbox*, not their outbox.
 @MainActor
 enum PeerRelayResolver {
-    /// Returns the set of relays the caller should publish a gift wrap to.
-    /// Caller must surface a "no relays" error when this returns empty —
-    /// silently routing to default relays would leak the wrap to public
+    /// The relays to publish a gift wrap to. Caller must surface a "no relays" error when this
+    /// returns empty — silently routing to default relays would leak the wrap to public
     /// infrastructure the recipient never opted into.
     static func resolveDmTargets(pubkey: String) async -> [String] {
-        if let dm = await RelayListRepository.shared.getDmRelays(pubkey), !dm.isEmpty {
-            return canonicalize(dm)
-        }
-        let inbox = await RelayListRepository.shared.getReadRelays(pubkey)
-        return canonicalize(inbox)
+        await resolveWithSource(pubkey: pubkey)?.urls ?? []
     }
 
-    /// Resolve a peer's gift-wrap delivery targets AND record which list they came from,
-    /// for the conversation relay panel. ALWAYS the recipient's own *inbox*: their kind-10050
-    /// DM relays, else their kind-10002 read (inbox) relays. Never the sender's relays and
-    /// never the recipient's write/outbox — a wrap published there would never reach them
-    /// (they don't read our relays, and NIP-17 delivers to the inbox, not the outbox).
-    /// Returns empty urls when the peer has published no inbox; the caller picks the
-    /// last-ditch fallback (a public best-effort, never our own relays).
-    static func resolveWithSource(pubkey: String) async -> PeerDeliveryRelays {
-        if let dm = await RelayListRepository.shared.getDmRelays(pubkey), !dm.isEmpty {
-            return PeerDeliveryRelays(urls: canonicalize(dm), source: .dmRelays)
+    /// The same, and which list they came from, for the conversation relay panel. ALWAYS the
+    /// recipient's own *inbox*: their kind-10050 DM relays, else their kind-10002 read (inbox)
+    /// relays. Never the sender's relays and never the recipient's write/outbox — a wrap published
+    /// there would never reach them (they don't read our relays, and NIP-17 delivers to the inbox,
+    /// not the outbox). Empty urls when the peer has published no inbox. Nil when that couldn't be
+    /// looked up. `checkedSince`: see `lookUpDmRelays`.
+    static func resolveWithSource(pubkey: String, checkedSince: Int? = nil) async -> PeerDeliveryRelays? {
+        switch await RelayListRepository.shared.lookUpDmRelays(pubkey, checkedSince: checkedSince) {
+        case .found(let dm): return PeerDeliveryRelays(urls: canonicalize(dm), source: .dmRelays)
+        case .failed: return nil
+        case .noList:
+            // Strict read/inbox split (unmarked relays count as read) — no write fallback.
+            guard let read = await RelayListRepository.shared.lookUpReadRelays(pubkey, checkedSince: checkedSince) else { return nil }
+            return PeerDeliveryRelays(urls: canonicalize(read), source: .readRelays)
         }
-        // Strict read/inbox split (unmarked relays count as read) — no write fallback.
-        let read = await RelayListRepository.shared.readWriteSplit(pubkey).read
-        return PeerDeliveryRelays(urls: canonicalize(read), source: .readRelays)
+    }
+
+    /// This account's own message relays. The relay settings in memory belong to the active account.
+    /// So for one that isn't active any more (`isActive`: ask right before this) they stay as they are.
+    static func ownMessageRelays(of pubkey: String, isActive: Bool) async -> [String] {
+        guard isActive else { return await RelayListRepository.shared.getDmRelays(pubkey) ?? [] }
+        RelaySettingsRepository.shared.ensureLoaded(pubkey: pubkey)
+        return RelaySettingsRepository.shared.dmRelays
     }
 
     private static func canonicalize(_ urls: [String]) -> [String] {

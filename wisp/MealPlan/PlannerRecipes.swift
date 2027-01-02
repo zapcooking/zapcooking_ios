@@ -26,6 +26,12 @@ struct PlannerRecipe: Identifiable, Equatable {
         return recipes.cached(author: parts.pubkey, dTag: parts.dTag).map { PlannerRecipe(address, $0) }
     }
 
+    /// It's in the meal plan, so it has to be there offline too.
+    static func keepOnPhone(_ address: String, in recipes: RecipeRepository) async {
+        guard let parts = parse(address), let event = recipes.cached(author: parts.pubkey, dTag: parts.dTag) else { return }
+        await EventStore.shared.keep(id: event.id)
+    }
+
     static func find(_ address: String, in recipes: RecipeRepository) async -> PlannerRecipe? {
         guard let parts = parse(address) else { return nil }
         return await recipes.requestRecipe(author: parts.pubkey, dTag: parts.dTag).map { PlannerRecipe(address, $0) }

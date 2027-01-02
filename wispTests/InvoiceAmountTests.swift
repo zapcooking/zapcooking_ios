@@ -177,6 +177,36 @@ struct InvoiceAmountTests {
         }
     }
 
+    /// Whatever the caller asked for.
+    @Test func aZapOnAPrivateReply_isAlwaysPrivate() async throws {
+        for isPrivateReply in [true, false] {
+            let zap = try Zap(sats: 21, invoice: Self.exact)
+            defer { zap.close() }
+            try zap.knowSendersRelays()
+            if isPrivateReply { PrivateInteractionStore.shared.markPrivate(zap.eventId, for: zap.me.pubkey) }
+            guard case .success = await zap.send() else { Issue.record("not sent"); continue }
+            let pay = try #require(LnurlStub.requests(host: zap.host).last)
+            let request = try #require(URLComponents(url: pay, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "nostr" }?.value)
+            #expect(request.contains(zap.me.pubkey) == !isPrivateReply)
+            #expect(request.contains(#""anon""#) == isPrivateReply)
+        }
+    }
+
+    /// The receipt of a private zap goes where the recipient reads. Someone who only writes to a
+    /// relay doesn't look there.
+    @Test(arguments: ["read", "write"])
+    func aPrivateReceipt_isNotAskedForWhereTheRecipientOnlyWrites(marker: String) async throws {
+        let zap = try Zap(sats: 21, invoice: Self.exact)
+        defer { zap.close() }
+        try zap.knowSendersRelays()
+        try zap.knowRecipient(marker)
+        PrivateInteractionStore.shared.markPrivate(zap.eventId, for: zap.me.pubkey)
+        guard case .success = await zap.send() else { Issue.record("not sent"); return }
+        let relays = try zap.receiptRelays()
+        #expect(relays.contains("wss://relay.example.com"), "the sender's own")
+        #expect(relays.contains("wss://recipient.example.com") == (marker == "read"))
+    }
+
     // MARK: - Lightning addresses
 
     @Test func aLightningAddress_isPaidOnlyTheExactInvoice() async throws {
@@ -220,11 +250,12 @@ struct InvoiceAmountTests {
 
 /// One member, one recipient and a Lightning server, all made up.
 @MainActor
-private struct Zap {
+struct Zap {
     let me: Keypair
-    let wallet = RecordingWallet()
+    fileprivate let wallet = RecordingWallet()
     let store: WalletStore
     let recipient: String
+    private let recipientKey: Keypair
     let eventId = Hex.encode(Schnorr.randomPrivkey())
     let host = "\(UUID().uuidString.lowercased()).lnurl.test"
     let sats: Int64
@@ -237,26 +268,66 @@ private struct Zap {
             return Keypair(privkey: Hex.encode(secret), pubkey: Hex.encode(try Schnorr.xonlyPubkey(privkey32: secret)))
         }
         me = try key()
-        recipient = try key().pubkey
+        let recipientKey = try key()
+        self.recipientKey = recipientKey
+        recipient = recipientKey.pubkey
         store = WalletStore(keypair: me, wallet: wallet)
         self.sats = sats
         self.invoice = invoice
         // Known already, so the zap doesn't look it up on a relay.
-        RelayListRepository.shared.ingest(NostrEvent(
-            id: "", pubkey: recipient, kind: 10002, createdAt: 1, tags: [["r", "wss://relay.example.com"]], content: "", sig: ""
-        ))
+        #expect(RelayListRepository.shared.ingest(try Self.relays(of: recipientKey, 10002, "r")))
         LnurlStub.serve(host: host, invoice: invoice, min: min, max: max)
-        URLProtocol.registerClass(LnurlStub.self)
+        _ = LnurlStub.isRegistered
+    }
+
+    /// A private zap looks up both sides' relays. So it doesn't do that on a real one.
+    func knowSendersRelays() throws {
+        #expect(RelayListRepository.shared.ingest(try Self.relays(of: me, 10002, "r")))
+        saveOwnMessageRelays([])
+        #expect(RelayListRepository.shared.ingestDm(try Self.relays(of: recipientKey, Nip51Lists.kindDmRelays, "relay")))
+    }
+
+    /// The sender's own. Just looked up, so it doesn't ask a real relay.
+    func saveOwnMessageRelays(_ relays: [String]) {
+        UserDefaults.standard.set(["relays": relays, "t": 1, "c": NostrClock.now()] as [String: Any], forKey: "peer_dm_relays_\(me.pubkey)")
+    }
+
+    /// The relays the receipt was asked for on.
+    func receiptRelays() throws -> [String] {
+        let pay = try #require(LnurlStub.requests(host: host).last)
+        let text = try #require(URLComponents(url: pay, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "nostr" }?.value)
+        let request = try #require(NostrEvent.fromJSON(text))
+        return Array(try #require(request.tags.first { $0.first == "relays" }).dropFirst())
+    }
+
+    /// No message relays, and one ordinary relay. Both just looked up, so it doesn't ask a real one.
+    func knowRecipient(_ marker: String) throws {
+        let now = NostrClock.now(), url = "wss://recipient.example.com"
+        UserDefaults.standard.set(["relays": [String](), "t": 0, "c": now] as [String: Any], forKey: "peer_dm_relays_\(recipient)")
+        #expect(RelayListRepository.shared.ingest(try NostrEvent.sign(
+            privkey32: Hex.decode(recipientKey.privkey) ?? Data(), pubkey: recipient, kind: 10002, createdAt: 2, tags: [["r", url, marker]], content: "")))
+        var saved = UserDefaults.standard.dictionary(forKey: "relaylist_\(recipient)") ?? [:]
+        saved["c"] = now
+        UserDefaults.standard.set(saved, forKey: "relaylist_\(recipient)")
+    }
+
+    /// Signed: a list without a valid signature isn't kept.
+    private static func relays(of account: Keypair, _ kind: Int, _ tag: String) throws -> NostrEvent {
+        try NostrEvent.sign(privkey32: Hex.decode(account.privkey) ?? Data(), pubkey: account.pubkey, kind: kind,
+                            createdAt: 1, tags: [[tag, "wss://relay.example.com"]], content: "")
     }
 
     func close() {
-        URLProtocol.unregisterClass(LnurlStub.self)
+        for key in ["relaylist_", "peer_dm_relays_", "relay_settings_dm_"] { UserDefaults.standard.removeObject(forKey: key + me.pubkey) }
+        UserDefaults.standard.removeObject(forKey: "peer_dm_relays_\(recipient)")
         UserDefaults.standard.removeObject(forKey: "relaylist_\(recipient)")
     }
 
-    func send() async -> Result<Void, ZapSender.Failure> {
+    /// Not the active account, unless it's given: every test shares the active one's relay settings.
+    func send(logins: RelayLogins? = nil) async -> Result<Void, ZapSender.Failure> {
         await ZapSender.sendZap(
-            keypair: me, wallet: store, recipientPubkey: recipient, recipientLud16: address, eventId: eventId, amountSats: sats
+            keypair: me, wallet: store, recipientPubkey: recipient, recipientLud16: address, eventId: eventId, amountSats: sats,
+            logins: logins ?? RelayLogins(activeAccount: { nil })
         )
     }
 }
@@ -287,6 +358,8 @@ nonisolated private final class LnurlStub: URLProtocol, @unchecked Sendable {
     private struct Host { let invoice: String; let min: Int64; let max: Int64; var requests: [URL] = [] }
     private static let lock = NSLock()
     nonisolated(unsafe) private static var hosts: [String: Host] = [:]
+    /// It stays: suites share it, and taking it out once does so for all of them.
+    static let isRegistered = URLProtocol.registerClass(LnurlStub.self)
 
     static func serve(host: String, invoice: String, min: Int64, max: Int64) {
         lock.withLock { hosts[host] = Host(invoice: invoice, min: min, max: max) }

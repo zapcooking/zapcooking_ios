@@ -171,11 +171,12 @@ struct RelayHintAndAuthorTagTests {
         #expect(nonHexCounter.calls == 0)
     }
 
-    @Test @MainActor func relayListRepository_cachedStrictWriteRelays_excludesReadOnlyRelays() {
-        let uniquePk = String(repeating: "9", count: 62) + "01"
-        let nip65 = NostrEvent(
-            id: String(repeating: "8", count: 64),
-            pubkey: uniquePk,
+    @Test @MainActor func relayListRepository_cachedStrictWriteRelays_excludesReadOnlyRelays() throws {
+        let key = Schnorr.randomPrivkey()
+        let uniquePk = Hex.encode(try Schnorr.xonlyPubkey(privkey32: key))
+        defer { UserDefaults.standard.removeObject(forKey: "relaylist_\(uniquePk)") }
+        let nip65 = try NostrEvent.sign(
+            privkey32: key, pubkey: uniquePk,
             kind: 10002,
             createdAt: 2_000_000_000,
             tags: [
@@ -183,8 +184,7 @@ struct RelayHintAndAuthorTagTests {
                 ["r", "wss://write-only.example.com", "write"],
                 ["r", "wss://both.example.com"]
             ],
-            content: "",
-            sig: String(repeating: "0", count: 128)
+            content: ""
         )
         RelayListRepository.shared.ingest(nip65)
         let strictWrites = RelayListRepository.shared.cachedStrictWriteRelays(uniquePk) ?? []

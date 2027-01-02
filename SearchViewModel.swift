@@ -578,13 +578,13 @@ final class SearchViewModel {
                     relays: lookupRelays, filter: deletionFilter, timeout: 4
                 )
                 if !deletions.isEmpty {
-                    DeletionTracker.shared.ingestBatch(deletions)
+                    await DeletionTracker.shared.ingestBatch(deletions)
                     // Re-run the same results through the filter so the note
                     // disappears without waiting for the next user action.
                     guard let self, !Task.isCancelled else { return }
                     await MainActor.run {
                         self.notes = self.notes.filter {
-                            !DeletionTracker.shared.isDeleted($0.id)
+                            !DeletionTracker.shared.isDeletedForEvent(eventId: $0.id, author: $0.pubkey)
                         }
                     }
                 }
@@ -622,11 +622,7 @@ final class SearchViewModel {
         // and profile no longer appear anywhere else. Kind-0 is WoT-exempt
         // by design (profiles stay resolvable), so people search keeps
         // working with the WoT filter on.
-        // Ranked text searches pass through the same signature check web's
-        // name search applies; the pubkey intent keeps the plain loop (its
-        // events come from an authors-filter we asked for by key).
-        let candidates = query != nil ? Self.verifiedKind0Results(events) : events
-        for event in candidates where event.kind == 0 {
+        for event in Self.verifiedKind0Results(events) {
             guard seen.insert(canonicalPubkey(event.pubkey)).inserted else { continue }
             if let profile = profileRepo.updateFromEvent(event) {
                 results.append(profile)
@@ -805,7 +801,7 @@ final class SearchViewModel {
                 var seen = Set<String>()
                 var results: [ProfileData] = []
                 let safety = SafetyFilter.shared.snapshot
-                for event in events where event.kind == 0 {
+                for event in Self.verifiedKind0Results(events) {
                     // Same rule as `handlePeopleResults`: blocked users never
                     // surface, here in the author-filter autocomplete.
                     if safety.isBlocked(event.pubkey) { continue }

@@ -363,12 +363,16 @@ struct ThreadView: View {
             } else if row.isWotHidden {
                 wotHiddenPlaceholder(revealing: [row.id])
             } else {
+                // A private reply's tags can name more people than the one it went to.
+                let answered = row.isPrivate ? viewModel.answeredPerson(of: row, under: nil) : nil
                 PostCardView(
                     event: row.event,
                     profile: viewModel.profiles[row.event.pubkey],
                     profiles: viewModel.profiles,
                     engagement: engagement(for: row.event.id),
                     forcedReplyCount: viewModel.visibleRepliesCount,
+                    showReplyContext: !row.isPrivate || answered != nil,
+                    replyToLabelOverride: answered.map(replyToLabel),
                     isPrivate: row.isPrivate,
                     onProfileTap: { pk in push(ProfileRoute(pubkey: pk)) },
                     // Tapping a quoted note inside the focal pushes that
@@ -508,10 +512,10 @@ struct ThreadView: View {
         ThreadReplyFolder.directParentEvents(in: viewModel.nestedReplies, focal: viewModel.focal?.event)
     }
 
-    private func replyToLabel(target: NostrEvent) -> String {
-        let name = viewModel.profiles[target.pubkey]?.displayString
-            ?? ProfileRepository.shared.get(target.pubkey)?.displayString
-            ?? Nip19.shortNpub(hex: target.pubkey)
+    private func replyToLabel(_ person: String) -> String {
+        let name = viewModel.profiles[person]?.displayString
+            ?? ProfileRepository.shared.get(person)?.displayString
+            ?? Nip19.shortNpub(hex: person)
         return "Replying to \(name)"
     }
 
@@ -533,12 +537,14 @@ struct ThreadView: View {
             // touch — the comment icon opened compose AND triggered a
             // push, which then dismissed the compose sheet and caused it
             // to reopen in a tight loop.
+            let answered = viewModel.answeredPerson(of: row, under: replyingTo)
             PostCardView(
                 event: row.event,
                 profile: viewModel.profiles[row.event.pubkey],
                 profiles: viewModel.profiles,
                 engagement: engagement(for: row.event.id),
-                replyToLabelOverride: replyingTo.map(replyToLabel),
+                showReplyContext: !row.isPrivate || answered != nil,
+                replyToLabelOverride: answered.map(replyToLabel),
                 onHideMuted: row.isBlocked ? { revealedMutedIds.remove(row.id) } : nil,
                 isPrivate: row.isPrivate,
                 onProfileTap: { pk in push(ProfileRoute(pubkey: pk)) },

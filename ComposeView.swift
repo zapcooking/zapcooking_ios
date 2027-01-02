@@ -22,6 +22,7 @@ final class DraftSavedToastStore {
 struct ComposeView: View {
     @State var viewModel: ComposeViewModel
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var textSize
 
     @FocusState private var contentFocused: Bool
     @State private var showScheduleSheet = false
@@ -155,12 +156,14 @@ struct ComposeView: View {
                     if let notice = viewModel.scheduleNotice {
                         scheduleNoticeBanner(notice)
                     }
-                    if viewModel.lastError == ComposeViewModel.commentNotSentMessage {
-                        commentNotSentBanner
+                    if let error = viewModel.lastError {
+                        errorBanner(error)
                     }
 
                     // The one over the whole app is behind this sheet.
-                    if offersBite { BitePostingStrip(open: nil) }
+                    if offersBite, Self.hasRoomForBite(textSize, besideError: viewModel.lastError != nil) {
+                        BitePostingStrip(open: nil)
+                    }
 
                     Divider().overlay(Color.wispSurfaceVariant.opacity(0.5))
 
@@ -237,6 +240,8 @@ struct ComposeView: View {
         .task {
             if let draft = initialDraft, viewModel.currentDraftId != draft.dTag {
                 viewModel.loadDraft(draft)
+                // So the name above the text is right before anything is sent.
+                Task { await viewModel.findAnsweredAuthor() }
             }
             await viewModel.start()
             contentFocused = true
@@ -255,7 +260,13 @@ struct ComposeView: View {
             || viewModel.uploadProgress != nil
             // A reorder drag with a downward component is not a dismiss.
             || reorder != nil
+            || viewModel.isSavingDraft
+            || asksBeforeSwipe
         )
+        .background(SwipeDownGuard(isOn: asksBeforeSwipe && !isPublishInFlight && reorder == nil) {
+            contentFocused = false
+            showCancelConfirm = true
+        })
     }
 
     private var sheetHost: some View {
@@ -319,6 +330,12 @@ struct ComposeView: View {
         sheetHost
         .fullScreenCover(isPresented: $showBite) { BiteMakerView(keypair: viewModel.keypair) }
         .alert(BitesText.stillPosting, isPresented: $showBiteTooSoon) { Button(BitesText.ok) {} }
+    }
+
+    /// At the accessibility sizes the composer's own error and the Bite's message together leave no
+    /// room above the keyboard for the writing. The error stays; the strip behind the composer keeps the other.
+    static func hasRoomForBite(_ size: DynamicTypeSize, besideError: Bool) -> Bool {
+        !(besideError && size.isAccessibilitySize)
     }
 
     private var offersBite: Bool {
@@ -510,20 +527,17 @@ struct ComposeView: View {
             )
             .id(previewAnchorID)
         }
-
-        if let error = viewModel.lastError, error != ComposeViewModel.commentNotSentMessage {
-            Text(error)
-                .font(.caption)
-                .foregroundStyle(.red)
-                .padding(.horizontal, 12)
-        }
     }
 
     private var isPublishInFlight: Bool {
         viewModel.isPublishing
             || viewModel.countdownSeconds != nil
             || viewModel.uploadProgress != nil
+            || viewModel.isSavingDraft
     }
+
+    /// Nothing of a private answer is saved on the phone, so a swipe down asks what Close asks.
+    private var asksBeforeSwipe: Bool { viewModel.isPrivate && viewModel.hasUnsavedContent }
 
     /// Discard-confirmation pivot used by both the leading chevron and any
     /// programmatic dismiss. Confirms before dropping unsaved content.
@@ -1262,18 +1276,19 @@ struct ComposeView: View {
         .accessibilityIdentifier("schedule-notice")
     }
 
-    /// Beside the Publish button, because under the preview it's behind the keyboard, and
-    /// the composer would look as if nothing had happened.
-    private var commentNotSentBanner: some View {
-        Text(ComposeViewModel.commentNotSentMessage)
+    /// Beside the Publish button, because under the preview it's behind the keyboard, and the
+    /// composer would look as if nothing had happened.
+    private func errorBanner(_ error: String) -> some View {
+        Text(error)
             .font(.caption.weight(.medium))
             .foregroundStyle(.red)
             .fixedSize(horizontal: false, vertical: true)
             .padding(10)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(Color.red.opacity(0.12))
-            .accessibilityIdentifier("comment-not-sent")
-            .onAppear { AccessibilityNotification.Announcement(ComposeViewModel.commentNotSentMessage).post() }
+            .accessibilityIdentifier("compose-error")
+            .onAppear { AccessibilityNotification.Announcement(error).post() }
+            .onChange(of: error) { AccessibilityNotification.Announcement(error).post() }
     }
 
     private var nsfwBanner: some View {
@@ -1480,7 +1495,7 @@ struct ComposeView: View {
                     in: Capsule()
                 )
                 .foregroundStyle(isInactive ? Color.secondary : Color.white)
-                .disabled(inFlight || isInactive)
+                .disabled(inFlight || isInactive || viewModel.isSavingDraft)
             }
         }
         .padding(.horizontal, 16)
@@ -1529,7 +1544,8 @@ struct ComposeView: View {
         ) {
             Button("Save Draft") {
                 Task {
-                    await viewModel.saveDraft()
+                    // Not saved: stay open, with the text and what went wrong.
+                    guard await viewModel.saveDraft() != nil else { return }
                     viewModel.cancelPublish()
                     dismiss()
                 }

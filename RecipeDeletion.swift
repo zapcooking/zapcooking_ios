@@ -78,7 +78,8 @@ nonisolated enum RecipeDeletion {
     /// older one — so a device clock behind the recipe's own stamp would
     /// otherwise publish a tombstone that does nothing.
     static func deletionTimestamp(_ event: NostrEvent, now: Int) -> Int {
-        max(now, event.createdAt + 1)
+        // A recipe with the largest possible date can't be deleted: `isDeletableNow` refuses it.
+        CheckedEvents.date(after: event.createdAt, now: now) ?? .max
     }
 
     /// False when the tombstone `deletionTimestamp` would produce is itself

@@ -204,6 +204,8 @@ struct LazarusPublisher {
         // ran: stop before signing. Nothing has been published yet.
         guard !Task.isCancelled, env.activePubkey() == pubkey else { return .failed(.wrongAccount) }
 
+        // Nothing can be dated after the largest possible date.
+        guard request.reviewedCurrent?.createdAt != .max else { return .failed(.signFailed(nil)) }
         // Dated after the version the delta was computed against, never an
         // older copy the re-read found.
         let draft = Lazarus.draft(chosen: request.chosen, current: request.reviewedCurrent, now: env.now())

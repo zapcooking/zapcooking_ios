@@ -36,7 +36,7 @@ import Testing
             id: "cons-repost1",
             kind: 6,
             createdAt: 200,
-            content: #"{"id":"cons-note1","pubkey":"orig-author"}"#
+            tags: [["e", "cons-note1"], ["p", "orig-author"]]
         )
         let out = FeedViewModel.consolidateReposts(FeedViewModel.mergeSortedDesc([repost], [original]))
         // The kind-1 original is dropped (a kept repost covers it); the repost remains.
@@ -44,8 +44,8 @@ import Testing
     }
 
     @Test func newestRepostWinsPerInnerId() {
-        let older = event(id: "cons-r-old", kind: 6, createdAt: 200, content: #"{"id":"cons-shared","pubkey":"x"}"#)
-        let newer = event(id: "cons-r-new", kind: 6, createdAt: 300, content: #"{"id":"cons-shared","pubkey":"x"}"#)
+        let older = event(id: "cons-r-old", kind: 6, createdAt: 200, tags: [["e", "cons-shared"]])
+        let newer = event(id: "cons-r-new", kind: 6, createdAt: 300, tags: [["e", "cons-shared"]])
         let out = FeedViewModel.consolidateReposts([newer, older])
         #expect(out.map(\.id) == ["cons-r-new"])
     }
@@ -57,22 +57,18 @@ import Testing
         #expect(out.map(\.id) == ["pt-a", "pt-b"])
     }
 
-    // MARK: - innerRepostRef (now cache-backed)
+    // MARK: - innerRepostRef (cache-backed)
 
-    @Test func innerRepostRefParsesEmbeddedJSON() {
-        let repost = event(
-            id: "ref-json",
-            kind: 6,
-            createdAt: 10,
-            content: #"{"id":"inner-json","pubkey":"inner-author"}"#
-        )
-        let ref = FeedViewModel.innerRepostRef(of: repost)
-        #expect(ref?.id == "inner-json")
-        #expect(ref?.pubkey == "inner-author")
-        // Second call hits the cache and must return the same value.
-        let again = FeedViewModel.innerRepostRef(of: repost)
-        #expect(again?.id == "inner-json")
-        #expect(again?.pubkey == "inner-author")
+    @Test func innerRepostRefReadsTheSignedCopy() {
+        let author = TestSigner()
+        let note = author.event(content: "soup")
+        let repost = event(id: "ref-json", kind: 6, createdAt: 10, content: note.toJSON())
+        // The second call hits the cache and must return the same value.
+        for _ in 0..<2 {
+            let ref = FeedViewModel.innerRepostRef(of: repost)
+            #expect(ref?.id == note.id)
+            #expect(ref?.pubkey == author.pubkey)
+        }
     }
 
     @Test func innerRepostRefFallsBackToETag() {

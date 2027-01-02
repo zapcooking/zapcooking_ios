@@ -7,6 +7,7 @@ import Foundation
 /// handles rumor kinds that aren't conversation messages:
 ///
 /// - kind 1  → private reply (PR #540 / iOS Phase 1)
+/// - kind 1111 → private reply to a comment
 /// - kind 7  → private reaction (PR #543 / iOS Phase 3 — stubbed here)
 ///
 /// Other kinds drop silently. Unknown rumors aren't an error — DM senders may
@@ -24,7 +25,7 @@ enum PrivateInteractionRouter {
         keypair: Keypair
     ) async {
         switch rumor.kind {
-        case 1:
+        case 1, Nip22.kindComment:
             await handlePrivateReply(rumor: rumor, relayUrl: relayUrl, keypair: keypair)
         case Nip17.Kind.reaction:
             await handlePrivateReaction(rumor: rumor, relayUrl: relayUrl, keypair: keypair)
@@ -81,9 +82,14 @@ enum PrivateInteractionRouter {
         // WoT-exempt). Private reactions are addressed to specific recipients,
         // not spam.
         if SafetyFilter.shared.snapshot.isBlocked(rumor.pubkey) { return }
+        // Deleted on this phone, and the gift wrap is still on the relay.
+        if DeletionTracker.shared.isDeletedForEvent(eventId: rumor.id, author: rumor.pubkey) { return }
 
-        PrivateInteractionStore.shared.markPrivate(rumor.id)
+        PrivateInteractionStore.shared.markPrivate(rumor.id, for: keypair.pubkey)
         await EventPersistQueue.shared.enqueue(synthetic)
+
+        // It arrived for an account that isn't open any more. That one finds it saved.
+        guard PrivatePostAccess.shared.mayShow(synthetic) else { return }
 
         // Bump engagement counts via the existing optimistic apply. The
         // triple-key dedup (`target|reactor|emoji`) makes this safe even when
@@ -94,6 +100,10 @@ enum PrivateInteractionRouter {
             pubkey: rumor.pubkey,
             emoji: rumor.content,
             customEmojiUrl: customEmojiUrl
+        )
+        // So the member can take their own back.
+        EngagementRepository.shared.updateReactionEventId(
+            eventId: targetId, pubkey: rumor.pubkey, emoji: rumor.content, reactionEventId: rumor.id
         )
 
         // Surface in notifications only for inbound — self-fanout echoes
@@ -148,7 +158,7 @@ enum PrivateInteractionRouter {
     // MARK: - Private replies
 
     private static func handlePrivateReply(rumor: Rumor, relayUrl: String, keypair: Keypair) async {
-        // Materialize the rumor as if it were a public kind-1 — the rest of the
+        // Materialize the rumor as if it were a public note or comment — the rest of the
         // app (NotificationRepository, ThreadViewModel, PostCardView) renders
         // private replies through the same code paths as public ones. The lock
         // chip + repost/quote suppression key off `PrivateInteractionStore`
@@ -156,7 +166,7 @@ enum PrivateInteractionRouter {
         let synthetic = NostrEvent(
             id: rumor.id,
             pubkey: rumor.pubkey,
-            kind: 1,
+            kind: rumor.kind,
             createdAt: rumor.createdAt,
             tags: rumor.tags,
             content: rumor.content,
@@ -170,15 +180,21 @@ enum PrivateInteractionRouter {
         // WoT is enabled because kind-1 isn't in `wotExemptKinds` — which
         // would silently swallow fresh-login users' entire DM inbox.
         if SafetyFilter.shared.snapshot.isBlocked(rumor.pubkey) { return }
+        // Deleted on this phone, and the gift wrap is still on the relay.
+        if DeletionTracker.shared.isDeletedForEvent(eventId: rumor.id, author: rumor.pubkey) { return }
 
         // Mark before persisting so the seedCache filter excludes it on the
         // next public-feed reseed. Without this ordering, a backgrounded feed
         // refresh between persist + mark would briefly leak the event.
-        PrivateInteractionStore.shared.markPrivate(rumor.id)
+        PrivateInteractionStore.shared.markPrivate(rumor.id, for: keypair.pubkey)
 
         // Persist so the thread renders instantly on cold start without waiting
         // for the kind-1059 subscription to re-stream.
         await EventPersistQueue.shared.enqueue(synthetic)
+
+        // As for reactions: opening it can take a remote signer seconds, and the member may have
+        // switched by then. The notifications are the open account's, and it may be named too.
+        guard PrivatePostAccess.shared.mayShow(synthetic) else { return }
 
         // Broadcast so any open ThreadViewModel ingests this rumor as a child
         // of the focal (when the e-tag matches a tracked id). The `isPrivate`

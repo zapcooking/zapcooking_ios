@@ -11,7 +11,7 @@ final class GroupModerationPrompts {
     var blockCandidate: GroupRoomViewModel.ModerationCandidate?
     var removeCandidate: GroupRoomViewModel.ModerationCandidate?
     /// Why the last admin action failed, for an alert. Nil once shown.
-    var notice: String?
+    var notice: RoomNotice?
 
     func askToBlock(_ pubkey: String, in viewModel: GroupRoomViewModel) {
         blockCandidate = viewModel.candidate(for: pubkey)
@@ -55,7 +55,7 @@ struct GroupModerationDialogs: ViewModifier {
             ) {
                 Button("Remove & ban", role: .destructive) {
                     if let candidate = prompts.removeCandidate {
-                        Task { prompts.notice = await viewModel.removeFromRoom(candidate.pubkey) }
+                        Task { prompts.notice = await viewModel.removeFromRoom(candidate.pubkey, GroupListViewModelRegistry.shared) }
                     }
                     prompts.removeCandidate = nil
                 }
@@ -64,17 +64,7 @@ struct GroupModerationDialogs: ViewModifier {
             } message: {
                 Text("They won't be able to rejoin this room, even with an invite.")
             }
-            .alert(
-                "Couldn't remove that member",
-                isPresented: Binding(
-                    get: { prompts.notice != nil },
-                    set: { if !$0 { prompts.notice = nil } }
-                )
-            ) {
-                Button("OK") { prompts.notice = nil }
-            } message: {
-                Text(prompts.notice ?? "")
-            }
+            .roomNoticeAlert($prompts.notice)
     }
 
     private func presented(
@@ -88,6 +78,15 @@ struct GroupModerationDialogs: ViewModifier {
 }
 
 extension View {
+    func roomNoticeAlert(_ notice: Binding<RoomNotice?>) -> some View {
+        alert(notice.wrappedValue?.title ?? "",
+              isPresented: Binding(get: { notice.wrappedValue != nil }, set: { if !$0 { notice.wrappedValue = nil } })) {
+            Button("OK") {}
+        } message: {
+            Text(notice.wrappedValue?.message ?? "")
+        }
+    }
+
     func groupModerationDialogs(_ prompts: GroupModerationPrompts, viewModel: GroupRoomViewModel) -> some View {
         modifier(GroupModerationDialogs(prompts: prompts, viewModel: viewModel))
     }

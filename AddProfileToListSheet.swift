@@ -10,6 +10,7 @@ struct AddProfileToListSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var repo = PeopleListRepository.shared
     @State private var refusal: ListEditRefusal?
+    @State private var isCreating = false
     @State private var profileRepo = ProfileRepository.shared
     @State private var showCreate = false
     @State private var newListName = ""
@@ -45,14 +46,17 @@ struct AddProfileToListSheet: View {
             }
         }
         .listEditRefusalAlert($refusal)
+        .listOverruledAlert(repo.changes)
         .alert("New people list", isPresented: $showCreate) {
             TextField("List name", text: $newListName)
             Button("Cancel", role: .cancel) {}
             Button("Create") {
                 let trimmed = newListName.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !trimmed.isEmpty else { return }
-                if let created = repo.createList(name: trimmed, keypair: keypair) {
-                    Task { refusal = await repo.addMember(normalized, to: created.dTag, isPrivate: isPrivate, keypair: keypair) }
+                isCreating = true
+                Task {
+                    refusal = await repo.createList(name: trimmed, with: normalized, isPrivate: isPrivate, keypair: keypair).refusal
+                    isCreating = false
                 }
             }
         } message: {
@@ -149,14 +153,17 @@ struct AddProfileToListSheet: View {
                     Text("\(list.allMembers.count) member\(list.allMembers.count == 1 ? "" : "s")")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
+                    ListWaitingLine(changes: repo.changes, dTag: list.dTag)
                 }
                 Spacer()
+                if repo.changes.isChanging(list.dTag) { ProgressView() }
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 10)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .disabled(repo.changes.isChanging(list.dTag))
     }
 
     private var createButton: some View {
@@ -172,12 +179,14 @@ struct AddProfileToListSheet: View {
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(.primary)
                 Spacer()
+                if isCreating { ProgressView() }
             }
             .padding(12)
             .background(Color.wispSurfaceVariant.opacity(0.4),
                         in: RoundedRectangle(cornerRadius: 12))
         }
         .buttonStyle(.plain)
+        .disabled(isCreating)
     }
 
     private func shortKey(_ s: String) -> String {

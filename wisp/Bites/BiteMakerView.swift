@@ -13,6 +13,9 @@ struct BiteMakerView: View {
     @State private var isStuck = false
     @Environment(\.dismiss) private var dismiss
 
+    /// The app's own look. Everything here is dark, but the recipe sheet has the app's colors.
+    @Environment(\.colorScheme) private var appLook
+
     init(keypair: Keypair) {
         self.keypair = keypair
         _maker = State(wrappedValue: BiteMaker(owner: keypair.pubkey, folder: BiteShots.folder(for: keypair.pubkey)))
@@ -35,7 +38,7 @@ struct BiteMakerView: View {
             case .camera:
                 if let camera = maker.camera { BiteCameraView(maker: maker, camera: camera, close: leave) }
             case .preview:
-                BitePreviewView(maker: maker, pubkey: keypair.pubkey, post: post)
+                BitePreviewView(maker: maker, pubkey: keypair.pubkey, appLook: appLook, post: post)
             }
         }
         .foregroundStyle(.white)
@@ -382,6 +385,7 @@ private nonisolated struct BitePick: Transferable {
 private struct BitePreviewView: View {
     let maker: BiteMaker
     let pubkey: String
+    let appLook: ColorScheme
     let post: () -> Void
 
     /// Post is where the record button was. A tap meant for the camera may not post anything.
@@ -526,6 +530,8 @@ private struct BitePreviewView: View {
             })
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button(BitesText.cancel) { isPicking = false } } }
         }
+        .environment(\.colorScheme, appLook)
+        .foregroundStyle(Color.primary)
     }
 
     private func show(_ clip: BiteMaker.Clip) {

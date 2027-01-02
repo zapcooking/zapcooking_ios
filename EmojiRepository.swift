@@ -470,6 +470,8 @@ final class EmojiRepository {
         case missingKey
         case noRelays
         case publishFailed
+        /// The list has the largest possible date, so nothing can come after it.
+        case cantReplace
         /// No list on the phone, and no relay answered whether there is one.
         case listUnavailable
     }
@@ -478,7 +480,7 @@ final class EmojiRepository {
         guard Signer.canSign(keypair) else {
             throw PublishError.missingKey
         }
-        let createdAt = max(NostrClock.now(), userListCreatedAt + 1)
+        guard let createdAt = CheckedEvents.date(after: userListCreatedAt) else { throw PublishError.cantReplace }
         var tags: [[String]] = []
         for ce in directEmojis {
             tags.append(["emoji", ce.shortcode, ce.url])

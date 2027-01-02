@@ -40,7 +40,7 @@ struct JoinGroupSheet: View {
         let res = await viewModel.joinGroup(inviteLink: link)
         switch res {
         case .success: onClose()
-        case .failure(let e): error = "Join failed: \(e)"
+        case .failure(let e): error = GroupRoomViewModel.describeJoin(e)
         }
     }
 }

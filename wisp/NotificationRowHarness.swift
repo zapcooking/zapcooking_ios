@@ -124,7 +124,7 @@ struct NotificationRowHarness: View {
             content: json,
             sig: ""
         )
-        ProfileRepository.shared.updateFromEvent(event)
+        ProfileRepository.shared.showUnsigned(event)
     }
 }
 #endif

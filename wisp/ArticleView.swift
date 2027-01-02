@@ -747,7 +747,9 @@ struct ArticleActionBar: View {
             .buttonStyle(.plain)
             .actionRowName(ActionRowName.repost.spoken(box.counts.reposts), isOn: iReposted)
             .confirmationDialog("", isPresented: $showRepostDialog) {
-                Button("Repost") { sendRepost() }
+                if !PantryPosts.shared.holds(article.id) {
+                    Button("Repost") { sendRepost() }
+                }
                 Button("Quote") { composePresenter?.openQuote(article) }
             }
             Spacer(minLength: 0)
@@ -835,7 +837,13 @@ struct ArticleActionBar: View {
 
     private func sendRepost() {
         Task {
-            try? await RepostSender.shared.repost(article, keypair: keypair)
+            do {
+                try await RepostSender.shared.repost(article, keypair: keypair)
+            } catch RepostSender.SendError.pantryPost {
+                SuccessToast.shared.show(PantryPosts.stays, icon: "info.circle", duration: 4)
+            } catch {
+                // As before: nothing is said when a repost fails here.
+            }
         }
     }
 }

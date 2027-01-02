@@ -11,8 +11,7 @@ import Foundation
 nonisolated enum Nip37 {
 
     static let kindDraft: Int = 31234
-    /// In a draft's encrypted part only: the reply was set to private. Never published.
-    static let privateReplyTag = "private-reply"
+    private static let privateReplyKey = "private_reply"
 
     struct Draft: Identifiable {
         let dTag: String          // UUID (addressable identifier)
@@ -21,6 +20,9 @@ nonisolated enum Nip37 {
         let tags: [[String]]      // inner tags (e/p/imeta/etc.)
         let createdAt: Int        // inner created_at (epoch seconds)
         let wrapperEventId: String
+        /// The Private switch of an answer, `private_reply` in the encrypted part (same as
+        /// Android). Nil when the draft was saved by a version that didn't keep it.
+        var privateReply: Bool? = nil
 
         var id: String { dTag }
     }
@@ -37,7 +39,7 @@ nonisolated enum Nip37 {
     /// NIP-44 self-encrypted into the wrapper's `content`. Key order is not
     /// significant — relays only see the encrypted blob.
     static func serializeInner(pubkeyHex: String, innerKind: Int, content: String, tags: [[String]],
-                               createdAt: Int = NostrClock.now()) -> String {
+                               createdAt: Int = NostrClock.now(), privateReply: Bool? = nil) -> String {
         var out = "{\"kind\":"
         out.append(String(innerKind))
         out.append(",\"pubkey\":\"")
@@ -48,7 +50,9 @@ nonisolated enum Nip37 {
         out.append(encodeTags(tags))
         out.append(",\"content\":\"")
         out.append(escape(content))
-        out.append("\"}")
+        out.append("\"")
+        if let privateReply { out.append(",\"\(privateReplyKey)\":\(privateReply)") }
+        out.append("}")
         return out
     }
 
@@ -87,7 +91,8 @@ nonisolated enum Nip37 {
             content: content,
             tags: tags,
             createdAt: createdAt,
-            wrapperEventId: wrapper.id
+            wrapperEventId: wrapper.id,
+            privateReply: obj[privateReplyKey] as? Bool
         )
     }
 

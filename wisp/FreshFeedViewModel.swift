@@ -927,8 +927,8 @@ final class FreshFeedViewModel {
         }
     }
 
-    /// A deletion the app just recorded (`DeletionSender`, after the kind 5
-    /// is published): the post goes at once, own pinned posts included.
+    /// A deletion the app just heard of, the member's own or another author's:
+    /// the post goes at once, own pinned posts included.
     private func observeDeletions() {
         guard deletionObserver == nil else { return }
         deletionObserver = center.addObserver(forName: .eventDeletionRecorded, object: nil, queue: .main) { [weak self] _ in

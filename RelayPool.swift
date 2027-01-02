@@ -110,7 +110,7 @@ enum RelayPool {
         reconnectNow: Bool = false
     ) async -> RelayQueryOutcome {
         let urls = relays.compactMap(Self.wsURL)
-        guard !urls.isEmpty else {
+        guard !urls.isEmpty, let filter = filter.withoutPrivatePosts() else {
             return RelayQueryOutcome(events: [], relaysResponded: 0, authChallenged: false)
         }
 
@@ -121,7 +121,7 @@ enum RelayPool {
 
         let collector = QueryCollector(eachRelayOnce: eachRelayOnce)
         let sink = RelaySink(
-            onEvent: { event, _ in collector.add(event) },
+            onEvent: { event, relay in collector.add(event, from: relay) },
             onEose: { relay in collector.markEose(relay) },
             onAuth: { _ in collector.markAuth() },
             onBlocked: { id, createdAt in collector.addBlocked(id, createdAt) }
@@ -169,8 +169,9 @@ enum RelayPool {
             let subId = "s-" + String(UUID().uuidString.prefix(8)).lowercased()
             var relayReqs: [(url: URL, req: String)] = []
             for q in queries {
-                guard !q.filters.isEmpty, let url = Self.wsURL(q.relayUrl) else { continue }
-                let joined = q.filters.map { $0.toJSON() }.joined(separator: ",")
+                let filters = q.filters.compactMap { $0.withoutPrivatePosts() }
+                guard !filters.isEmpty, let url = Self.wsURL(q.relayUrl) else { continue }
+                let joined = filters.map { $0.toJSON() }.joined(separator: ",")
                 relayReqs.append((url, "[\"REQ\",\"\(subId)\",\(joined)]"))
             }
             guard !relayReqs.isEmpty else { continuation.finish(); return }
@@ -180,7 +181,7 @@ enum RelayPool {
             let eose = Counter()
             let sink = RelaySink(
                 onEvent: { event, relay in
-                    if dedupe.insert(event.id) { continuation.yield((event, relay)) }
+                    if dedupe.insert(event, from: relay) { continuation.yield((event, relay)) }
                 },
                 onEose: { _ in
                     if eose.increment() >= total { continuation.finish() }
@@ -224,6 +225,8 @@ enum RelayPool {
                           dedupeBeforeYield: Bool = true,
                           pool: RelayConnectionPool = .shared) -> RelaySubscription {
         let sub = RelaySubscription(id: id, dedupeBeforeYield: dedupeBeforeYield, pool: pool)
+        let filters = filters.compactMap { $0.withoutPrivatePosts() }
+        guard !filters.isEmpty else { return sub }
         let joined = filters.map { $0.toJSON() }.joined(separator: ",")
         let reqFrame = "[\"REQ\",\"\(id)\",\(joined)]"
         sub.setREQ(reqFrame)
@@ -249,8 +252,9 @@ enum RelayPool {
         let sub = RelaySubscription(id: id)
         var relayReqs: [(url: URL, req: String)] = []
         for query in queries {
-            guard !query.filters.isEmpty, let url = Self.wsURL(query.relayUrl) else { continue }
-            let joined = query.filters.map { $0.toJSON() }.joined(separator: ",")
+            let filters = query.filters.compactMap { $0.withoutPrivatePosts() }
+            guard !filters.isEmpty, let url = Self.wsURL(query.relayUrl) else { continue }
+            let joined = filters.map { $0.toJSON() }.joined(separator: ",")
             relayReqs.append((url, "[\"REQ\",\"\(id)\",\(joined)]"))
         }
         let sink = RelaySink(
@@ -271,6 +275,12 @@ enum RelayPool {
     }
 
     // MARK: - Publish
+
+    #if DEBUG
+    /// Set by tests: sees what would be sent, and answers for the relays that accepted it.
+    /// Nil sends it as usual, so a test only answers for its own made-up relays.
+    static var publishProbe: ((NostrEvent, [String]) -> [String]?)?
+    #endif
 
     /// Shared session for one-shot publishes. Publishing is low-volume and
     /// user-initiated (post / reaction / zap), so it stays a short-lived
@@ -301,6 +311,11 @@ enum RelayPool {
         onAccept: (@Sendable (String) -> Void)? = nil,
         onRefuse: (@Sendable (_ why: String) -> Void)? = nil
     ) async -> [String] {
+        // Only a private reply has no signature, and that isn't sent as a post.
+        guard !event.sig.isEmpty else { return [] }
+        #if DEBUG
+        if let accepted = publishProbe?(event, relays) { return accepted }
+        #endif
         let urls = relays.compactMap(Self.wsURL)
         guard !urls.isEmpty else { return [] }
         let payload = "[\"EVENT\",\(event.toJSON())]"
@@ -431,7 +446,7 @@ nonisolated protocol RelayBacklogObserver: Sendable {
 // MARK: - RelaySubscription
 
 /// A long-lived multi-relay subscription. Events from any relay are deduplicated
-/// by id and yielded to `events`. The underlying sockets are owned by
+/// by id (`EventCopies`) and yielded to `events`. The underlying sockets are owned by
 /// `RelayConnectionPool`; cancelling sends `CLOSE` to each relay and detaches
 /// this subscription's sink.
 final class RelaySubscription: @unchecked Sendable {
@@ -439,11 +454,11 @@ final class RelaySubscription: @unchecked Sendable {
     let events: AsyncStream<(event: NostrEvent, relayUrl: String)>
     private let continuation: AsyncStream<(event: NostrEvent, relayUrl: String)>.Continuation
     private let lock = NSLock()
-    private var seen = Set<String>()
+    private var copies = EventCopies()
     private var reqText = ""
     private var cancelled = false
     private var yielded = 0
-    /// When false, ids are recorded only AFTER yielding, so a consumer that
+    /// When false, every copy is yielded, so a consumer that
     /// skips an event (DmGiftWrapIngestor budget/cooldown) sees it again on
     /// the next REQ; its own seen/refused sets own the retry decision.
     private let dedupeBeforeYield: Bool
@@ -470,8 +485,7 @@ final class RelaySubscription: @unchecked Sendable {
     /// pool's receive loop can call it directly without spawning a task per event.
     func deliver(event: NostrEvent, relayUrl: String) {
         lock.lock()
-        let isNew = dedupeBeforeYield ? seen.insert(event.id).inserted : true
-        guard !cancelled, isNew || !dedupeBeforeYield else {
+        guard !cancelled, !dedupeBeforeYield || copies.add(event, from: relayUrl) != .drop else {
             lock.unlock()
             return
         }
@@ -480,10 +494,6 @@ final class RelaySubscription: @unchecked Sendable {
         // relay's receive loop gets here first. `yield` only enqueues.
         yielded += 1
         continuation.yield((event, relayUrl))
-        if !dedupeBeforeYield {
-            // Record after yield (see dedupeBeforeYield).
-            seen.insert(event.id)
-        }
         lock.unlock()
     }
 
@@ -511,11 +521,11 @@ final class RelaySubscription: @unchecked Sendable {
 
 // MARK: - Sync collectors (called directly from the pool's receive loop)
 
-/// Lock-protected event collector for one-shot `query`. Dedupes by id.
-private final class QueryCollector: @unchecked Sendable {
+/// Lock-protected event collector for one-shot `query`. Keeps one copy of each id.
+final class QueryCollector: @unchecked Sendable {
     private let lock = NSLock()
     private var _events: [NostrEvent] = []
-    private var seen = Set<String>()
+    private var copies = EventCopies()
     private var _blocked: [String: Int] = [:]
     private var _eose = 0
     private var _auth = false
@@ -524,9 +534,14 @@ private final class QueryCollector: @unchecked Sendable {
 
     init(eachRelayOnce: Bool) { self.eachRelayOnce = eachRelayOnce }
 
-    func add(_ event: NostrEvent) {
+    func add(_ event: NostrEvent, from relay: String) {
         lock.lock(); defer { lock.unlock() }
-        if seen.insert(event.id).inserted { _events.append(event) }
+        switch copies.add(event, from: relay) {
+        case .first: _events.append(event)
+        case .genuine:
+            if let first = _events.firstIndex(where: { $0.id == event.id }) { _events[first] = event }
+        case .drop: break
+        }
     }
     func addBlocked(_ id: String, _ createdAt: Int) {
         lock.lock(); defer { lock.unlock() }
@@ -558,13 +573,13 @@ private final class QueryCollector: @unchecked Sendable {
     }
 }
 
-/// Lock-protected id de-duplicator for `stream`.
-private final class SyncDedupe: @unchecked Sendable {
+/// Lock-protected `EventCopies` for `stream`.
+final class SyncDedupe: @unchecked Sendable {
     private let lock = NSLock()
-    private var seen = Set<String>()
-    func insert(_ id: String) -> Bool {
+    private var copies = EventCopies()
+    func insert(_ event: NostrEvent, from relay: String) -> Bool {
         lock.lock(); defer { lock.unlock() }
-        return seen.insert(id).inserted
+        return copies.add(event, from: relay) != .drop
     }
 }
 
@@ -813,6 +828,7 @@ actor RelayConn {
                 consecutiveFailures = 0
                 lastActive = Date()
                 let eid = event.id
+                PantryPosts.shared.arrived(event, from: urlString)
                 await MainActor.run { NoteSourceTracker.shared.record(eventId: eid, relayUrl: urlString) }
                 sub.sink.onEvent(event, urlString)
 

@@ -37,6 +37,9 @@ final class ThreadViewModel {
     var focal: ThreadRow?
     /// Direct replies to the focal, sorted oldest first.
     var replies: [ThreadRow] = []
+    /// Who the member's own private replies went to, by the reply's id. Only what is certain.
+    private(set) var privateRecipients: [String: String] = [:]
+    @ObservationIgnored private var isFindingRecipients = false
     /// Full descendant tree of the focal in DFS preorder, each row tagged with
     /// its nesting depth. Drives the inline rendering so the user sees grand-
     /// children without having to drill into each reply.
@@ -224,7 +227,7 @@ final class ThreadViewModel {
             object: nil,
             queue: .main
         ) { [weak self] note in
-            let ids = Set(note.userInfo?["eventIds"] as? [String] ?? [])
+            let ids = DeletedPosts.requests(in: note).values.reduce(into: Set()) { $0.formUnion($1) }
             Task { @MainActor [weak self] in
                 self?.markDeleted(eventIds: ids)
             }
@@ -244,8 +247,7 @@ final class ThreadViewModel {
     /// author ownership).
     @MainActor
     func applyDeletionEvent(_ deletionEvent: NostrEvent) {
-        guard deletionEvent.kind == Nip09.kindDeletion else { return }
-        DeletionTracker.shared.ingest(deletionEvent)
+        guard DeletionTracker.shared.ingest(deletionEvent) else { return }
         Task { await EventPersistQueue.shared.enqueue(deletionEvent) }
         let targets = Nip09.deletedEventIds(deletionEvent)
         guard !targets.isEmpty else { return }
@@ -429,7 +431,11 @@ final class ThreadViewModel {
             // belt-and-suspenders defence so a synthetic event ingested via
             // the broadcast path never renders without the lock chip even if
             // the marking races behind this dispatch on the main actor.
-            if isPrivate { PrivateInteractionStore.shared.markPrivate(event.id) }
+            if isPrivate {
+                PrivateInteractionStore.shared.rememberIsPrivate(event.id)
+                // Sent from another account, or on its way when the member switched.
+                guard PrivatePostAccess.shared.mayShow(event) else { return }
+            }
             ingestReply(event)
             scrollTargetId = event.id
             highlightId = event.id
@@ -661,7 +667,7 @@ final class ThreadViewModel {
         // not leak this reply as a public kind-1. The publisher handles the
         // synthetic-event broadcast back to the thread via
         // `.nostrEventPublished`, which our publishObserver picks up.
-        if PrivateInteractionStore.shared.contains(parent.id) {
+        if await PrivateInteractionStore.shared.isPrivate(parent.id) {
             var extras: [[String]] = []
             if let clientTag = NostrEvent.clientTagIfEnabled() { extras.append(clientTag) }
             do {
@@ -768,17 +774,14 @@ final class ThreadViewModel {
 
     // MARK: - Cache seed
 
-    /// If `event` is a kind-6 repost whose JSON payload parses into an
-    /// inner kind-1, return that inner event; otherwise return `event`
+    /// If `event` is a kind-6 repost with a signed copy of a kind-1
+    /// inside, return that inner event; otherwise return `event`
     /// unchanged. Used by the cache seed so a thread opened directly on a
     /// repost's id still focuses on the original note rather than
     /// rendering the kind-6 with its banner alongside the same inner
     /// content as an ancestor.
     private nonisolated func unwrapRepostForFocal(_ event: NostrEvent) -> NostrEvent {
-        guard event.kind == 6, !event.content.isEmpty,
-              let data = event.content.data(using: .utf8),
-              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let inner = NostrEvent(json: json), inner.kind == 1 else {
+        guard event.kind == 6, let inner = RepostedPost.copy(in: event), inner.kind == 1 else {
             return event
         }
         return inner
@@ -833,7 +836,17 @@ final class ThreadViewModel {
         }
 
         // Now load the full thread cache anchored at the resolved root.
-        let cached = await eventStore.loadThreadCache(rootId: rootId)
+        var cached = await eventStore.loadThreadCache(rootId: rootId)
+        // A private answer to a comment under an article or a web page doesn't name the thread's
+        // start, and no relay has it.
+        var waiting = await eventStore.privateAnswers()
+        var known = Set(cached.map(\.id)).union(events.keys).union([rootId, seedEventId])
+        waiting.removeAll { known.contains($0.id) }
+        while case let found = waiting.filter({ parent(of: $0).map(known.contains) == true }), !found.isEmpty {
+            cached += found
+            known.formUnion(found.map(\.id))
+            waiting.removeAll { known.contains($0.id) }
+        }
         let safety = SafetyFilter.shared.snapshot
         // Kind 1111 replays alongside kind 1: `loadThreadCache` already
         // returns comments (their uppercase `E` root tag substring-matches),
@@ -1640,6 +1653,7 @@ final class ThreadViewModel {
         }
 
         nestedReplies = buildNestedReplies(childrenByParent: childrenByParent, rootId: renderRootId)
+        findPrivateRecipients()
 
         // Promote the pending scroll target the first time it appears in the
         // rendered list, so ThreadView scrolls after data is visible rather
@@ -1651,6 +1665,38 @@ final class ThreadViewModel {
             foldExemptTargetId = pending
             pendingScrollToId = nil
         }
+    }
+
+    /// The person "Replying to" names. `parent`: the post the row is shown under. A private reply
+    /// can be shown under another post than the one it answers, so it names who it went to. Nil
+    /// when that isn't known: a wrong name would say that someone else can read it.
+    func answeredPerson(of row: ThreadRow, under parent: NostrEvent?) -> String? {
+        guard row.isPrivate else { return parent?.pubkey }
+        return row.event.pubkey == keypair.pubkey ? privateRecipients[row.id] : keypair.pubkey
+    }
+
+    private func findPrivateRecipients() {
+        guard !isFindingRecipients, !unknownRecipients.isEmpty else { return }
+        isFindingRecipients = true
+        Task {
+            let me = keypair.pubkey
+            var asked: Set<String> = []
+            // More may have come in meanwhile.
+            while let reply = unknownRecipients.first(where: { !asked.contains($0.id) }) {
+                asked.insert(reply.id)
+                // Without the author in its tags, the answered post says whose it is.
+                let answered = parent(of: reply).flatMap { events[$0]?.pubkey }
+                if let person = await PrivateReactionPublisher.otherPerson(reply, for: me) ?? (answered == me ? nil : answered) {
+                    privateRecipients[reply.id] = person
+                }
+            }
+            isFindingRecipients = false
+        }
+    }
+
+    private var unknownRecipients: [NostrEvent] {
+        (nestedReplies.map(\.row) + [focal].compactMap { $0 })
+            .filter { $0.isPrivate && $0.event.pubkey == keypair.pubkey && privateRecipients[$0.id] == nil }.map(\.event)
     }
 
     /// DFS preorder walk from the focal through every known descendant, over the

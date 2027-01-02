@@ -96,7 +96,7 @@ struct PlannerSocketTests {
         defer { relays.forEach { $0.stop() } }
         var urls: [String] = []
         for relay in relays { urls.append(await relay.start()) }
-        let repository = RelayListRepository(lookupRelays: urls, lookupTimeout: 2)
+        let repository = RelayListRepository(lookup: OwnEventReader(counted: urls, extra: { _ in [] }, limit: 2))
         return await repository.lookUpWriteRelays(try PlannerWorld().account().pubkey)
     }
 
@@ -115,7 +115,7 @@ struct PlannerSocketTests {
         defer { relay.stop(); silent.stop() }
         let urls = [await relay.start(), await silent.start()]
         let pubkey = try PlannerWorld().account().pubkey
-        let repository = RelayListRepository(lookupRelays: urls, lookupTimeout: 1)
+        let repository = RelayListRepository(lookup: OwnEventReader(counted: urls, extra: { _ in [] }, limit: 1))
         #expect(await repository.lookUpWriteRelays(pubkey) == .failed)
         #expect(await repository.lookUpWriteRelays(pubkey) == .failed, "a remembered one would say there's no list")
         silent.finishes = 1

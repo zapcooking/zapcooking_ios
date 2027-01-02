@@ -133,14 +133,17 @@ import Testing
         await tearDown(setup)
     }
 
-    @Test func refusedAfterTheLogin_theRoomGoes() async throws {
+    /// The room stays, and Room info offers to take it off the list.
+    @Test func refusedAfterTheLogin_theRoomStays() async throws {
         let setup = try await setUp()
         try await logIn(setup)
 
-        let result = try await leave(setup, accepted: false, "restricted: this pubkey is banned from this relay")
+        let message = "restricted: this pubkey is banned from this relay"
+        let result = try await leave(setup, accepted: false, message)
 
-        #expect(error(result) == nil)
-        #expect(!roomIsThere(setup))
+        #expect(error(result) == .rejected(message: message))
+        #expect(roomIsThere(setup))
+        #expect(setup.lists.count == 0)
         await tearDown(setup)
     }
 
@@ -167,17 +170,17 @@ import Testing
     @Test func removingIsOffered_onlyAfterAFailedLeave() async throws {
         let setup = try await setUp(openAtOnce: 0)
         let model = GroupLeaving()
-        #expect(!model.failed)
+        #expect(model.whyNot == nil)
         #expect(await model.removeFromList(setup.rooms, relayUrl: relay, groupId: group) == false)
         #expect(roomIsThere(setup))
 
         let leaving = Task { await model.leave(setup.rooms, relayUrl: relay, groupId: group) }
         #expect(await eventually { model.isBusy })
-        #expect(!model.failed)
+        #expect(model.whyNot == nil)
         try #require(setup.transport.latest).opening.settle(false)
         #expect(await leaving.value == false)
 
-        #expect(model.failed && !model.isBusy)
+        #expect(model.whyNot != nil && !model.isBusy)
         // Not pressed: the group stays.
         #expect(roomIsThere(setup))
         #expect(setup.lists.count == 0)
@@ -191,7 +194,7 @@ import Testing
         try await answer(try #require(setup.transport.latest), accepted: true)
 
         #expect(await leaving.value)
-        #expect(!model.failed && !roomIsThere(setup))
+        #expect(model.whyNot == nil && !roomIsThere(setup))
         await tearDown(setup)
     }
 
@@ -203,7 +206,7 @@ import Testing
 
         #expect(!roomIsThere(setup))
         #expect(setup.lists.count == 1)
-        #expect(!model.failed)
+        #expect(model.whyNot == nil)
         #expect(!setup.transport.opened.flatMap(\.sent).contains { $0.hasPrefix("[\"EVENT\"") })
         await tearDown(setup)
     }

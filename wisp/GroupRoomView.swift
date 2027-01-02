@@ -1,10 +1,28 @@
 import SwiftUI
 
+/// An open room. Another one in its place starts with an empty box.
+struct GroupRoomDestination: View {
+    let keypair: Keypair
+    let room: GroupRoom
+    let repository: GroupRepository
+    var pool: GroupRelayPool = .shared
+
+    var body: some View {
+        GroupRoomView(viewModel: GroupRoomViewModel(keypair: keypair, relayUrl: room.relayUrl, groupId: room.groupId,
+                                                    repository: repository, pool: pool))
+            .id(room.id)
+    }
+}
+
 struct GroupRoomView: View {
-    @Bindable var viewModel: GroupRoomViewModel
+    /// The first one it gets, for as long as the room is open: it holds the unsent text and the
+    /// chosen reply, and each redraw of the screen behind passes a new one.
+    @State private var viewModel: GroupRoomViewModel
     @State private var showDetail = false
     @State private var prompts = GroupModerationPrompts()
     @Environment(\.dismiss) private var dismiss
+
+    init(viewModel: GroupRoomViewModel) { _viewModel = State(initialValue: viewModel) }
 
     var body: some View {
         VStack(spacing: 0) {

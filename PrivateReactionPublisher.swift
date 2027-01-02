@@ -1,10 +1,8 @@
 import Foundation
 
 /// Build + send a private reaction to a gift-wrapped (private) reply.
-/// Mirrors `PrivateReplyPublisher` but for kind-7 rumors: the reaction
-/// fans out to every conversation participant (target author + every
-/// p-tag on the target) plus a self-copy, so all participants on the
-/// encrypted chain see consistent reaction counts.
+/// Like the reply itself, it goes to one other person and to the own inbox. The reply's `p` tags
+/// also name people from the public post it answers. They have no part in it and get nothing.
 ///
 /// The rumor carries a `["k", "1"]` tag to distinguish reactions to a
 /// kind-1 private reply from DM reactions (which use `["k", "14"]`).
@@ -13,11 +11,10 @@ import Foundation
 @MainActor
 enum PrivateReactionPublisher {
     enum SendError: Swift.Error {
-        case noRecipientRelays
-        case noOwnRelays
-        case wrapFailed(Swift.Error)
-        case publishFailed
-        case alreadyReacted
+        /// The other person's relays didn't accept it. The reaction is off the reply again.
+        case notDelivered
+        /// The member has this reaction on the reply already.
+        case alreadyThere
     }
 
     /// Send a reaction. Inserts an optimistic count entry locally so the
@@ -28,25 +25,12 @@ enum PrivateReactionPublisher {
     static func react(
         target: NostrEvent,
         keypair: Keypair,
-        picked: PickedEmoji
+        picked: PickedEmoji,
+        logins: RelayLogins = .shared
     ) async throws -> NostrEvent {
-        let ownRelays = RelaySettingsRepository.shared.dmRelays
-        guard !ownRelays.isEmpty else { throw SendError.noOwnRelays }
+        guard let other = await otherPerson(target, for: keypair.pubkey) else { throw SendError.notDelivered }
 
-        // 1. Participant set: target author + every p-tag, minus self.
-        var participants: [String] = []
-        var seen = Set<String>()
-        seen.insert(keypair.pubkey)
-        if target.pubkey != keypair.pubkey, seen.insert(target.pubkey).inserted {
-            participants.append(target.pubkey)
-        }
-        for tag in target.tags where tag.count >= 2 && tag[0] == "p" {
-            if seen.insert(tag[1]).inserted {
-                participants.append(tag[1])
-            }
-        }
-
-        // 2. Build rumor with stable tag order. `k=1` distinguishes from DM
+        // 1. Build rumor with stable tag order. `k=1` distinguishes from DM
         //    reactions (`k=14`). Custom emoji adds NIP-30 tag.
         let rumorCreatedAt = NostrClock.now()
         var tags: [[String]] = []
@@ -66,65 +50,39 @@ enum PrivateReactionPublisher {
             createdAt: rumorCreatedAt
         )
 
-        // 3. Optimistic local apply BEFORE publish. The triple-key dedup
-        //    (eventId|reactor|emoji) inside EngagementRepository handles the
-        //    self-wrap echo and the participant-fan-out echoes — all wraps
-        //    decrypt to the same rumor with the same reactor/emoji.
-        EngagementRepository.shared.applyOptimisticReaction(
+        // 2. Optimistic local apply BEFORE publish. The triple-key dedup (eventId|reactor|emoji)
+        //    in EngagementRepository also handles the own copy coming back.
+        let isNew = EngagementRepository.shared.applyOptimisticReaction(
             eventId: target.id,
             pubkey: keypair.pubkey,
             emoji: picked.content,
             customEmojiUrl: customEmojiUrl
         )
-        PrivateInteractionStore.shared.markPrivate(rumor.id)
+        // Not a second time: taking it off when that fails would undo the first one.
+        guard isNew else { throw SendError.alreadyThere }
 
-        // 4. Wrap once per recipient + self. Each wrap targets one pubkey
-        //    on the outer envelope but carries the same rumor.
-        var allWraps: [(wrap: NostrEvent, targets: [String])] = []
-        do {
-            for recipient in participants {
-                let relays = await PeerRelayResolver.resolveDmTargets(pubkey: recipient)
-                guard !relays.isEmpty else { continue }
-                let wrap = try await Nip17.wrapRumorWithSigner(
-                    keypair: keypair,
-                    recipientPubkey: recipient,
-                    rumor: rumor
-                )
-                allWraps.append((wrap, relays))
-                _ = DmRepository.shared.markGiftWrapSeen(wrap.id)
-            }
-            let selfWrap = try await Nip17.wrapRumorWithSigner(
-                keypair: keypair,
-                recipientPubkey: keypair.pubkey,
-                rumor: rumor
+        // 3. The other person's copy. One of their relays must accept it.
+        let addresses = await PrivateDelivery.addresses(of: [other])
+        var isDelivered = false
+        if addresses.relays[other]?.isEmpty != true, let wrap = try? await Nip17.wrapRumorWithSigner(
+            keypair: keypair, recipientPubkey: other, rumor: rumor
+        ) {
+            _ = DmRepository.shared.markGiftWrapSeen(wrap.id)
+            isDelivered = await !PrivateDelivery.deliver([other: wrap], to: addresses, from: keypair.pubkey).isEmpty
+        }
+        guard isDelivered else {
+            EngagementRepository.shared.revertOptimisticReaction(
+                eventId: target.id, pubkey: keypair.pubkey, emoji: picked.content
             )
-            allWraps.append((selfWrap, ownRelays))
-            _ = DmRepository.shared.markGiftWrapSeen(selfWrap.id)
-        } catch {
-            // Reverting the optimistic apply isn't quite right here — the
-            // triple-key dedup means a future relay-delivered inbound copy
-            // (e.g., from a different client we sent earlier) would be
-            // dropped because we already counted. Trade-off: occasional
-            // ghost reaction on send failure beats double-counts on success.
-            throw SendError.wrapFailed(error)
+            throw SendError.notDelivered
         }
+        // So the member can take it back.
+        EngagementRepository.shared.updateReactionEventId(
+            eventId: target.id, pubkey: keypair.pubkey, emoji: picked.content, reactionEventId: rumor.id
+        )
+        PrivateInteractionStore.shared.markPrivate(rumor.id, for: keypair.pubkey)
 
-        // 5. Publish in parallel.
-        var anyAccepted = false
-        await withTaskGroup(of: Bool.self) { group in
-            for entry in allWraps {
-                group.addTask {
-                    let accepted = await RelayPool.publish(
-                        event: entry.wrap, to: entry.targets, timeout: 8, account: .sender(keypair.pubkey)
-                    )
-                    return !accepted.isEmpty
-                }
-            }
-            for await ok in group { if ok { anyAccepted = true } }
-        }
-        guard anyAccepted else { throw SendError.publishFailed }
-
-        // 6. Materialize the synthetic kind-7 NostrEvent the router would
+        // 4. Materialize the synthetic kind-7 NostrEvent the router would
         //    produce on echo. EventPersistQueue writes it to disk so cold
         //    starts see the reaction without waiting for the kind-1059
         //    subscription.
@@ -139,6 +97,46 @@ enum PrivateReactionPublisher {
         )
         await EventPersistQueue.shared.enqueue(synthetic)
         EmojiRepository.shared.recordUse(picked.frequencyKey)
+
+        // 5. The own copy last, for the member's other devices. The reaction counts without it.
+        let ownRelays = await PeerRelayResolver.ownMessageRelays(of: keypair.pubkey, isActive: logins.isActive(keypair.pubkey))
+        if other != keypair.pubkey, !ownRelays.isEmpty, let own = try? await Nip17.wrapRumorWithSigner(
+            keypair: keypair, recipientPubkey: keypair.pubkey, rumor: rumor
+        ) {
+            _ = DmRepository.shared.markGiftWrapSeen(own.id)
+            _ = await PrivateDelivery.send(
+                [PrivateDelivery.Copy(recipient: keypair.pubkey, wrap: own, relays: ownRelays)], from: keypair.pubkey
+            )
+        }
         return synthetic
+    }
+
+    /// The author of the reply. On the member's own reply, the person it answered. If that is
+    /// the member too, the answered reply went to someone, and so on back. `nil` when a step isn't
+    /// certain. `me` only for a reply that went to nobody else: an answer to the own public post.
+    static func otherPerson(_ reply: NostrEvent, for me: String) async -> String? {
+        var reply = reply, seen: Set<String> = []
+        while reply.pubkey == me {
+            guard seen.insert(reply.id).inserted, let answered = answeredPost(of: reply) else { return nil }
+            guard answered.author == me else { return answered.author }
+            guard let post = await EventStore.shared.eventsByIds([answered.id]).first, post.pubkey == me else { return nil }
+            guard await PrivateInteractionStore.shared.isPrivate(post.id) else { return me }
+            reply = post
+        }
+        return reply.pubkey
+    }
+
+    /// The post a private reply answers, and who wrote it.
+    private static func answeredPost(of reply: NostrEvent) -> (id: String, author: String)? {
+        let answered: (id: String, author: String)?
+        // A comment is saved as kind 1 too, so its tags tell. The author comes with the answered
+        // post's id. `p` tags don't say who is who.
+        if reply.tags.contains(where: { ["E", "A", "I"].contains($0.first) }) {
+            answered = reply.tags.first { $0.count >= 4 && $0[0] == "e" }.map { ($0[1], $0[3]) }
+        } else {
+            let id = Nip10.replyTarget(of: reply)
+            answered = reply.tags.first { $0.count >= 5 && $0[0] == "e" && $0[1] == id }.map { ($0[1], $0[4]) }
+        }
+        return answered.flatMap { $0.id.isEmpty || $0.author.isEmpty ? nil : $0 }
     }
 }

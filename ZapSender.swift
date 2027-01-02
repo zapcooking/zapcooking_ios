@@ -8,6 +8,8 @@ enum ZapSender {
 
     enum Failure: Error, LocalizedError {
         case noLightningAddress
+        /// Their profile isn't on this phone, or only one that was saved without a check.
+        case profileNotLoaded
         case lnurlUnreachable
         case nostrZapsNotSupported
         case amountOutOfRange(minSats: Int64, maxSats: Int64)
@@ -19,6 +21,7 @@ enum ZapSender {
         var errorDescription: String? {
             switch self {
             case .noLightningAddress: "Recipient has no lightning address"
+            case .profileNotLoaded: "We couldn't load this person's Lightning address, so you can't zap them right now. Check your connection and try again."
             case .lnurlUnreachable: "Could not reach lightning provider"
             case .nostrZapsNotSupported: "Recipient does not support nostr zaps"
             case .amountOutOfRange(let min, let max): "Amount out of range (\(min)–\(max) sats)"
@@ -28,6 +31,14 @@ enum ZapSender {
             case .payFailed(let reason): "Payment failed: \(reason)"
             }
         }
+    }
+
+    /// Where a zap to `pubkey` goes: the address the caller has, or the one in their checked profile.
+    static func address(_ known: String?, of pubkey: String) -> Result<String, Failure> {
+        if let known, known.contains("@") { return .success(known) }
+        guard let profile = ProfileRepository.shared.get(pubkey) else { return .failure(.profileNotLoaded) }
+        guard let address = profile.lud16, address.contains("@") else { return .failure(.noLightningAddress) }
+        return .success(address)
     }
 
     /// Send a zap from `keypair` to `recipientPubkey`, optionally tagging an event id.
@@ -44,10 +55,19 @@ enum ZapSender {
         relayHints: [String] = [],
         extraTags: [[String]] = [],
         isAnonymous: Bool = false,
-        isPrivate: Bool = false
+        isPrivate: Bool = false,
+        logins: RelayLogins = .shared
     ) async -> Result<Void, Failure> {
-        guard let lud16 = recipientLud16, lud16.contains("@") else {
-            return .failure(.noLightningAddress)
+        // A zap on a private reply is private whatever the caller asked for.
+        var onPrivatePost = false
+        if let eventId { onPrivatePost = await PrivateInteractionStore.shared.isPrivate(eventId) }
+        let isPrivate = isPrivate || onPrivatePost
+        let isAnonymous = isAnonymous || isPrivate
+
+        let lud16: String
+        switch address(recipientLud16, of: recipientPubkey) {
+        case .success(let address): lud16 = address
+        case .failure(let failure): return .failure(failure)
         }
         guard (1...Bolt11.maxSats).contains(amountSats) else {
             return .failure(.amountOutOfRange(minSats: 1, maxSats: Bolt11.maxSats))
@@ -85,14 +105,12 @@ enum ZapSender {
             // but never refuse to send when they're empty — DIP-03's sender
             // anonymity property holds even when the receipt lands on public
             // relays (the outer kind-9734 author is the ephemeral pubkey, the
-            // inner kind-9733 is encrypted to the recipient). Fall back to
-            // recipient's NIP-65 inbox + user's own write relays + scoreboard
-            // — matches PrivateReplyPublisher.
-            var recipientDm = await PeerRelayResolver.resolveDmTargets(pubkey: recipientPubkey)
-            if recipientDm.isEmpty {
-                recipientDm = await RelayListRepository.shared.getReadRelays(recipientPubkey)
-            }
-            var ownDm = RelaySettingsRepository.shared.dmRelays
+            // inner kind-9733 is encrypted to the recipient). For the recipient
+            // that's where they read, and never where they only write: nobody
+            // looks there for it. For the sender, their own write relays +
+            // scoreboard — matches PrivateReplyPublisher.
+            let recipientDm = await PeerRelayResolver.resolveDmTargets(pubkey: recipientPubkey)
+            var ownDm = await PeerRelayResolver.ownMessageRelays(of: keypair.pubkey, isActive: logins.isActive(keypair.pubkey))
             if ownDm.isEmpty {
                 ownDm = await RelayListRepository.shared.getWriteRelays(keypair.pubkey)
                 if let board = RelayScoreBoard.load(pubkey: keypair.pubkey) {

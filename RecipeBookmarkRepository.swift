@@ -137,11 +137,11 @@ final class RecipeBookmarkRepository {
         var confirmed: Bool
     }
 
-    static let shared = RecipeBookmarkRepository(env: .production)
+    static let shared = RecipeBookmarkRepository(env: .production, kept: .shared)
 
     /// The account every list below belongs to; nil when signed out.
     private(set) var owner: String?
-    private(set) var lists: [CookbookList] = []
+    private(set) var lists: [CookbookList] = [] { didSet { shareWhatIsKept() } }
     private(set) var bookmarkedCoordinates: Set<String> = []
     private var loadingAuthors: Set<String> = []
     var isLoading: Bool { owner.map(loadingAuthors.contains) ?? false }
@@ -153,7 +153,7 @@ final class RecipeBookmarkRepository {
     private(set) var hasLoaded = false
     /// The last load got enough answers to say what isn't there. ``hasLoaded`` is
     /// also true when no relay answered.
-    private(set) var loadConfirmed = false
+    private(set) var loadConfirmed = false { didSet { if loadConfirmed != oldValue { shareWhatIsKept() } } }
     private(set) var lastWriteError: String?
 
     private let env: Environment
@@ -176,8 +176,16 @@ final class RecipeBookmarkRepository {
     var isWriting: Bool { owner.map(writingAuthors.contains) ?? false }
     private var writingAuthors: Set<String> = []
 
-    init(env: Environment) {
+    init(env: Environment, kept: KeptPosts? = nil) {
         self.env = env
+        self.kept = kept
+    }
+
+    /// Saved recipes are stored on this phone wherever they came from. Nil in tests of something else.
+    @ObservationIgnored private let kept: KeptPosts?
+
+    private func shareWhatIsKept() {
+        kept?.setRecipes(Set(lists.flatMap(\.coordinates)), known: !lists.isEmpty || loadConfirmed)
     }
 
     // MARK: - Pure planners (Android companion; the hermetic gate)

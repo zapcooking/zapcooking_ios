@@ -7,7 +7,8 @@ import SwiftUI
 ///
 /// On `start()` we re-fetch the latest kind-0 from the indexer set + the user's
 /// write relays so the merge baseline matches what's on the network — not just
-/// what's in our local cache. Save merges the editable fields onto the existing
+/// what's in our local cache. Nothing is saved until that has worked: only a kind-0
+/// the user signed, or being sure that there is none, is a base to sign on. Save merges the editable fields onto the existing
 /// content JSON (preserving any keys this client doesn't model, e.g. `website`),
 /// keeps the existing tag list (so NIP-30 `:shortcode:` `emoji` tags carry over),
 /// signs a new kind-0, and republishes to the user's write relays plus the top
@@ -44,19 +45,40 @@ final class ProfileEditViewModel {
     /// sync) must refuse to publish without it — merging onto an empty
     /// baseline would ship a kind-0 holding only their field.
     private(set) var hasNetworkBaseline: Bool = false
+    /// It's certain that no kind-0 is published, so there's nothing to merge onto.
+    @ObservationIgnored private var hasNoProfile = false
+    /// What the form showed before any typing. A field that still has it takes the network's
+    /// value, also when that comes late.
+    @ObservationIgnored private var shown: [ReferenceWritableKeyPath<ProfileEditViewModel, String>: String] = [:]
 
     @ObservationIgnored private var existingTags: [[String]] = []
     @ObservationIgnored private var existingJson: [String: Any] = [:]
     @ObservationIgnored private var blossomServers: [String] = [BlossomServerList.defaultServer]
 
     private static let indexerRelays = RelayDefaults.indexers
+    static let notLoadedMessage =
+        "We couldn't load your current profile, so your changes weren't saved. Check your connection and try again."
+    static let supportEmail = "support@zap.cooking"
+    static let cantReplaceMessage =
+        "Your changes weren't saved. Your current profile is dated far in the future, so a new version can't replace it. "
+        + "Trying again won't help. Please email \(supportEmail)."
 
-    init(keypair: Keypair) {
+    @ObservationIgnored private let profile: OwnEventReader
+    @ObservationIgnored private let send: (_ event: NostrEvent, _ relays: [String]) async -> [String]
+
+    init(
+        keypair: Keypair, profile: OwnEventReader? = nil,
+        send: @escaping (NostrEvent, [String]) async -> [String] = { await RelayPool.publish(event: $0, to: $1, timeout: 10) }
+    ) {
         self.keypair = keypair
+        self.profile = profile ?? OwnEventReader()
+        self.send = send
         // Seed the form from the cached profile so the sheet has something to show
         // before the network fetch lands. `start()` overwrites with the network
         // copy if it's newer.
-        if let cached = ProfileRepository.shared.get(keypair.pubkey) {
+        // One saved without a check comes without its Lightning address.
+        if let cached = ProfileRepository.shared.get(keypair.pubkey)
+            ?? ProfileRepository.shared.persistedProfile(for: keypair.pubkey) {
             applyProfile(cached)
         }
     }
@@ -65,16 +87,15 @@ final class ProfileEditViewModel {
         isLoading = true
         defer { isLoading = false }
 
-        async let kind0: [NostrEvent] = RelayPool.query(
-            relays: Self.indexerRelays,
-            filter: NostrFilter(kinds: [0], authors: [keypair.pubkey], limit: 5),
-            timeout: 8,
-            reconnectNow: true
-        )
         async let _ = refreshBlossomServers()
+        await loadBaseline()
+    }
 
-        let results = await kind0
-        if let best = results.filter({ $0.kind == 0 }).max(by: { $0.createdAt < $1.createdAt }) {
+    private func loadBaseline() async {
+        switch await profile.read(0, keypair.pubkey) {
+        case .failed: break
+        case .none: hasNoProfile = true
+        case .found(let best):
             hasNetworkBaseline = true
             existingTags = best.tags
             if let data = best.content.data(using: .utf8),
@@ -95,13 +116,20 @@ final class ProfileEditViewModel {
     }
 
     private func applyProfile(_ p: ProfileData) {
-        displayName = p.displayName ?? ""
-        name = p.name ?? ""
-        about = p.about ?? ""
-        picture = p.picture ?? ""
-        banner = p.banner ?? ""
-        nip05 = p.nip05 ?? ""
-        lud16 = p.lud16 ?? ""
+        fill(\.displayName, p.displayName)
+        fill(\.name, p.name)
+        fill(\.about, p.about)
+        fill(\.picture, p.picture)
+        fill(\.banner, p.banner)
+        fill(\.nip05, p.nip05)
+        fill(\.lud16, p.lud16)
+    }
+
+    /// Keeps what the user typed meanwhile.
+    private func fill(_ field: ReferenceWritableKeyPath<ProfileEditViewModel, String>, _ value: String?) {
+        guard self[keyPath: field] == shown[field, default: ""] else { return }
+        self[keyPath: field] = value ?? ""
+        shown[field] = value ?? ""
     }
 
     // MARK: - Image pickers
@@ -167,6 +195,13 @@ final class ProfileEditViewModel {
         isSaving = true
         defer { isSaving = false }
 
+        lastError = nil
+        if !hasNetworkBaseline, !hasNoProfile { await loadBaseline() }
+        guard hasNetworkBaseline || hasNoProfile else {
+            lastError = Self.notLoadedMessage
+            return nil
+        }
+
         var merged = existingJson
         applyField(&merged, key: "display_name", value: displayName)
         applyField(&merged, key: "name", value: name)
@@ -189,6 +224,10 @@ final class ProfileEditViewModel {
             tags.append(clientTag)
         }
 
+        guard let createdAt = CheckedEvents.date(after: ProfileRepository.shared.storedCreatedAt(keypair.pubkey)) else {
+            lastError = Self.cantReplaceMessage
+            return nil
+        }
         let event: NostrEvent
         do {
             // Dated after the profile it edits: one restored by Data Recovery
@@ -199,7 +238,7 @@ final class ProfileEditViewModel {
                 kind: 0,
                 tags: tags,
                 content: content,
-                createdAt: max(NostrClock.now(), ProfileRepository.shared.storedCreatedAt(keypair.pubkey) + 1)
+                createdAt: createdAt
             )
         } catch {
             lastError = "Signing failed: \(error.localizedDescription)"
@@ -212,7 +251,7 @@ final class ProfileEditViewModel {
             return nil
         }
 
-        let succeeded = await RelayPool.publish(event: event, to: relays, timeout: 10)
+        let succeeded = await send(event, relays)
         guard !succeeded.isEmpty else {
             lastError = "Publish failed — no relay accepted the update."
             return nil

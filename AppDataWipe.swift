@@ -26,8 +26,11 @@ enum AppDataWipe {
         // 3. Empty the ObjectBox boxes. Both stores are actors; awaits serialise
         //    against any in-flight persists from the same isolation domain.
         await EventStore.shared.removeAll()
+        PantryPosts.shared.clear() // after the posts that depend on it
         await GroupStore.shared.removeAll()
         await DmStore.shared.removeAll()
+        // Not in stopLiveState: the accounts that stay need to know what they deleted.
+        DeletionTracker.shared.clear()
 
         await ExtendedNetworkRepository.shared.unbind()
         await SafetyFilter.shared.rebuildSnapshot()
@@ -67,7 +70,7 @@ enum AppDataWipe {
         EngagementRepository.shared.clear()
         PollTallyRepository.shared.clear()
         EmojiRepository.shared.clear()
-        DeletionTracker.shared.clear()
+        DeletionTracker.shared.stopChecks()
         QuoteGraph.shared.clear()
         NoteSourceTracker.shared.clear()
         LiveStreamRepository.shared.clear()

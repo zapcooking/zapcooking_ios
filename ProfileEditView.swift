@@ -31,6 +31,7 @@ struct ProfileEditView: View {
         // pulling the entire VStack wider than the viewport and
         // shifting every label / field leftward off-screen.
         GeometryReader { proxy in
+            ScrollViewReader { scroll in
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
                     bannerWithAvatar
@@ -47,9 +48,12 @@ struct ProfileEditView: View {
                     }
 
                     if let error = viewModel.lastError {
-                        Text(error)
+                        Text(Self.linked(error))
                             .font(.caption)
                             .foregroundStyle(.red)
+                            .textSelection(.enabled)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .id("error")
                     }
 
                     fields
@@ -57,6 +61,11 @@ struct ProfileEditView: View {
                 .padding(.horizontal, 16)
                 .padding(.bottom, 32)
                 .frame(width: proxy.size.width, alignment: .leading)
+            }
+            // It's above the fields, so it can be out of sight when Save is tapped.
+            .onChange(of: viewModel.lastError) { _, error in
+                if error != nil { withAnimation { scroll.scrollTo("error", anchor: .top) } }
+            }
             }
         }
         .background(Color.wispBackground.ignoresSafeArea())
@@ -85,6 +94,16 @@ struct ProfileEditView: View {
             }
         }
         .task { await viewModel.start() }
+    }
+
+    /// Makes our support address a link.
+    static func linked(_ text: String) -> AttributedString {
+        var out = AttributedString(text)
+        if let address = out.range(of: ProfileEditViewModel.supportEmail) {
+            out[address].link = URL(string: "mailto:" + ProfileEditViewModel.supportEmail)
+            out[address].underlineStyle = .single
+        }
+        return out
     }
 
     // MARK: - Banner + avatar

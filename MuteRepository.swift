@@ -16,7 +16,27 @@ final class MuteRepository {
     private(set) var mutedWords: Set<String> = []
     private(set) var blockedPubkeys: Set<String> = []
     private(set) var mutedThreads: Set<String> = []
+    /// The date of the published list the entries here come from. 0 when it isn't known to be a
+    /// checked one (`CheckedMark`): nothing is published then.
     private(set) var lastUpdatedAt: Int = 0
+
+    /// Entries the published list may not have. They stay when a list arrives from a relay:
+    /// losing a block is worse than one entry too many.
+    @ObservationIgnored private var unpublished = Unpublished()
+    /// It's certain that this account has no published list.
+    @ObservationIgnored private var hasNoList = false
+    @ObservationIgnored private var learning: Task<Void, Never>?
+
+    private struct Unpublished: Codable, Equatable {
+        var added: Nip51Mute.Lists = .empty
+        var removed: Nip51Mute.Lists = .empty
+        /// The user changed something that isn't published yet. Entries only carried over from
+        /// an older version wait for the next change.
+        var changed = false
+        /// Compared with the list the account has published for certain, so what's left here
+        /// really isn't in it.
+        var compared = false
+    }
 
     @ObservationIgnored private var binding = false
     @ObservationIgnored private var activePrivkey32: Data?
@@ -25,9 +45,16 @@ final class MuteRepository {
     @ObservationIgnored private var syncListener: Task<Void, Never>?
 
     private let requests: AccountRequests
+    private let list: OwnEventReader
+    private let send: (_ event: NostrEvent, _ relays: [String]) async -> Void
 
-    init(requests: AccountRequests? = nil) {
+    init(
+        requests: AccountRequests? = nil, list: OwnEventReader? = nil,
+        send: @escaping (NostrEvent, [String]) async -> Void = { _ = await RelayPool.publish(event: $0, to: $1, timeout: 6) }
+    ) {
         self.requests = requests ?? AccountRequests()
+        self.list = list ?? OwnEventReader()
+        self.send = send
     }
 
     // MARK: - Lifecycle
@@ -47,7 +74,20 @@ final class MuteRepository {
         // that come off the wire from relays.
         blockedPubkeys = Set((d.stringArray(forKey: Self.pubkeysKey(pk)) ?? []).map { $0.lowercased() })
         mutedThreads = Set(d.stringArray(forKey: Self.threadsKey(pk)) ?? [])
-        lastUpdatedAt = d.integer(forKey: Self.updatedAtKey(pk))
+        lastUpdatedAt = CheckedMark.date(Nip51Mute.kindMuteList, pk, saved: d.integer(forKey: Self.updatedAtKey(pk)))
+        hasNoList = false
+        if let data = d.data(forKey: Self.unpublishedKey(pk)),
+           let saved = try? JSONDecoder().decode(Unpublished.self, from: data) {
+            unpublished = saved
+        } else {
+            unpublished = Unpublished()
+            // Saved by a version that didn't check the list: keep all of it.
+            if lastUpdatedAt == 0, !(mutedWords.isEmpty && blockedPubkeys.isEmpty && mutedThreads.isEmpty) {
+                for key in [Self.wordsKey(pk), Self.pubkeysKey(pk), Self.threadsKey(pk)] { CheckedMark.keepOld(key) }
+                unpublished.added = Nip51Mute.Lists(pubkeys: blockedPubkeys, words: mutedWords, threads: mutedThreads)
+                saveUnpublished(pk)
+            }
+        }
 
         // Install a synchronous SafetyFilter snapshot from the local mute
         // state so any view model that opens before `MainView`'s async
@@ -88,9 +128,13 @@ final class MuteRepository {
         blockedPubkeys = []
         mutedThreads = []
         lastUpdatedAt = 0
+        unpublished = Unpublished()
+        hasNoList = false
     }
 
     private func unbindSync() {
+        learning?.cancel()
+        learning = nil
         syncListener?.cancel()
         syncListener = nil
         syncSubscription?.cancel()
@@ -103,13 +147,13 @@ final class MuteRepository {
         let normalized = word.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
         guard !normalized.isEmpty, !mutedWords.contains(normalized) else { return }
         mutedWords.insert(normalized)
-        commitChange()
+        commitChange(added: .init(words: [normalized]))
     }
 
     func removeMutedWord(_ word: String) {
         let normalized = word.lowercased()
         guard mutedWords.remove(normalized) != nil else { return }
-        commitChange()
+        commitChange(removed: .init(words: [normalized]))
     }
 
     /// Guideline 1.2: "Blocking should also notify the developer." Every
@@ -125,7 +169,7 @@ final class MuteRepository {
         let normalized = pubkey.lowercased()
         guard !normalized.isEmpty, !blockedPubkeys.contains(normalized) else { return }
         blockedPubkeys.insert(normalized)
-        commitChange()
+        commitChange(added: .init(pubkeys: [normalized]))
         // Grouped notification rows (`user replied`, multi-actor reactions)
         // need a regroup, not just a filter.
         NotificationRepository.shared.purgeAuthor(normalized)
@@ -148,18 +192,18 @@ final class MuteRepository {
     func unblockUser(_ pubkey: String) {
         let normalized = pubkey.lowercased()
         guard blockedPubkeys.remove(normalized) != nil else { return }
-        commitChange()
+        commitChange(removed: .init(pubkeys: [normalized]))
     }
 
     func muteThread(_ rootEventId: String) {
         guard !rootEventId.isEmpty, !mutedThreads.contains(rootEventId) else { return }
         mutedThreads.insert(rootEventId)
-        commitChange()
+        commitChange(added: .init(threads: [rootEventId]))
     }
 
     func unmuteThread(_ rootEventId: String) {
         guard mutedThreads.remove(rootEventId) != nil else { return }
-        commitChange()
+        commitChange(removed: .init(threads: [rootEventId]))
     }
 
     func containsMutedWord(_ content: String) -> Bool {
@@ -200,24 +244,20 @@ final class MuteRepository {
 
     /// Build a fresh kind:10000 event reflecting the current state and publish to the user's
     /// write relays. Self-encrypted via NIP-44; tags are empty so other clients see only an
-    /// opaque blob.
+    /// opaque blob. Only builds on a checked list, or on being sure that there is none; until
+    /// then the change works on this phone and waits.
     func republish() async {
-        // Prefer the bound keypair so remote-signer accounts can publish too;
-        // synthesize a local keypair from the cached privkey32 for older
-        // callers that don't yet hand us the keypair at bind time.
-        guard let pk = activePubkey else { return }
-        let signKeypair: Keypair
-        if let kp = activeKeypair, kp.pubkey == pk {
-            signKeypair = kp
-        } else if let priv = activePrivkey32 {
-            signKeypair = Keypair(privkey: Hex.encode(priv), pubkey: pk)
-        } else {
+        guard lastUpdatedAt > 0 || hasNoList else {
+            learnList()
             return
         }
+        guard let pk = activePubkey, let signKeypair else { return }
         let words = mutedWords
         let pubkeys = blockedPubkeys
         let threads = mutedThreads
-        let createdAt = max(NostrClock.now(), lastUpdatedAt + 1)
+        let publishing = unpublished
+        let base = lastUpdatedAt
+        guard let createdAt = CheckedEvents.date(after: base) else { return }
         do {
             let event = try await Nip51Mute.buildSignedMuteEvent(
                 keypair: signKeypair,
@@ -226,11 +266,21 @@ final class MuteRepository {
                 mutedThreads: threads,
                 createdAt: createdAt
             )
+            guard activePubkey == pk else { return }
+            // The list changed while signing: build on the new one.
+            guard lastUpdatedAt == base else {
+                if unpublished.changed { await republish() }
+                return
+            }
             lastUpdatedAt = createdAt
-            UserDefaults.standard.set(createdAt, forKey: Self.updatedAtKey(pk))
+            saveDate(pk)
+            if unpublished == publishing {
+                unpublished = Unpublished()
+                saveUnpublished(pk)
+            }
             let writeRelays = await RelayListRepository.shared.getWriteRelays(pk)
             let relays = writeRelays.isEmpty ? Self.fallbackRelays : writeRelays
-            _ = await RelayPool.publish(event: event, to: relays, timeout: 6)
+            await send(event, relays)
         } catch {
             // Encryption / signing failure: keep the local state so the user isn't left without
             // their list. Next mutation will re-attempt.
@@ -263,34 +313,93 @@ final class MuteRepository {
                 let filter = NostrFilter(kinds: [Nip51Mute.kindMuteList], authors: [pubkey], limit: 5)
                 // Quick hydration first.
                 let initial = await requests.query(relays, filter, 6)
-                for event in initial {
-                    await self?.merge(event: event, keypair: keypair)
+                if let newest = CheckedEvents.newest(initial, kind: Nip51Mute.kindMuteList, by: pubkey) {
+                    await self?.merge(event: newest, keypair: keypair, certain: false)
                 }
                 // Another account can be active by now, with a request under the same id.
                 guard let self, self.activePubkey == pubkey, requests.isActive(pubkey) else { return }
+                if self.needsPublishedList {
+                    // This also publishes what is still waiting.
+                    self.learnList(atStart: true)
+                } else if self.unpublished.changed {
+                    await self.republish()
+                }
+                guard self.activePubkey == pubkey, requests.isActive(pubkey) else { return }
                 let sub = requests.subscribe(relays, filter, "mute-self-sync", true)
                 self.syncSubscription = sub
                 self.syncListener = Task { [weak self] in
                     for await (event, _) in sub.events {
-                        await self?.merge(event: event, keypair: keypair)
+                        await self?.merge(event: event, keypair: keypair, certain: false)
                     }
                 }
             }
         }
     }
 
-    /// Apply an inbound kind:10000 if it's newer than our local state. Merges decrypted
+    /// The bound keypair, so remote-signer accounts can publish too, or one made from the
+    /// cached privkey32 for older callers that don't hand us the keypair at bind time.
+    private var signKeypair: Keypair? {
+        if let activeKeypair, activeKeypair.pubkey == activePubkey { return activeKeypair }
+        guard let activePubkey, let activePrivkey32 else { return nil }
+        return Keypair(privkey: Hex.encode(activePrivkey32), pubkey: activePubkey)
+    }
+
+    /// The list here was saved without a check, or entries wait that weren't compared with the
+    /// published one.
+    private var needsPublishedList: Bool {
+        guard let pk = activePubkey else { return false }
+        if lastUpdatedAt == 0, UserDefaults.standard.integer(forKey: Self.updatedAtKey(pk)) > 0 { return true }
+        return !unpublished.compared && (unpublished.changed || unpublished.added != .empty || unpublished.removed != .empty)
+    }
+
+    /// Reads the published list, then publishes what waits for it. If that fails, it's tried again
+    /// with the next change and at the next start.
+    private func learnList(atStart: Bool = false) {
+        guard learning == nil, let pk = activePubkey, let keypair = signKeypair, Signer.canSign(keypair) else { return }
+        let kind = Nip51Mute.kindMuteList
+        let saved = atStart && lastUpdatedAt == 0 ? [kind: UserDefaults.standard.integer(forKey: Self.updatedAtKey(pk))] : [:]
+        learning = RelayRequest.$account.withValue(pk) {
+            Task { [weak self, list] in
+                let answer = await list.read([kind], pk, saved: saved)[kind] ?? .failed
+                guard let self, !Task.isCancelled, self.activePubkey == pk else { return }
+                self.learning = nil
+                switch answer {
+                case .found(let event): await self.merge(event: event, keypair: keypair, certain: true)
+                case .none: self.hasNoList = true
+                case .failed:
+                    // A waiting change decides like any other edit, or it could wait for ever.
+                    if !saved.isEmpty, self.unpublished.changed { return self.learnList() }
+                }
+                guard self.activePubkey == pk, self.unpublished.changed,
+                      self.lastUpdatedAt > 0 || self.hasNoList else { return }
+                await self.republish()
+            }
+        }
+    }
+
+    /// Apply an inbound kind:10000 if the account signed it and it's newer than our local state. Merges decrypted
     /// private body with any public tags (some clients still publish public ["p", x]).
-    func merge(event: NostrEvent, keypair: Keypair) async {
+    ///
+    /// `certain` when it comes from `OwnEventReader`. Only that list may replace an unchecked one
+    /// with an older one, and only that one tells which waiting entries are published already: a
+    /// quick read can bring an old list. It's also compared when this phone has it by now.
+    func merge(event: NostrEvent, keypair: Keypair, certain: Bool) async {
+        func isWanted() -> Bool {
+            certain ? event.createdAt >= max(lastUpdatedAt, 1) : event.createdAt > lastUpdatedAt
+        }
         guard event.kind == Nip51Mute.kindMuteList,
-              event.pubkey == activePubkey,
-              event.createdAt > lastUpdatedAt else { return }
+              event.pubkey == activePubkey, isWanted(),
+              certain || CheckedMark.quickReadMayUse(
+                  event, saved: UserDefaults.standard.integer(forKey: Self.updatedAtKey(event.pubkey))
+              ),
+              event.hasValidSignature() else { return }
         // The decrypt below can await a remote signer for seconds; `bind` may
         // swap accounts underneath it. Re-check after the await so an
         // old-account list never lands in the new account's state.
         let requestPubkey = activePubkey
 
-        let parsed: Nip51Mute.Lists
+        var parsed: Nip51Mute.Lists
+        var isWhole = true
         do {
             parsed = try await Nip51Mute.decryptAndParse(event: event, keypair: keypair)
         } catch {
@@ -300,13 +409,22 @@ final class MuteRepository {
             // local state; a later sync event retries.
             if keypair.isRemote { return }
             parsed = Nip51Mute.parsePublicTags(event: event)
+            isWhole = false
         }
+        parsed.pubkeys = Set(parsed.pubkeys.map { $0.lowercased() })
         // Re-check after the (possibly slow, remote) decrypt: a newer event,
         // a local edit, or an account switch may have landed meanwhile.
-        guard event.pubkey == requestPubkey, requestPubkey == activePubkey,
-              event.createdAt > lastUpdatedAt else { return }
+        guard let pk = requestPubkey, pk == activePubkey, isWanted() else { return }
 
-        await apply(parsed, updatedAt: event.createdAt)
+        if certain, isWhole {
+            // Kept any longer, they would undo what the user changes on another device later.
+            unpublished.added = unpublished.added.subtracting(parsed)
+            unpublished.removed = unpublished.removed.subtracting(unpublished.removed.subtracting(parsed))
+            if unpublished.added == .empty, unpublished.removed == .empty { unpublished.changed = false }
+            unpublished.compared = true
+            saveUnpublished(pk)
+        }
+        await apply(parsed.union(unpublished.added).subtracting(unpublished.removed), updatedAt: event.createdAt)
     }
 
     /// Adopt a mute list that Lazarus data recovery just republished, so the
@@ -328,6 +446,9 @@ final class MuteRepository {
             parsed.words.formUnion(priv.words)
             parsed.threads.formUnion(priv.threads)
         }
+        // The user chose this version.
+        unpublished = Unpublished()
+        saveUnpublished(event.pubkey)
         await apply(parsed, updatedAt: event.createdAt)
     }
 
@@ -364,7 +485,7 @@ final class MuteRepository {
         d.set(Array(mutedWords), forKey: Self.wordsKey(pk))
         d.set(Array(blockedPubkeys), forKey: Self.pubkeysKey(pk))
         d.set(Array(mutedThreads), forKey: Self.threadsKey(pk))
-        d.set(lastUpdatedAt, forKey: Self.updatedAtKey(pk))
+        saveDate(pk)
         await SafetyFilter.shared.rebuildSnapshot()
     }
 
@@ -375,13 +496,28 @@ final class MuteRepository {
     static func threadsKey(_ pubkey: String) -> String { "muted_threads_\(pubkey)" }
     static func updatedAtKey(_ pubkey: String) -> String { "mute_list_updated_at_\(pubkey)" }
 
+    nonisolated static func unpublishedKey(_ pubkey: String) -> String { "mute_list_unpublished_\(pubkey)" }
+
+    private func saveDate(_ pubkey: String) {
+        UserDefaults.standard.set(lastUpdatedAt, forKey: Self.updatedAtKey(pubkey))
+        CheckedMark.set(Nip51Mute.kindMuteList, pubkey, date: lastUpdatedAt)
+    }
+
+    private func saveUnpublished(_ pubkey: String) {
+        UserDefaults.standard.set(try? JSONEncoder().encode(unpublished), forKey: Self.unpublishedKey(pubkey))
+    }
+
     static let fallbackRelays = RelayDefaults.fallbacks
 
     // MARK: - Private
 
-    private func commitChange() {
+    private func commitChange(added: Nip51Mute.Lists = .empty, removed: Nip51Mute.Lists = .empty) {
         if binding { return }
         guard let pk = activePubkey else { return }
+        unpublished.added = unpublished.added.subtracting(removed).union(added)
+        unpublished.removed = unpublished.removed.subtracting(added).union(removed)
+        unpublished.changed = true
+        saveUnpublished(pk)
         let d = UserDefaults.standard
         d.set(Array(mutedWords), forKey: Self.wordsKey(pk))
         d.set(Array(blockedPubkeys), forKey: Self.pubkeysKey(pk))

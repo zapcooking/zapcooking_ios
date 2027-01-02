@@ -118,10 +118,8 @@ struct ArticleVersionTests {
     }
 
     @MainActor @Test func theSavedVersionsAreFound() async {
-        let author = Hex.encode(Schnorr.randomPrivkey())
-        func saved(_ d: String, at createdAt: Int) -> NostrEvent {
-            article(Hex.encode(Schnorr.randomPrivkey()), at: createdAt, d: d, by: author)
-        }
+        let writer = TestSigner(), author = writer.pubkey
+        func saved(_ d: String, at createdAt: Int) -> NostrEvent { writer.event(30023, tags: [["d", d]], at: createdAt) }
         let (old, new) = (saved("soup", at: 100), saved("soup", at: 200))
         await EventStore.shared.persist([old, new, saved("stew", at: 300)])
         let found = await EventStore.shared.loadVersions(kind: 30023, author: author, dTag: "soup")

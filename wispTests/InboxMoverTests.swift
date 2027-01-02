@@ -26,12 +26,15 @@ struct InboxMoverTests {
         var refusesSaves: Set<String> = []
         var published: [(relay: String, event: NostrEvent)] = []
         var local: InboxMover.List?
+        var emptiedBefore = false
         var adopted: [NostrEvent] = []
         var usedHere: [String] = []
         var asked = 0
         var whileSigning: () -> Void = {}
         var onTest: () -> Void = {}
         var onRead: () -> Void = {}
+        /// Looks the general list up through the app's own reader, instead of using `writeRelays`.
+        var looksUpWriteRelays = false
         /// Times the list was asked for while another account was active.
         var foreignReads = 0
         private var time: TimeInterval = 0
@@ -55,6 +58,33 @@ struct InboxMoverTests {
 
         var lists: [(relay: String, event: NostrEvent)] { published.filter { $0.event.kind == 10050 } }
 
+        private(set) lazy var reader = RelayReader(
+            transport: RelayReadTransport(
+                subscribe: { [unowned self] _, relays, filters, sink in
+                    onRead()
+                    for relay in relays {
+                        switch mode(relay) {
+                        case .answers:
+                            // Newest first, and no more than asked for, as relays do.
+                            for filter in filters {
+                                let found = events.filter { ($0.0 == "*" || $0.0 == relay) && filter.kinds?.contains($0.1.kind) == true }
+                                    .map(\.1).sorted { $0.createdAt > $1.createdAt }
+                                for event in found.prefix(filter.limit ?? .max) { sink.onEvent(event, relay) }
+                            }
+                            sink.onEose(relay)
+                        case .refuses: sink.onClosed(relay, "error: try later")
+                        case .silent, .down: break
+                        }
+                    }
+                },
+                connected: { [unowned self] _ in
+                    Set(PlannerRelays.clean(RelayDefaults.defaults + RelayDefaults.indexers + ["wss://empty.example.com"]).filter { mode($0) != .down })
+                },
+                unsubscribe: { _ in }
+            ),
+            clock: PlannerClock(now: { [unowned self] in time }, sleep: { [unowned self] in time += $0 })
+        )
+
         lazy var mover = InboxMover(env: .init(
             isActive: { [unowned self] in active == $0 },
             canSign: { [unowned self] _ in canSign },
@@ -63,31 +93,13 @@ struct InboxMoverTests {
                 if active != pubkey { foreignReads += 1 }
                 return local
             },
-            writeRelays: { [unowned self] _ in writeRelays },
+            emptiedBefore: { [unowned self] _ in emptiedBefore },
+            writeRelays: { [unowned self] pubkey in
+                guard looksUpWriteRelays else { return writeRelays }
+                return await RelayListRepository(lookup: OwnEventReader(reader: reader, extra: { _ in [] })).lookUpWriteRelays(pubkey)
+            },
             listRelays: { _ in ["wss://relay.nos.social"] },
-            reader: RelayReader(
-                transport: RelayReadTransport(
-                    subscribe: { [unowned self] _, relays, _, sink in
-                        onRead()
-                        for relay in relays {
-                            switch mode(relay) {
-                            case .answers:
-                                for (on, event) in events where event.kind == 10050 && (on == "*" || on == relay) {
-                                    sink.onEvent(event, relay)
-                                }
-                                sink.onEose(relay)
-                            case .refuses: sink.onClosed(relay, "error: try later")
-                            case .silent, .down: break
-                            }
-                        }
-                    },
-                    connected: { [unowned self] _ in
-                        Set(PlannerRelays.clean(RelayDefaults.defaults + RelayDefaults.indexers).filter { mode($0) != .down })
-                    },
-                    unsubscribe: { _ in }
-                ),
-                clock: PlannerClock(now: { [unowned self] in time }, sleep: { [unowned self] in time += $0 })
-            ),
+            reader: reader,
             sign: { [unowned self] keypair, tags, content, createdAt in
                 asked += 1
                 if declines { throw refusal }
@@ -199,6 +211,128 @@ struct InboxMoverTests {
         await world.mover.check(world.me)
         await world.mover.moveNow(world.me)
         #expect(world.lists.isEmpty && world.adopted.isEmpty)
+    }
+
+    // MARK: - A list saved by a version that didn't check it
+
+    /// Its relays and date can't be trusted, so the genuine list decides.
+    @Test(arguments: [1_600_000_000, 1_700_000_100]) func uncheckedList_neverHidesTheGenuineOne(genuineDate: Int) async throws {
+        let world = try World()
+        try await world.has([relay(Self.closed)], at: genuineDate)
+        world.uses(Self.other)
+        await world.mover.check(world.me)
+        #expect(world.adopted.map(\.tags) == [[relay(Self.ours)]])
+    }
+
+    /// Nothing is published for certain.
+    @Test func uncheckedList_isNeverSigned() async throws {
+        let closed = try World()
+        closed.local = ([["alt", "saved"], relay(Self.closed)], 0)
+        await closed.mover.check(closed.me)
+        #expect(closed.adopted.map(\.tags) == [[relay(Self.ours)]])
+        #expect(closed.adopted.map(\.createdAt) == [1_800_000_000])
+
+        for saved in [[Self.other], [Self.other, Self.closed]] {
+            let others = try World()
+            others.local = (saved.map(relay), 0)
+            await others.mover.check(others.me)
+            await others.mover.moveNow(others.me)
+            #expect(others.lists.isEmpty && others.adopted.isEmpty)
+            #expect(others.mover.notice == .hidden)
+        }
+
+        let emptied = try World()
+        emptied.emptiedBefore = true
+        for _ in 0..<2 { await emptied.mover.check(emptied.me) }
+        await emptied.mover.moveNow(emptied.me)
+        #expect(emptied.lists.isEmpty && emptied.adopted.isEmpty)
+    }
+
+    @Test func emptiedBefore_survivesTheUpdate_untilACheckedListArrives() async throws {
+        let world = try World(), pubkey = world.me.pubkey
+        defer { forget(pubkey) }
+        UserDefaults.standard.set([String](), forKey: "relay_settings_dm_\(pubkey)")
+        UserDefaults.standard.set(1_700_000_000, forKey: "relay_settings_dm_ts_\(pubkey)")
+        for _ in 0..<2 {
+            let settings = RelaySettingsRepository()
+            settings.ensureLoaded(pubkey: pubkey)
+            #expect(settings.dmListWasEmptied(pubkey: pubkey))
+            #expect(settings.ownListSnapshot(kind: 10050, pubkey: pubkey) == nil)
+        }
+        let settings = RelaySettingsRepository()
+        settings.ensureLoaded(pubkey: pubkey)
+        settings.adoptDmList(try await world.has([relay(Self.other)]))
+        #expect(!settings.dmListWasEmptied(pubkey: pubkey))
+        #expect(settings.dmRelays == [Self.other])
+    }
+
+    @Test func aGeneralListThatCantBeRead_neverMeansNoInbox() async throws {
+        for mode in [Mode.silent, .refuses, .down] {
+            let world = try World()
+            world.looksUpWriteRelays = true
+            world.all = mode
+            await world.mover.check(world.me)
+            #expect(world.published.isEmpty)
+        }
+    }
+
+    @Test func aNewMemberWithoutAGeneralList_getsAnInbox() async throws {
+        let world = try World()
+        world.looksUpWriteRelays = true
+        await world.mover.check(world.me)
+        #expect(world.adopted.map(\.tags) == [[relay(Self.ours)]])
+    }
+
+    /// Only a bad one arrived, so nothing is signed.
+    @Test func onlyABadInboxList_isNeverTakenForNone() async throws {
+        let world = try World()
+        world.events.append(("*", NostrEvent(
+            id: String(repeating: "0", count: 64), pubkey: world.me.pubkey, kind: 10050, createdAt: 1_700_000_200,
+            tags: [relay("wss://bad.example.com")], content: "", sig: String(repeating: "0", count: 128)
+        )))
+        await world.mover.check(world.me)
+        await world.mover.moveNow(world.me)
+        #expect(world.lists.isEmpty && world.adopted.isEmpty)
+
+        try await world.has([relay(Self.closed)], at: 1_700_000_100)
+        await world.mover.check(world.me)
+        #expect(world.adopted.map(\.tags) == [[relay(Self.ours)]], "the genuine one behind it is found")
+    }
+
+    /// The genuine inbox list is on the built-in relays.
+    @Test func aBadGeneralList_doesntDecideWhereToLook() async throws {
+        let world = try World()
+        world.looksUpWriteRelays = true
+        world.events.append(("*", NostrEvent(
+            id: String(repeating: "0", count: 64), pubkey: world.me.pubkey, kind: 10002, createdAt: 1_700_000_200,
+            tags: [["r", "wss://empty.example.com"]], content: "", sig: String(repeating: "0", count: 128)
+        )))
+        for relay in RelayDefaults.defaults { world.modes[relay] = .silent }
+        await world.mover.check(world.me)
+        #expect(world.published.isEmpty)
+    }
+
+    @Test func aCheckedList_isntReadAgain_alsoAfterARestart() async throws {
+        let world = try World(), pubkey = world.me.pubkey
+        defer { forget(pubkey) }
+        let list = try await world.has([relay(Self.other)])
+        #expect(await RelaySettingsRepository().fetchLists(pubkey: pubkey, sync: false) { _, _ in [list] })
+        var reads = 0
+        world.onRead = { reads += 1 }
+        let restarted = RelaySettingsRepository()
+        restarted.ensureLoaded(pubkey: pubkey)
+        world.local = restarted.ownListSnapshot(kind: 10050, pubkey: pubkey)
+        await world.mover.check(world.me)
+        #expect(reads == 0)
+        #expect(world.published.isEmpty)
+    }
+
+    /// Nothing can come after the largest date, so nothing is signed over it.
+    @Test func aListWithTheLargestDate_isLeftAlone() async throws {
+        let world = try World()
+        try await world.has([relay(Self.closed)], at: .max)
+        await world.mover.check(world.me)
+        #expect(world.asked == 0 && world.lists.isEmpty)
     }
 
     @Test func watchOnly_isLeftAlone() async throws {
@@ -478,13 +612,18 @@ struct InboxMoverTests {
     private func keep(_ relays: [String], for pubkey: String) {
         UserDefaults.standard.set(relays, forKey: "relay_settings_dm_\(pubkey)")
         UserDefaults.standard.set(1_700_000_000, forKey: "relay_settings_dm_ts_\(pubkey)")
+        CheckedMark.set(10050, pubkey, date: 1_700_000_000)
     }
 
     private func forget(_ pubkey: String) {
         for key in ["general", "dm", "search", "blocked"] {
             UserDefaults.standard.removeObject(forKey: "relay_settings_\(key)_\(pubkey)")
             UserDefaults.standard.removeObject(forKey: "relay_settings_\(key)_ts_\(pubkey)")
+            UserDefaults.standard.removeObject(forKey: CheckedMark.oldKey("relay_settings_\(key)_\(pubkey)"))
         }
+        UserDefaults.standard.removeObject(forKey: "relay_settings_dm_emptied_\(pubkey)")
+        UserDefaults.standard.removeObject(forKey: "relaylist_\(pubkey)")
+        for kind in [10002, 10006, 10007, 10050] { CheckedMark.set(kind, pubkey, date: 0) }
     }
 
     /// The app has `here`, dated 100 seconds after the list the relays that answer have.
@@ -539,6 +678,7 @@ struct InboxMoverTests {
             keypair: world.me, kind: 10007, tags: [relay(Self.other)], content: "", createdAt: 1_600_000_000
         )
         UserDefaults.standard.set(1_700_000_000, forKey: "relay_settings_search_ts_\(pubkey)")
+        CheckedMark.set(10007, pubkey, date: 1_700_000_000)
         let third = RelaySettingsRepository()
         #expect(await third.fetchLists(pubkey: pubkey, sync: false) { _, _ in [search] })
         #expect(third.searchRelays.isEmpty)

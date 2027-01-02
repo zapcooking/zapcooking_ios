@@ -20,6 +20,7 @@ struct ListsHubView: View {
     @State private var renameInput = ""
     @State private var deleteTarget: DeleteTarget?
     @State private var refusal: ListEditRefusal?
+    @State private var isCreating = false
 
     private struct RenameTarget: Identifiable {
         let id = UUID()
@@ -65,15 +66,26 @@ struct ListsHubView: View {
             }
         }
         .listEditRefusalAlert($refusal)
+        .listOverruledAlert(selectedTab == .people ? peopleRepo.changes : noteRepo.changes)
+        .task {
+            async let people: Void = peopleRepo.sendWaiting(keypair: keypair)
+            async let notes: Void = noteRepo.sendWaiting(keypair: keypair)
+            _ = await (people, notes)
+        }
         .alert(createAlertTitle, isPresented: $showCreate) {
             TextField("List name", text: $newListName)
             Button("Cancel", role: .cancel) {}
             Button("Create") {
                 let trimmed = newListName.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !trimmed.isEmpty else { return }
-                switch selectedTab {
-                case .people: _ = peopleRepo.createList(name: trimmed, keypair: keypair)
-                case .notes: _ = noteRepo.createList(name: trimmed, keypair: keypair)
+                let tab = selectedTab
+                isCreating = true
+                Task {
+                    refusal = switch tab {
+                    case .people: await peopleRepo.createList(name: trimmed, keypair: keypair).refusal
+                    case .notes: await noteRepo.createList(name: trimmed, keypair: keypair).refusal
+                    }
+                    isCreating = false
                 }
             }
         } message: {
@@ -101,9 +113,11 @@ struct ListsHubView: View {
             Button("Cancel", role: .cancel) { deleteTarget = nil }
             Button("Delete", role: .destructive) {
                 if let target = deleteTarget {
-                    switch target.tab {
-                    case .people: peopleRepo.deleteList(dTag: target.dTag, keypair: keypair)
-                    case .notes: noteRepo.deleteList(dTag: target.dTag, keypair: keypair)
+                    Task {
+                        refusal = switch target.tab {
+                        case .people: await peopleRepo.deleteList(dTag: target.dTag, keypair: keypair)
+                        case .notes: await noteRepo.deleteList(dTag: target.dTag, keypair: keypair)
+                        }
                     }
                 }
                 deleteTarget = nil
@@ -209,6 +223,8 @@ struct ListsHubView: View {
                 title: list.name,
                 subtitle: "\(list.allMembers.count) member\(list.allMembers.count == 1 ? "" : "s")",
                 hasPrivate: !list.privateMembers.isEmpty,
+                changes: peopleRepo.changes,
+                dTag: list.dTag,
                 onView: onViewPeopleFeed.map { fn in { fn(list) } },
                 onRename: {
                     renameInput = list.name
@@ -229,6 +245,8 @@ struct ListsHubView: View {
                 title: list.name,
                 subtitle: "\(list.allNotes.count) note\(list.allNotes.count == 1 ? "" : "s")",
                 hasPrivate: !list.privateNotes.isEmpty,
+                changes: noteRepo.changes,
+                dTag: list.dTag,
                 onView: onViewNoteFeed.map { fn in { fn(list) } },
                 onRename: {
                     renameInput = list.name
@@ -247,6 +265,8 @@ struct ListsHubView: View {
         title: String,
         subtitle: String,
         hasPrivate: Bool,
+        changes: ListChanges,
+        dTag: String,
         onView: (() -> Void)?,
         onRename: @escaping () -> Void,
         onDelete: @escaping () -> Void
@@ -273,6 +293,7 @@ struct ListsHubView: View {
                 Text(subtitle)
                     .font(.caption2)
                     .foregroundStyle(.secondary)
+                ListWaitingLine(changes: changes, dTag: dTag)
             }
             Spacer(minLength: 0)
 
@@ -290,24 +311,28 @@ struct ListsHubView: View {
                 .buttonStyle(.plain)
             }
 
-            Menu {
-                Button {
-                    onRename()
+            if changes.isChanging(dTag) {
+                ProgressView().frame(width: 32, height: 32)
+            } else {
+                Menu {
+                    Button {
+                        onRename()
+                    } label: {
+                        Label("Rename", systemImage: "pencil")
+                    }
+                    Button(role: .destructive) {
+                        onDelete()
+                    } label: {
+                        Label("Delete", systemImage: "trash")
+                    }
                 } label: {
-                    Label("Rename", systemImage: "pencil")
+                    Image(systemName: "ellipsis")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 32, height: 32)
+                        .background(Color.wispSurfaceVariant.opacity(0.5),
+                                    in: RoundedRectangle(cornerRadius: 8))
                 }
-                Button(role: .destructive) {
-                    onDelete()
-                } label: {
-                    Label("Delete", systemImage: "trash")
-                }
-            } label: {
-                Image(systemName: "ellipsis")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(.secondary)
-                    .frame(width: 32, height: 32)
-                    .background(Color.wispSurfaceVariant.opacity(0.5),
-                                in: RoundedRectangle(cornerRadius: 8))
             }
         }
         .padding(12)
@@ -326,6 +351,7 @@ struct ListsHubView: View {
                 Text(selectedTab == .people ? "New people list" : "New note list")
                     .font(.subheadline.weight(.semibold))
                 Spacer()
+                if isCreating { ProgressView() }
             }
             .foregroundStyle(Color.wispPrimary)
             .padding(12)
@@ -334,6 +360,7 @@ struct ListsHubView: View {
                         in: RoundedRectangle(cornerRadius: 12))
         }
         .buttonStyle(.plain)
+        .disabled(isCreating)
     }
 
     private var watchOnlyBanner: some View {

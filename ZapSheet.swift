@@ -38,6 +38,13 @@ struct ZapSheet: View {
     var onSuccess: ((Int64) -> Void)? = nil
     var dismiss: () -> Void
 
+    /// Looked up when the sheet opens without an address.
+    @State private var loadedLud16: String?
+    @State private var isLoadingAddress = false
+    /// Why there's no address to zap.
+    @State private var addressProblem: ZapSender.Failure?
+    private var lud16: String? { recipientLud16 ?? loadedLud16 }
+
     @State private var amountSats: Int64 = 21
     @State private var customAmountText: String = ""
     @State private var isCustom = false
@@ -152,7 +159,7 @@ struct ZapSheet: View {
     nonisolated static let largeZapThresholdSats: Int64 = 10_000
 
     private var canZap: Bool {
-        recipientLud16 != nil
+        lud16 != nil
             && store.activeWallet != nil
             && amountSats > 0
             && amountSats <= Self.maxZapSats
@@ -307,6 +314,7 @@ struct ZapSheet: View {
             } message: {
                 Text("This is a large amount — double-check before sending.")
             }
+            .task { await loadAddress() }
             .onAppear {
                 // Pull presets for the active account. Per-pubkey storage
                 // keeps each signed-in user's preset row siloed; the
@@ -378,6 +386,17 @@ struct ZapSheet: View {
 
     // MARK: - Recipient row
 
+    private func loadAddress() async {
+        guard recipientLud16 == nil else { return }
+        isLoadingAddress = true
+        _ = await ProfileRepository.shared.ensure([recipientPubkey])
+        isLoadingAddress = false
+        switch ZapSender.address(nil, of: recipientPubkey) {
+        case .success(let address): loadedLud16 = address
+        case .failure(let problem): addressProblem = problem
+        }
+    }
+
     private var recipientRow: some View {
         HStack(spacing: 10) {
             CachedAvatarView(url: ProfileRepository.shared.get(recipientPubkey)?.picture, size: 32)
@@ -385,11 +404,22 @@ struct ZapSheet: View {
                 Text(recipientName ?? Nip19.shortNpub(hex: recipientPubkey))
                     .font(.subheadline.weight(.semibold))
                     .lineLimit(1)
-                if let lud16 = recipientLud16 {
+                if let lud16 {
                     Text(lud16)
                         .font(.caption2.monospaced())
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
+                } else if isLoadingAddress {
+                    ProgressView().controlSize(.mini)
+                } else if case .profileNotLoaded = addressProblem {
+                    Text(ZapSender.Failure.profileNotLoaded.localizedDescription)
+                        .font(.caption2)
+                        .foregroundStyle(.red)
+                        .fixedSize(horizontal: false, vertical: true)
+                    // Only looks the address up again. Zapping stays a tap of its own.
+                    Button("Try again") { Task { await loadAddress() } }
+                        .font(.caption.weight(.semibold))
+                        .buttonStyle(.borderless)
                 } else {
                     Text("No lightning address")
                         .font(.caption2)
@@ -397,7 +427,7 @@ struct ZapSheet: View {
                 }
             }
             Spacer(minLength: 0)
-            if let lud16 = recipientLud16 {
+            if let lud16 {
                 Button {
                     UIPasteboard.general.string = lud16
                     showCopiedPill()
@@ -731,7 +761,7 @@ struct ZapSheet: View {
             keypair: key,
             wallet: store,
             recipientPubkey: recipientPubkey,
-            recipientLud16: recipientLud16,
+            recipientLud16: lud16,
             eventId: eventId,
             amountSats: amountSats,
             message: message,

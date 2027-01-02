@@ -228,11 +228,13 @@ struct MainView: View {
                 wasBackgrounded = true
                 freshFeedVM.appDidEnterBackground()
                 PlannerSession.shared.appDidEnterBackground()
+                GrocerySession.shared.appDidEnterBackground()
             case .active where wasBackgrounded:
                 wasBackgrounded = false
                 FeedTabRouting.resumeOnlyFoodIfActive(kind: viewModel.currentKind, onlyFood: onlyfoodFeedVM)
                 FeedTabRouting.freshDidBecomeActive(fresh: freshFeedVM)
                 PlannerSession.shared.appDidBecomeActive()
+                GrocerySession.shared.appDidBecomeActive()
                 // Coming back from the background re-enters the feed: bars up.
                 showFeedBarsOnReentry()
             default:
@@ -341,6 +343,9 @@ struct MainView: View {
             )
             SafetyPreferences.shared.bind(activePubkey: keypair.pubkey)
             PrivateInteractionStore.shared.bind(activePubkey: keypair.pubkey)
+            // Before anything is shown from this phone or asked from a relay by id: a private
+            // reply saved by an account that logged out since has no mark left.
+            await PrivateInteractionStore.shared.readSavedPosts()
             await ExtendedNetworkRepository.shared.bind(activePubkey: keypair.pubkey)
             await SafetyFilter.shared.rebuildSnapshot()
             Task.detached { try? await SpamScorer.shared.warmUp() }

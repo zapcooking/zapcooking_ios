@@ -115,17 +115,20 @@ struct RecipeCommentSendingTests {
         #expect(vm.publishRoute == .privateReply)
     }
 
-    /// Android saves these, marked inside the encrypted part.
-    @Test func aPrivateDraftFromAndroid_opensAsPrivate() throws {
-        for (on, tags) in [(true, expected(recipe())), (false, [["e", "n", "", "reply"], ["p", Self.cook]])] {
+    /// The mark is inside the encrypted part. A draft without one is older, so it opens as private too.
+    @Test func aSavedAnswer_opensWithItsSwitch() throws {
+        for (on, tags, mark) in [
+            (true, expected(recipe()), true), (true, expected(recipe()), nil), (true, expected(recipe()), false),
+            (false, [["e", "n", "", "reply"], ["p", Self.cook]], true),
+        ] as [(Bool, [[String]], Bool?)] {
             let vm = ComposeViewModel(keypair: try account())
             vm.recipeComments = on
             vm.loadDraft(Nip37.Draft(
-                dTag: "d", innerKind: on ? 1111 : 1, content: "secret", tags: tags + [["private-reply", "1"]],
-                createdAt: 1, wrapperEventId: "w"
+                dTag: "d", innerKind: on ? 1111 : 1, content: "secret", tags: tags,
+                createdAt: 1, wrapperEventId: "w", privateReply: mark
             ))
-            #expect(vm.isPrivate)
-            #expect(vm.publishRoute == .privateReply)
+            #expect(vm.isPrivate == (mark != false))
+            #expect((vm.publishRoute == .privateReply) == (mark != false))
         }
     }
 

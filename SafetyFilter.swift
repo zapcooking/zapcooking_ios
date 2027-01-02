@@ -117,8 +117,8 @@ final class SafetyFilter: @unchecked Sendable {
         // render path (feed, thread, search, profile, notifications, quotes)
         // is covered by the single chokepoint without threading callbacks.
         // Sits above the fork's reported-content gates — the two features are
-        // orthogonal and both stay.
-        if checksDeletion, DeletionTracker.shared.isDeleted(event.id) {
+        // orthogonal and both stay. A repost goes with the post inside it.
+        if checksDeletion, DeletionTracker.shared.isDeleted(event) {
             return .deleted
         }
 
@@ -230,12 +230,9 @@ final class SafetyFilter: @unchecked Sendable {
     /// snapshot (never conflating blocks or reports with WoT).
     ///
     /// Precondition: callers must resolve NIP-09 deletion first, via
-    /// `DeletionTracker.isDeletedForEvent`. This skips the deletion check
-    /// because `dropReason` uses the id-only `isDeleted`, which a kind-5 signed
-    /// by a stranger also satisfies. Reporting such a note as `.deleted` here
-    /// would leave it neither deleted (the caller rejected the forgery) nor
-    /// WoT-hidden, so anyone could get a note past the filter by sending a
-    /// forged deletion for it.
+    /// `DeletionTracker.isDeletedForEvent`, so this skips that check. Without the
+    /// precondition a deleted note could answer "hidden by the Web of Trust",
+    /// which offers "Show".
     func wotHides(_ event: NostrEvent) -> Bool {
         dropReason(event: event, context: .thread(rootId: ""), checksDeletion: false) == .wot
     }

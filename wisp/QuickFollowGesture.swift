@@ -138,10 +138,10 @@ private struct QuickFollowLongPressModifier: ViewModifier {
                 Haptics.shared.success()
             } catch {
                 NSLog("[QuickFollow] toggle failed: %@", String(describing: error))
-                QuickFollowToast.shared.show(QuickFollowLongPressModifier.message(for: error))
+                QuickFollowToast.shared.show(FollowSender.message(for: error))
                 Haptics.shared.fail()
                 // Reconcile the badge to the real local state. `noRelays` /
-                // `missingKey` throw before the cache write (→ reverts to the
+                // `missingKey` / `listUnknown` throw before the cache write (→ reverts to the
                 // old value), while `publishFailed` throws *after* it (the
                 // local follow succeeded, only the relay broadcast failed →
                 // stays on the new value). Reading the cache covers both with
@@ -149,18 +149,5 @@ private struct QuickFollowLongPressModifier: ViewModifier {
                 withAnimation(.spring(response: 0.3, dampingFraction: 0.7)) { isFollowing = computeIsFollowing() }
             }
         }
-    }
-
-    /// Surface a concise reason for the toast so the user can tell whether
-    /// the publish was rejected by relays, the key wasn't usable, etc.
-    private static func message(for error: Error) -> String {
-        if let send = error as? FollowSender.SendError {
-            switch send {
-            case .missingKey: return "Couldn't sign — key unavailable"
-            case .noRelays: return "No write relays configured"
-            case .publishFailed: return "Relays rejected the update"
-            }
-        }
-        return "Couldn't update follow"
     }
 }

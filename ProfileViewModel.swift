@@ -183,6 +183,25 @@ final class ProfileViewModel {
         }
     }
 
+    /// Follows or unfollows this person. Returns the message to show when it didn't go through.
+    func toggleFollow(keypair: Keypair, sender: FollowSender = .shared) async -> String? {
+        let wasFollowing = youFollow
+        // Shown straight away. Afterwards the saved list decides: when only the publishing failed,
+        // the change is saved.
+        youFollow.toggle()
+        defer { youFollow = FollowsCache.shared.followsSet(for: keypair.pubkey).contains(pubkey) }
+        do {
+            if wasFollowing {
+                try await sender.unfollow(pubkey, keypair: keypair)
+            } else {
+                try await sender.follow(pubkey, keypair: keypair)
+            }
+            return nil
+        } catch {
+            return FollowSender.message(for: error)
+        }
+    }
+
     private func observeContentHidden() {
         guard hideObserver == nil else { return }
         hideObserver = NotificationCenter.default.addObserver(
@@ -300,7 +319,7 @@ final class ProfileViewModel {
             filter: NostrFilter(kinds: [0], authors: [pubkey], limit: 5),
             timeout: 8
         )
-        if let best = results.filter({ $0.kind == 0 }).max(by: { $0.createdAt < $1.createdAt }),
+        if let best = CheckedEvents.newest(results, kind: 0, by: pubkey),
            let updated = profileRepo.updateFromEvent(best) {
             profile = updated
             profiles[pubkey] = updated
@@ -369,13 +388,11 @@ final class ProfileViewModel {
             filter: NostrFilter(kinds: [3], authors: [pubkey], limit: 1),
             timeout: 10
         )
-        guard let best = results.filter({ $0.kind == 3 }).max(by: { $0.createdAt < $1.createdAt }) else {
+        guard let best = CheckedEvents.newest(results, kind: 3, by: pubkey) else {
             contactsMissedWithoutTargetRelays = !hadTargetRelays
             return
         }
-        let pubkeys = best.tags.compactMap { tag -> String? in
-            tag.count >= 2 && tag[0] == "p" ? tag[1] : nil
-        }
+        let pubkeys = FollowsCache.follows(in: best)
         followingPubkeys = pubkeys
         followingCount = pubkeys.count
         // Their contact list p-tags the active user → they follow us.
@@ -387,7 +404,7 @@ final class ProfileViewModel {
         // it. Gated on `created_at`, so a stale relay copy can't undo a newer
         // local edit.
         if pubkey == activeUserPubkey {
-            FollowsCache.shared.reconcile(pubkey: pubkey, follows: pubkeys, createdAt: best.createdAt)
+            FollowsCache.shared.reconcile(pubkey: pubkey, with: best)
         }
     }
 
@@ -807,8 +824,7 @@ final class ProfileViewModel {
             filter: NostrFilter(kinds: [Nip09.kindDeletion], authors: [pubkey], limit: 200),
             timeout: 6
         )
-        DeletionTracker.shared.ingestBatch(results.filter { $0.kind == Nip09.kindDeletion })
-        await EventPersistQueue.shared.enqueue(results.filter { $0.kind == Nip09.kindDeletion })
+        await EventPersistQueue.shared.enqueue(DeletionTracker.shared.ingestBatch(results))
     }
 
     private func loadFollowers() async {
@@ -1003,16 +1019,8 @@ final class ProfileViewModel {
         var items: [MediaItem] = []
         let combined = (rootNotes + replies).sorted { $0.createdAt > $1.createdAt }
         for event in combined {
-            // Repost? Use inner event for media extraction.
-            let target: NostrEvent
-            if event.kind == 6, !event.content.isEmpty,
-               let data = event.content.data(using: .utf8),
-               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-               let inner = NostrEvent(json: json) {
-                target = inner
-            } else {
-                target = event
-            }
+            // Repost? Use inner event for media extraction. Its own text is no post.
+            guard let target = event.kind == 6 ? RepostedPost.copy(in: event) : event else { continue }
             let covered = SensitivePosts.shared.isCovered(target)
             for seg in ContentParser.parse(content: target.content, tags: target.tags) {
                 switch seg {
@@ -1047,12 +1055,7 @@ final class ProfileViewModel {
                 filter: NostrFilter(kinds: [0], authors: batch),
                 timeout: 12
             )
-            var bestByAuthor: [String: NostrEvent] = [:]
-            for event in results where event.kind == 0 {
-                if let existing = bestByAuthor[event.pubkey], event.createdAt <= existing.createdAt { continue }
-                bestByAuthor[event.pubkey] = event
-            }
-            for (_, event) in bestByAuthor {
+            for (_, event) in CheckedEvents.newestByAuthor(results, kind: 0) {
                 if let profile = profileRepo.updateFromEvent(event) {
                     out[event.pubkey] = profile
                 }

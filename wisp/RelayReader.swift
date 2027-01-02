@@ -28,6 +28,9 @@ struct RelayReadTransport {
 nonisolated struct RelayItemRead {
     /// Every different event with a valid signature, from any relay.
     var events: [NostrEvent] = []
+    /// A relay sent an event for this that isn't genuine, or one nobody asked for. Finding
+    /// nothing is no proof then that there is nothing.
+    var sentBad = false
     /// `PlannerRelays.isComplete` over the deciding relays.
     var complete = false
     /// One of the deciding relays sent an event.
@@ -57,6 +60,9 @@ struct RelayReader {
         static let extraGrace: TimeInterval = 1
         static let poll: TimeInterval = 0.05
     }
+
+    /// A relay that sent this many events that aren't genuine has failed.
+    static let badEvents = 50
 
     var transport: RelayReadTransport = .live
     var clock: PlannerClock = .live
@@ -94,7 +100,10 @@ struct RelayReader {
         var states: [String: RelayState<Item>] = [:]
         for url in relays.own + relays.extra { states[url] = RelayState(lastHeard: started) }
         var events: [Item: [NostrEvent]] = [:]
-        var checked: [String: Bool] = [:]
+        /// By `fingerprint`, which covers every field.
+        var checked: [Int: Bool] = [:]
+        var bad: Set<Item> = []
+        var sentOther = false
 
         func reads(_ item: Item) -> [PlannerRelayRead] {
             relays.own.map { url in
@@ -115,7 +124,7 @@ struct RelayReader {
             let now = clock.now()
 
             for message in inbox.drain() {
-                guard var state = states[message.relay] else { continue }
+                guard var state = states[message.relay], state.bad < Self.badEvents else { continue }
                 state.lastHeard = now
                 state.connected = true
                 switch message.kind {
@@ -123,7 +132,7 @@ struct RelayReader {
                     state.wantsLogin = false
                     if let item = item(event), asked.contains(item) {
                         // The relay pool doesn't check signatures.
-                        let key = event.id + event.sig
+                        let key = event.fingerprint
                         let isNew = checked[key] == nil
                         let valid = checked[key] ?? event.hasValidSignature()
                         checked[key] = valid
@@ -133,7 +142,13 @@ struct RelayReader {
                                 events[item, default: []].append(event)
                                 onEvent(item, event)
                             }
+                        } else {
+                            bad.insert(item)
+                            state.bad += 1
+                            state.failed = state.failed || state.bad == Self.badEvents
                         }
+                    } else {
+                        sentOther = true
                     }
                 case .eose:
                     if !state.done, relays.own.contains(message.relay) { onFinished(message.relay) }
@@ -194,6 +209,7 @@ struct RelayReader {
             let own = reads(item)
             result[item] = RelayItemRead(
                 events: events[item] ?? [],
+                sentBad: sentOther || bad.contains(item),
                 complete: trusted && PlannerRelays.isComplete(own),
                 foundOnOwn: own.contains(where: \.found),
                 finished: trusted ? finished : [],
@@ -211,6 +227,7 @@ struct RelayReader {
         var failed = false
         var silent = false
         var wantsLogin = false
+        var bad = 0
         var found: Set<Item> = []
         var pending: Bool { !done && !failed }
     }

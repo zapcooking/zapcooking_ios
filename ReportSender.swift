@@ -123,10 +123,14 @@ enum ReportSender {
             return .needsKey
         }
 
+        // A report is public. One about a private reply names the person, not the reply.
+        var eventId = target.eventId
+        if let id = eventId, await PrivateInteractionStore.shared.isPrivate(id) { eventId = nil }
+
         let tags = Nip56.buildReportTags(
             reportedPubkey: target.reportedPubkey,
             category: category,
-            eventId: target.eventId,
+            eventId: eventId,
             groupId: target.groupId,
             recipients: extraRecipients + target.groupAdmins
         )

@@ -14,12 +14,16 @@ final class PinNoteSender {
         case missingKey
         case noRelays
         case publishFailed
+        /// It's private, and pins are public. Unpinning is still allowed.
+        case privatePost
     }
 
     /// Pin or unpin `noteId` (a hex event id) in the active user's kind-10001 list.
     /// Returns the new full list of pinned ids after the publish.
     @discardableResult
     func setPinned(noteId: String, pinned: Bool, keypair: Keypair) async throws -> [String] {
+        if pinned, await PrivateInteractionStore.shared.isPrivate(noteId) { throw SendError.privatePost }
+
         let writeRelays = await RelayListRepository.shared.getWriteRelays(keypair.pubkey)
         let readRelays = await RelayListRepository.shared.getReadRelays(keypair.pubkey)
         var fetchSet = Set(writeRelays)

@@ -483,7 +483,7 @@ final class NotificationsViewModel {
         )
         // Older versions could save another account's notes here after a switch. Only the
         // ones still stored on this device can be told apart.
-        let ofOthers = await EventStore.shared.eventsByIds(Array(repo.selfEventIds)).filter { $0.pubkey != keypair.pubkey }
+        let ofOthers = await EventStore.shared.idsWrittenByOthers(among: Array(repo.selfEventIds), than: keypair.pubkey)
         guard isCurrent else { return }
         // Cache the poll events themselves so an incoming `.pollVote` notification
         // (the gate is `selfEventIds.contains(pollId)`, the exact set fetched here)
@@ -505,7 +505,7 @@ final class NotificationsViewModel {
             fetched: fetched,
             cap: NotificationOwnership.selfEventCap
         )
-        for e in ofOthers { refs[e.id] = nil }
+        for id in ofOthers { refs[id] = nil }
         for e in localOwn where PrivateInteractionStore.shared.contains(e.id) {
             refs[e.id] = e.createdAt
         }
@@ -949,6 +949,8 @@ final class NotificationsViewModel {
     func sendQuickReply(targetEvent: NostrEvent, text: String) async throws {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
+        // This reply is public.
+        guard await !PrivateInteractionStore.shared.isPrivate(targetEvent.id) else { return }
         let now = Int(Date().timeIntervalSince1970)
         let hint = relayHintForTargetAuthor(targetEvent.pubkey)
         var tags: [[String]] = [

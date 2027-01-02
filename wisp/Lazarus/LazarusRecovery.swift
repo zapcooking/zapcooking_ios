@@ -885,7 +885,8 @@ nonisolated enum Lazarus {
             kind: chosen.kind,
             content: chosen.content,
             tags: chosen.tags,
-            createdAt: max(now, (current?.createdAt ?? 0) + 1)
+            // The publisher refuses to replace a version with the largest possible date.
+            createdAt: CheckedEvents.date(after: current?.createdAt ?? 0, now: now) ?? .max
         )
     }
 }

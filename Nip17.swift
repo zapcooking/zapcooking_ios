@@ -2,7 +2,7 @@ import Foundation
 
 /// NIP-17 private DMs over NIP-59 gift wraps + NIP-44 v2 encryption.
 /// Spec: https://github.com/nostr-protocol/nips/blob/master/17.md
-struct Rumor {
+struct Rumor: Codable, Equatable {
     let pubkey: String
     let createdAt: Int
     let kind: Int   // 14 (chat), 15 (file), 7 (reaction)
@@ -100,8 +100,8 @@ nonisolated enum Nip17 {
               let content = obj["content"] as? String else { return nil }
         let rawTags = obj["tags"] as? [[Any]] ?? []
         let tags = rawTags.map { $0.map { "\($0)" } }
-        let id = (obj["id"] as? String)
-            ?? NostrEvent.computeId(pubkey: pubkey, createdAt: createdAt, kind: kind, tags: tags, content: content)
+        // The id is always calculated here. One that comes with a different id is still a message.
+        let id = NostrEvent.computeId(pubkey: pubkey, createdAt: createdAt, kind: kind, tags: tags, content: content)
         return Rumor(pubkey: pubkey, createdAt: createdAt, kind: kind, content: content, tags: tags, id: id)
     }
 

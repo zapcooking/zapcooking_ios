@@ -10,11 +10,15 @@ struct AddToNoteListSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var repo = NoteListRepository.shared
     @State private var refusal: ListEditRefusal?
+    @State private var isCreating = false
     @State private var showCreate = false
     @State private var newListName = ""
-    @State private var isPrivate = false
+    @State private var choosesPrivate = false
 
     private var noteId: String { event.id.lowercased() }
+    /// A private reply only goes in the encrypted part of a list.
+    private var staysPrivate: Bool { PrivateInteractionStore.shared.contains(noteId) }
+    private var isPrivate: Bool { staysPrivate || choosesPrivate }
 
     var body: some View {
         ScrollView {
@@ -43,14 +47,17 @@ struct AddToNoteListSheet: View {
             }
         }
         .listEditRefusalAlert($refusal)
+        .listOverruledAlert(repo.changes)
         .alert("New note list", isPresented: $showCreate) {
             TextField("List name", text: $newListName)
             Button("Cancel", role: .cancel) {}
             Button("Create") {
                 let trimmed = newListName.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !trimmed.isEmpty else { return }
-                if let created = repo.createList(name: trimmed, keypair: keypair) {
-                    Task { refusal = await repo.addNote(noteId, to: created.dTag, isPrivate: isPrivate, keypair: keypair) }
+                isCreating = true
+                Task {
+                    refusal = await repo.createList(name: trimmed, with: noteId, isPrivate: isPrivate, keypair: keypair).refusal
+                    isCreating = false
                 }
             }
         } message: {
@@ -66,8 +73,9 @@ struct AddToNoteListSheet: View {
                 .font(.subheadline)
                 .foregroundStyle(isPrivate ? .primary : .secondary)
             Spacer()
-            Toggle("", isOn: $isPrivate)
+            Toggle("", isOn: Binding(get: { isPrivate }, set: { choosesPrivate = $0 }))
                 .labelsHidden()
+                .disabled(staysPrivate)
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
@@ -131,14 +139,17 @@ struct AddToNoteListSheet: View {
                     Text("\(list.allNotes.count) note\(list.allNotes.count == 1 ? "" : "s")")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
+                    ListWaitingLine(changes: repo.changes, dTag: list.dTag)
                 }
                 Spacer()
+                if repo.changes.isChanging(list.dTag) { ProgressView() }
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 10)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .disabled(repo.changes.isChanging(list.dTag))
     }
 
     private var createButton: some View {
@@ -154,11 +165,13 @@ struct AddToNoteListSheet: View {
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(.primary)
                 Spacer()
+                if isCreating { ProgressView() }
             }
             .padding(12)
             .background(Color.wispSurfaceVariant.opacity(0.4),
                         in: RoundedRectangle(cornerRadius: 12))
         }
         .buttonStyle(.plain)
+        .disabled(isCreating)
     }
 }

@@ -33,6 +33,7 @@ struct InboxNoticeHarness: View {
             canSign: { _ in true },
             isRemote: { _ in true },
             localList: { _ in (inboxes.map { ["relay", $0] }, 1) },
+            emptiedBefore: { _ in false },
             writeRelays: { _ in .noList },
             listRelays: { _ in [] },
             reader: RelayReader(transport: RelayReadTransport(
