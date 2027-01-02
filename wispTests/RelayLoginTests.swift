@@ -129,6 +129,10 @@ struct RelayLoginTests {
         return false
     }
 
+    /// This relay never confirms a save, so each one takes this long. A second was too
+    /// short on GitHub's machines, which can hold up the main thread for that long.
+    private let saveTimeout: TimeInterval = 5
+
     /// Long enough for an answer that shouldn't come.
     private func settle() async { try? await Task.sleep(for: .milliseconds(400)) }
 
@@ -162,7 +166,7 @@ struct RelayLoginTests {
         try await withRelay(asks: true) { relay, url in
             let accounts = Accounts()
             let note = try await accounts.note(by: accounts.a)
-            _ = await RelayPool.publish(event: note, to: [url], timeout: 1, logins: accounts.logins)
+            _ = await RelayPool.publish(event: note, to: [url], timeout: saveTimeout, logins: accounts.logins)
             #expect(Set(relay.values("AUTH")) == [accounts.a.pubkey])
             #expect(relay.values("EVENT").count == 2)
         }
@@ -188,7 +192,7 @@ struct RelayLoginTests {
             let accounts = Accounts()
             let note = try await accounts.note(by: accounts.a)
             accounts.open(accounts.b)
-            _ = await RelayPool.publish(event: note, to: [url], timeout: 1, logins: accounts.logins)
+            _ = await RelayPool.publish(event: note, to: [url], timeout: saveTimeout, logins: accounts.logins)
             #expect(relay.values("EVENT") == [accounts.a.pubkey])
             #expect(relay.values("AUTH").isEmpty)
         }
@@ -199,7 +203,7 @@ struct RelayLoginTests {
             let accounts = Accounts()
             let note = try await accounts.note(by: accounts.a)
             accounts.whileSigning = { accounts.open(accounts.b) }
-            _ = await RelayPool.publish(event: note, to: [url], timeout: 1, logins: accounts.logins)
+            _ = await RelayPool.publish(event: note, to: [url], timeout: saveTimeout, logins: accounts.logins)
             #expect(accounts.asked == 1)
             #expect(relay.values("AUTH").isEmpty)
         }
