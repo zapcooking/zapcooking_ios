@@ -176,11 +176,6 @@ final class VideoViewModel {
         var parentToChildren: [String: [NostrEvent]] = [:]
 
         for event in commentEvents.values {
-            if event.kind == 1,
-               !PrivateInteractionStore.shared.contains(event.id),
-               Nip22.isStrayKind1OnComment(event, parentKindOf: { commentEvents[$0]?.kind }) {
-                continue
-            }
             let replyTarget = Nip10.replyTarget(of: event)
             let parentId: String
             if let replyTarget, commentEvents[replyTarget] != nil, replyTarget != videoId {

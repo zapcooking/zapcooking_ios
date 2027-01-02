@@ -497,6 +497,27 @@ actor EventStore {
         }
     }
 
+    /// Cached replies (kinds 1 and 1111) whose lowercase `e` tags name one of
+    /// `eventIds`. Finds what `loadThreadCache` can't: replies that don't name
+    /// the thread's root.
+    func loadReplies(toEventIds eventIds: Set<String>) -> [NostrEvent] {
+        guard let box = ensureBox() else { return [] }
+        var out: [String: NostrEvent] = [:]
+        for id in eventIds {
+            guard let entities = try? box.query({
+                (EventEntity.kind == 1 || EventEntity.kind == Nip22.kindComment)
+                    && EventEntity.tags.contains(id)
+            }).build().find(offset: 0, limit: 5000) else { continue }
+            for entity in entities where out[entity.eventId] == nil {
+                guard let event = entity.toNostrEvent(),
+                      event.tags.contains(where: { $0.count >= 2 && $0[0] == "e" && $0[1] == id })
+                else { continue }
+                out[event.id] = event
+            }
+        }
+        return Array(out.values)
+    }
+
     /// Returns cached notification-relevant events (kinds 1/1111/6/16/7/9735) that target the given
     /// pubkey, ordered by `createdAt` desc. Tags are stored as a JSON blob — we use a
     /// substring `contains(pubkey)` filter at the DB level to narrow candidates, then

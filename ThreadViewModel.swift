@@ -905,6 +905,8 @@ final class ThreadViewModel {
             }
         }
 
+        await attachCachedReplies()
+
         if !events.isEmpty {
             rebuildSlices()
             var referenced = Set<String>()
@@ -1302,6 +1304,36 @@ final class ThreadViewModel {
         maybeScoreReplyForSpam(event)
     }
 
+    /// Add a reply that doesn't name the conversation root, when the event it
+    /// answers is already in the thread.
+    ///
+    /// Where kinds 1 and 1111 mix, the reply stream can't ask for every reply:
+    /// a kind 1 answering a comment can carry only that comment, and a comment
+    /// on a note partway down names that note as its root. Both turn up among
+    /// the replies fetched per event for the counts, and in the cache.
+    /// Returns whether the event was added.
+    @discardableResult
+    func attachReplyToHeldEvent(_ event: NostrEvent) -> Bool {
+        guard event.kind == 1 || event.kind == Nip22.kindComment, events[event.id] == nil,
+              let parentId = Nip10.replyTarget(of: event), events[parentId] != nil else { return false }
+        // A quote post cites the event rather than answering it.
+        let isQuote = event.tags.contains { $0.count >= 2 && $0[0] == "q" }
+            && !event.tags.contains { $0.count >= 4 && $0[0] == "e" && ($0[3] == "root" || $0[3] == "reply") }
+        guard !isQuote else { return false }
+        ingestStreamed(event, targets: [parentId])
+        return events[event.id] != nil
+    }
+
+    /// Cached half of `attachReplyToHeldEvent`: the live query only asks for
+    /// events newer than the cached ones, so these would not arrive again.
+    private func attachCachedReplies() async {
+        var targets = Set(events.keys)
+        while !targets.isEmpty {
+            let found = await eventStore.loadReplies(toEventIds: targets)
+            targets = Set(found.filter { attachReplyToHeldEvent($0) }.map(\.id))
+        }
+    }
+
     private func ingestReply(
         _ event: NostrEvent,
         deleted: Bool = false,
@@ -1414,7 +1446,7 @@ final class ThreadViewModel {
             // the chunk under-fetches. A target with no cached engagement is
             // cold → the helper returns nil → full pull for this REQ.
             let since = EngagementRepository.sinceFloor(forTargets: chunk, cursor: perTargetFloor, forceFull: false)
-            let filter = NostrFilter(kinds: [1, 6, 7, 9735], eTags: chunk, limit: 500, since: since)
+            let filter = NostrFilter(kinds: [1, Nip22.kindComment, 6, 7, 9735], eTags: chunk, limit: 500, since: since)
             let sub = RelayPool.subscribe(relays: relays, filter: filter, id: subId)
             // NIP-18 quote reposts (kind-1 with only a `q` tag) are not
             // fetched here. A parallel `#q` subscription roughly doubled
@@ -1430,6 +1462,9 @@ final class ThreadViewModel {
                     // cursor / count replay) sees thread-discovered engagement.
                     // EventStore applies block/dedup at the persist layer.
                     Task { await EventPersistQueue.shared.enqueue(event) }
+                    // Before the safety filter: a blocked or WoT-hidden reply
+                    // gets a placeholder, as on the reply stream.
+                    self?.attachReplyToHeldEvent(event)
                     if SafetyFilter.shared.shouldDrop(event: event, context: .thread(rootId: rootIdLocal)) { continue }
                     self?.ingestEngagement([event])
                 }
@@ -1478,18 +1513,6 @@ final class ThreadViewModel {
                 }
             }
 
-            // A stray kind-1 reply to a comment neither counts here nor
-            // forwards to the shared feed box — the comment's reply count
-            // must not include main-feed notes (see
-            // `Nip22.isStrayKind1OnComment`). Parent kinds resolve from this
-            // thread's in-memory map only; an unresolvable parent counts as
-            // a normal reply.
-            if event.kind == 1,
-               !PrivateInteractionStore.shared.contains(event.id),
-               Nip22.isStrayKind1OnComment(event, parentKindOf: { self.events[$0]?.kind }) {
-                continue
-            }
-
             // Aggregate against every e-tag the engagement event references so the count attaches to
             // both the direct parent and (where applicable) the root.
             let targets = event.tags.compactMap { tag -> String? in
@@ -1500,7 +1523,7 @@ final class ThreadViewModel {
             guard let primary = targets.last else { continue }
             var current = engagement[primary] ?? EngagementCounts()
             switch event.kind {
-            case 1:
+            case 1, Nip22.kindComment:
                 current.replies += 1
             case 6:
                 current.reposts += 1
@@ -1597,27 +1620,15 @@ final class ThreadViewModel {
         // Replies whose parent never arrived (a muted author's note no relay
         // returned) graft to their root anchor — see
         // `ThreadReplyFolder.adjacency`.
-        let isStrayKind1: (NostrEvent) -> Bool = { event in
-            event.kind == 1
-                && !PrivateInteractionStore.shared.contains(event.id)
-                && Nip22.isStrayKind1OnComment(event, parentKindOf: { self.events[$0]?.kind })
-        }
-        // Stray kind-1s are hidden but PASS THROUGH: replies below one
-        // (typically the user's own comment chain) re-parent to the stray's
-        // own parent rather than being severed with it.
-        var hiddenParents: [String: String] = [:]
-        for event in events.values where (event.kind == 1 || event.kind == Nip22.kindComment)
-            && event.id != renderRootId && isStrayKind1(event) {
-            hiddenParents[event.id] = parent(of: event) ?? ""
-        }
+        //
+        // Any mix of the two reply kinds nests as it was written: a kind-1
+        // answer to a kind-1111 comment breaks NIP-22, but clients post them,
+        // and hiding one hides somebody's reply (often the reader's own).
         var childrenByParent = ThreadReplyFolder.adjacency(
             events.values.lazy.filter {
-                ($0.kind == 1 || $0.kind == Nip22.kindComment)
-                    && $0.id != renderRootId
-                    && hiddenParents[$0.id] == nil
+                ($0.kind == 1 || $0.kind == Nip22.kindComment) && $0.id != renderRootId
             },
-            knownIds: Set(events.keys).subtracting(hiddenParents.keys),
-            hiddenParents: hiddenParents,
+            knownIds: Set(events.keys),
             parentOf: { self.parent(of: $0) },
             rootAnchorOf: { Nip10.rootId(of: $0) }
         )
